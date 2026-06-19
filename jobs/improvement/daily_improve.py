@@ -42,16 +42,31 @@ def send_telegram(text: str):
 
 # ── Claude API ───────────────────────────────────────────────────────────────
 
+class APILimitError(Exception):
+    def __init__(self, reset_date: str = ""):
+        self.reset_date = reset_date
+        super().__init__(f"API 한도 초과 (리셋: {reset_date})")
+
+
 def call_claude(system: str, user: str) -> str:
     import anthropic
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    msg = client.messages.create(
-        model=MODEL,
-        max_tokens=4096,
-        system=system,
-        messages=[{"role": "user", "content": user}],
-    )
-    return msg.content[0].text
+    try:
+        msg = client.messages.create(
+            model=MODEL,
+            max_tokens=4096,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+        return msg.content[0].text
+    except anthropic.BadRequestError as e:
+        body = str(e)
+        if "usage limits" in body or "regain access" in body:
+            import re
+            m = re.search(r"on (\d{4}-\d{2}-\d{2})", body)
+            reset = m.group(1) if m else "미정"
+            raise APILimitError(reset)
+        raise
 
 
 # ── Codebase snapshot ────────────────────────────────────────────────────────
@@ -208,7 +223,18 @@ def main():
 
     # 2. 개선 항목 도출
     print("🤔 개선 항목 분석 중...")
-    items = analyze_improvements(snapshot)
+    try:
+        items = analyze_improvements(snapshot)
+    except APILimitError as e:
+        msg = (
+            f"⏳ *SODA-agent 자동 개선* ({today})\n\n"
+            f"Claude API 한도 초과 — {e.reset_date}에 리셋됩니다.\n"
+            f"오늘 개선은 건너뜁니다."
+        )
+        send_telegram(msg)
+        print(msg)
+        return
+
     if not items:
         msg = f"⚠️ SODA-agent 개선 분석 실패 ({today})"
         send_telegram(msg)
