@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""
+Ajou Portfolio Lecture Downloader + Gemini Summarizer
+Usage:
+  python ajou_downloader.py <url> [--cookies "PHPSESSID=xxx; ..."]
+  python ajou_downloader.py https://portfolio.ajou.ac.kr/em/643f50a8ad83e
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SAVE_DIR = Path.home() / "Downloads" / "ajou_lectures"
+MODEL = "gemini-2.5-pro"
+GEMINI_API_KEY = os.environ.get("GOOGLE_API_KEY", "")
+
+
+def fetch_content_xml(content_id: str) -> ET.Element:
+    url = f"https://portfolio.ajou.ac.kr/viewer/ssplayer/uniplayer_support/content.php?content_id={content_id}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req) as resp:
+        return ET.fromstring(resp.read())
+
+
+def parse_metadata(root: ET.Element) -> tuple[str, str, str]:
+    title_el = root.find(".//title")
+    title = title_el.text.strip() if title_el is not None and title_el.text else "lecture"
+    media_el = root.find(".//main_media")
+    filename = media_el.text.strip() if media_el is not None and media_el.text else "screen.mp4"
+    cdn_template = ""
+    for uri_el in root.findall(".//media_uri"):
+        if uri_el.get("method") == "progressive" and uri_el.get("target") == "all":
+            cdn_template = (uri_el.text or "").strip()
+            break
+    cdn_url = cdn_template.replace("[MEDIA_FILE]", filename) if cdn_template else ""
+    return title, filename, cdn_url
+
+
+def safe_filename(name: str) -> str:
+    return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
+
+
+def download_video(content_id: str, filename: str, cdn_url: str, title: str, cookies: str = "") -> Path:
+    SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = SAVE_DIR / f"{safe_filename(title)}.mp4"
+
+    if out_path.exists():
+        print(f"이미 존재함: {out_path}")
+        return out_path
+
+    print(f"다운로드 중: {cdn_url}")
+
+    cmd = [
+        "curl", "-L", "--progress-bar",
+        "-H", f"Referer: https://portfolio.ajou.ac.kr/em/{content_id}",
+        "-H", "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
+        "-o", str(out_path),
+    ]
+    if cookies:
+        cmd += ["-b", cookies]
+    cmd.append(cdn_url)
+
+    result = subprocess.run(cmd)
+    file_size = out_path.stat().st_size if out_path.exists() else 0
+    if result.returncode != 0 or file_size < 1024 * 1024:  # 1MB 미만이면 실패로 간주
+        out_path.unlink(missing_ok=True)
+        print(f"\n다운로드 실패 (파일 크기: {file_size} bytes). 쿠키가 필요합니다.")
+        print("\n브라우저에서 다음 단계를 따라주세요:")
+        print("1. 강의 페이지 열기 (로그인 상태)")
+        print("2. F12 → Network 탭 → 영상 재생")
+        print("3. commonscdn 또는 screen.mp4 요청 우클릭 → Copy as cURL")
+        print(f"\n그 후 다시 실행: python3 ajou_downloader.py https://portfolio.ajou.ac.kr/em/{content_id} --cookies \"PHPSESSID=xxx; ...\"")
+        sys.exit(1)
+
+    print(f"\n저장됨: {out_path} ({out_path.stat().st_size / 1024 / 1024:.1f} MB)")
+    return out_path
+
+
+def summarize_with_gemini(video_path: Path, title: str) -> Path:
+    if not GEMINI_API_KEY:
+        print("GOOGLE_API_KEY 환경변수가 없습니다.")
+        sys.exit(1)
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+
+    print(f"Gemini에 영상 업로드 중... ({video_path.stat().st_size / 1024 / 1024:.1f} MB)")
+    with open(video_path, "rb") as f:
+        video_file = client.files.upload(
+            file=f,
+            config=types.UploadFileConfig(mime_type="video/mp4", display_name=title)
+        )
+
+    print("처리 대기 중...", end="", flush=True)
+    while video_file.state.name == "PROCESSING":
+        time.sleep(5)
+        video_file = client.files.get(name=video_file.name)
+        print(".", end="", flush=True)
+    print()
+
+    if video_file.state.name != "ACTIVE":
+        print(f"업로드 실패: {video_file.state.name}")
+        sys.exit(1)
+
+    prompt = f"""당신은 대학교 강의 전문 필기 도우미입니다. 아래 강의 영상을 처음부터 끝까지 빠짐없이 분석하여 완전한 강의 노트를 작성해주세요.
+
+강의 제목: {title}
+
+## 작성 원칙
+- 강의에서 교수가 설명한 내용을 최대한 상세하게 기록하세요
+- 예시, 비유, 사례는 모두 포함하세요
+- 판서 내용, 슬라이드 텍스트도 빠짐없이 기록하세요
+- 강의 흐름을 끊지 말고 연속적으로 서술하세요
+- 중요한 부분은 **굵게** 표시하세요
+
+---
+
+## 1. 강의 개요
+(이 강의에서 다루는 핵심 주제와 학습 목표를 3~5문장으로 서술)
+
+## 2. 핵심 용어 및 개념 정의
+(강의에서 등장한 모든 개념/용어를 정의와 함께 정리. 형식: **용어**: 정의 및 설명)
+
+## 3. 강의 본문 (상세 필기)
+(시간 순서대로 강의 내용을 소주제별로 구분하여 상세히 서술. 각 소주제마다 교수의 설명, 예시, 판서 내용을 빠짐없이 포함. 단순 나열이 아니라 내용의 흐름과 논리 구조를 살려서 서술)
+
+## 4. 예시 및 사례 모음
+(강의에서 언급된 모든 예시와 사례를 원문에 가깝게 재현)
+
+## 5. 시험 대비 핵심 정리
+(시험에 나올 가능성이 높은 개념, 정의, 공식, 비교 내용을 bullet로 정리)
+
+## 6. 강의 요약
+(전체 강의 내용을 논리적 흐름에 따라 500자 이상으로 서술 요약)
+"""
+    print("요약 생성 중...")
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=[types.Part.from_uri(file_uri=video_file.uri, mime_type="video/mp4"), prompt]
+    )
+
+    summary_path = SAVE_DIR / f"{safe_filename(title)}_요약.md"
+    summary_path.write_text(f"# {title} - 강의 요약\n\n{response.text}", encoding="utf-8")
+    print(f"요약 저장됨: {summary_path}")
+
+    client.files.delete(name=video_file.name)
+    return summary_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Ajou 강의 다운로드 + Gemini 요약")
+    parser.add_argument("url", help="https://portfolio.ajou.ac.kr/em/<content_id>")
+    parser.add_argument("--cookies", default="", help="브라우저 쿠키 문자열 (403 시 필요)")
+    parser.add_argument("--no-summary", action="store_true", help="요약 생성 건너뜀")
+    parser.add_argument("--delete-after", action="store_true", help="요약 후 영상 파일 삭제")
+    args = parser.parse_args()
+
+    match = re.search(r"/em/([a-f0-9]+)", args.url)
+    if not match:
+        print("URL 형식이 잘못됨. 예: https://portfolio.ajou.ac.kr/em/643f50a8ad83e")
+        sys.exit(1)
+
+    content_id = match.group(1)
+    print(f"content_id: {content_id}")
+
+    root = fetch_content_xml(content_id)
+    title, filename, cdn_url = parse_metadata(root)
+    print(f"제목: {title}")
+    print(f"CDN: {cdn_url}")
+
+    video_path = download_video(content_id, filename, cdn_url, title, args.cookies)
+
+    if not args.no_summary:
+        summarize_with_gemini(video_path, title)
+        if args.delete_after:
+            video_path.unlink()
+            print(f"영상 삭제됨: {video_path}")
+
+
+if __name__ == "__main__":
+    main()
