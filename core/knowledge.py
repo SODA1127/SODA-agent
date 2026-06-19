@@ -8,8 +8,11 @@ class KnowledgeRepository:
     def __init__(self, project_root: Optional[Path] = None):
         self.root = project_root or Path(__file__).parent.parent
         self.docs = self.root / "docs"
+        self._cache: Optional[str] = None
 
     def load_all(self) -> str:
+        if self._cache is not None:
+            return self._cache
         sections = []
         for label, subdir in [
             ("Architecture Decisions", "decisions"),
@@ -20,7 +23,11 @@ class KnowledgeRepository:
             content = self._load_dir(self.docs / subdir)
             if content:
                 sections.append(f"## {label}\n{content}")
-        return "\n\n".join(sections)
+        self._cache = "\n\n".join(sections)
+        return self._cache
+
+    def invalidate_cache(self) -> None:
+        self._cache = None
 
     def record_failure(self, title: str, reason: str, alternative: str) -> Path:
         """에이전트가 같은 실수를 반복하지 않도록 실패 기록 저장."""
@@ -39,6 +46,7 @@ class KnowledgeRepository:
             f"## 에이전트 지침\n이 방법은 시도하지 않는다.\n",
             encoding="utf-8",
         )
+        self.invalidate_cache()
         return path
 
     def record_decision(self, title: str, decision: str, reason: str, alternatives: str = "") -> Path:
@@ -59,6 +67,7 @@ class KnowledgeRepository:
             f"{alt_section}",
             encoding="utf-8",
         )
+        self.invalidate_cache()
         return path
 
     def _load_dir(self, directory: Path) -> str:
