@@ -14,6 +14,17 @@ from datetime import datetime
 from pathlib import Path
 
 REPO_DIR = Path(__file__).parent.parent.parent
+def _load_env():
+    env_path = Path(__file__).parent.parent / ".env"
+    if env_path.exists():
+        for line in env_path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                os.environ.setdefault(k.strip(), v.strip())
+
+_load_env()
+
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
@@ -42,31 +53,16 @@ def send_telegram(text: str):
 
 # ── Claude API ───────────────────────────────────────────────────────────────
 
-class APILimitError(Exception):
-    def __init__(self, reset_date: str = ""):
-        self.reset_date = reset_date
-        super().__init__(f"API 한도 초과 (리셋: {reset_date})")
-
-
 def call_claude(system: str, user: str) -> str:
-    import anthropic
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    try:
-        msg = client.messages.create(
-            model=MODEL,
-            max_tokens=4096,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-        return msg.content[0].text
-    except anthropic.BadRequestError as e:
-        body = str(e)
-        if "usage limits" in body or "regain access" in body:
-            import re
-            m = re.search(r"on (\d{4}-\d{2}-\d{2})", body)
-            reset = m.group(1) if m else "미정"
-            raise APILimitError(reset)
-        raise
+    """Claude Code CLI를 subprocess로 호출 — API 키 불필요, 구독 인증 사용."""
+    full_prompt = f"{system}\n\n{user}"
+    result = subprocess.run(
+        ["claude", "-p", full_prompt, "--output-format", "text"],
+        capture_output=True, text=True, timeout=120
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"claude CLI 오류: {result.stderr[:200]}")
+    return result.stdout.strip()
 
 
 # ── Codebase snapshot ────────────────────────────────────────────────────────
@@ -225,12 +221,8 @@ def main():
     print("🤔 개선 항목 분석 중...")
     try:
         items = analyze_improvements(snapshot)
-    except APILimitError as e:
-        msg = (
-            f"⏳ *SODA-agent 자동 개선* ({today})\n\n"
-            f"Claude API 한도 초과 — {e.reset_date}에 리셋됩니다.\n"
-            f"오늘 개선은 건너뜁니다."
-        )
+    except Exception as e:
+        msg = f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n\n`{str(e)[:200]}`"
         send_telegram(msg)
         print(msg)
         return
