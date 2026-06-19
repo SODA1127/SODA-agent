@@ -140,9 +140,9 @@ def call_claude(system: str, user: str) -> str:
         if api_key and not api_key.startswith("AIzaSyB059u6"):
             from google import genai
             client = genai.Client(api_key=api_key)
-            # 빠른 응답을 위해 gemini-2.0-flash 사용
+            # 빠른 응답을 위해 gemini-3.1-flash-lite 사용
             response = client.models.generate_content(
-                model="gemini-2.0-flash",
+                model="gemini-3.1-flash-lite",
                 contents=f"System Instruction: {system}\n\nUser Request: {user}"
             )
             if response.text:
