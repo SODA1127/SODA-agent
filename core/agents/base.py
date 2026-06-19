@@ -25,6 +25,7 @@ class BaseAgent:
         self.model = model
         self.backend = backend
         self.api_base = "http://localhost:1234/v1"
+        self._claude_client = None
 
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
         if self.backend == "claude":
@@ -52,13 +53,17 @@ class BaseAgent:
         except Exception as e:
             return f"[{self.name}] LM Studio error: {e}"
 
+    def _get_claude_client(self):
+        if self._claude_client is None:
+            import anthropic
+            self._claude_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
+        return self._claude_client
+
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:
-        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
         model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
         print(f"[{self.name}] Claude API ({model})...")
         try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=api_key)
+            client = self._get_claude_client()
             message = client.messages.create(
                 model=model,
                 max_tokens=8096,
