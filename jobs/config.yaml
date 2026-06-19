@@ -16,6 +16,14 @@ jobs:
     script: blog/compose_blog.sh
     model: anthropic/claude-sonnet-4-6
 
+  - id: daily-agent-improvement
+    name: "SODA-agent 자동 개선 (매일)"
+    schedule: "0 9 * * *"  # 매일 09:00 KST
+    tz: Asia/Seoul
+    script: improvement/daily_improve.py
+    model: anthropic/claude-sonnet-4-6
+    notify: telegram
+
   - id: daily-economy-briefing
     name: "경제 트렌드 브리핑 (매일)"
     schedule: "0 9 * * *"  # 매일 09:00 KST
