@@ -1,0 +1,99 @@
+import re
+from dataclasses import dataclass, field
+from typing import List
+from .base import BaseAgent
+from .planner import SprintContract
+
+
+@dataclass
+class EvaluationResult:
+    passed: bool
+    score: int  # 0–100
+    issues: List[str] = field(default_factory=list)
+    feedback: str = ""
+
+
+class EvaluatorAgent(BaseAgent):
+    def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx"):
+        super().__init__(
+            name="Evaluator",
+            role="QA & Security Auditor — validates implementations against sprint contracts",
+            model=model
+        )
+
+    def guide(self, contract: SprintContract, skill_md: str) -> str:
+        """Guide feedback loop — runs BEFORE generation to provide best practices and patterns."""
+        system_prompt = f"""You are a senior technical guide. Given a sprint goal, provide concrete
+patterns, examples, and anti-patterns that will help implement it correctly.
+
+Project Context:
+{skill_md}"""
+
+        criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
+        return self.execute(
+            prompt=f"Provide implementation guidance for:\nGoal: {contract.goal}\n\nSuccess criteria:\n{criteria_str}",
+            system_prompt=system_prompt,
+        )
+
+    def sense(self, contract: SprintContract, implementation: str) -> EvaluationResult:
+        """Sensor feedback loop — runs AFTER generation to validate correctness."""
+        criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
+        forbidden_str = "\n".join(f"- {f}" for f in contract.forbidden) if contract.forbidden else "None"
+
+        system_prompt = """You are a strict code reviewer. Evaluate whether the implementation satisfies ALL criteria.
+
+Respond in EXACTLY this format:
+RESULT: PASS
+SCORE: 85
+ISSUES:
+- issue description (or "None" if no issues)
+FEEDBACK:
+Detailed explanation of what passed and what needs improvement."""
+
+        prompt = f"""Goal: {contract.goal}
+
+Success Criteria (ALL must be met):
+{criteria_str}
+
+Forbidden (must not appear):
+{forbidden_str}
+
+Implementation:
+{implementation}
+
+Does this implementation fully satisfy every success criterion?"""
+
+        response = self.execute(prompt=prompt, system_prompt=system_prompt)
+        return self._parse(response)
+
+    def _parse(self, text: str) -> EvaluationResult:
+        passed = bool(re.search(r"RESULT:\s*PASS", text, re.IGNORECASE))
+
+        score = 0
+        m = re.search(r"SCORE:\s*(\d+)", text)
+        if m:
+            score = min(100, max(0, int(m.group(1))))
+
+        issues: List[str] = []
+        feedback_lines: List[str] = []
+        section = None
+
+        for line in text.splitlines():
+            stripped = line.strip()
+            if re.match(r"ISSUES:", stripped, re.IGNORECASE):
+                section = "issues"
+            elif re.match(r"FEEDBACK:", stripped, re.IGNORECASE):
+                section = "feedback"
+            elif section == "issues" and stripped.startswith("-"):
+                item = stripped.lstrip("- ").strip()
+                if item and item.lower() != "none":
+                    issues.append(item)
+            elif section == "feedback" and stripped:
+                feedback_lines.append(stripped)
+
+        return EvaluationResult(
+            passed=passed,
+            score=score,
+            issues=issues,
+            feedback="\n".join(feedback_lines),
+        )
