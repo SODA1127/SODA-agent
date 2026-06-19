@@ -45,18 +45,20 @@ class Harness:
         skill: Skill,
         max_retries: int = 3,
         pause_on_review: bool = False,
+        backend: str = "lm_studio",
     ):
         self.skill = skill
         self.max_retries = max_retries
         self.pause_on_review = pause_on_review
+        self.backend = backend
 
         project_root = Path(skill.path).parent.parent
         self.knowledge = KnowledgeRepository(project_root)
         self.feedback = FeedbackLoop(project_root)
 
-        self.planner = PlannerAgent()
-        self.generator = GeneratorAgent()
-        self.evaluator = EvaluatorAgent()
+        self.planner = PlannerAgent(backend=backend)
+        self.generator = GeneratorAgent(backend=backend)
+        self.evaluator = EvaluatorAgent(backend=backend)
 
         self.state = HarnessState.INIT
         self._log: List[str] = []

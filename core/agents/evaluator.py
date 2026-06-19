@@ -14,11 +14,12 @@ class EvaluationResult:
 
 
 class EvaluatorAgent(BaseAgent):
-    def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx"):
+    def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx", backend: str = "lm_studio"):
         super().__init__(
             name="Evaluator",
             role="QA & Security Auditor — validates implementations against sprint contracts",
-            model=model
+            model=model,
+            backend=backend,
         )
 
     def guide(self, contract: SprintContract, skill_md: str) -> str:

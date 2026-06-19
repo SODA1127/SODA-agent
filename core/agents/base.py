@@ -1,26 +1,70 @@
+import os
 import requests
 from typing import Dict, Optional
 
+CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
+
+
 class BaseAgent:
-    def __init__(self, name: str, role: str, model: str):
+    """에이전트 기반 클래스.
+
+    backend 옵션:
+    - "lm_studio" (기본값): 로컬 LM Studio (http://localhost:1234/v1)
+    - "claude": Anthropic Claude API (ANTHROPIC_API_KEY 환경변수 필요)
+    """
+
+    def __init__(
+        self,
+        name: str,
+        role: str,
+        model: str,
+        backend: str = "lm_studio",
+    ):
         self.name = name
         self.role = role
         self.model = model
+        self.backend = backend
         self.api_base = "http://localhost:1234/v1"
 
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
-        print(f"[{self.name}] Connecting to LM Studio ({self.model})...")
+        if self.backend == "claude":
+            return self._execute_claude(prompt, system_prompt)
+        return self._execute_lm_studio(prompt, system_prompt)
+
+    # ── Backend implementations ─────────────────────────────────────────────
+
+    def _execute_lm_studio(self, prompt: str, system_prompt: str) -> str:
+        print(f"[{self.name}] LM Studio ({self.model})...")
         try:
             payload = {
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": f"{system_prompt}\nYour specific role: {self.role}"},
-                    {"role": "user", "content": prompt}
+                    {"role": "user", "content": prompt},
                 ],
-                "temperature": 0.3
+                "temperature": 0.3,
             }
-            response = requests.post(f"{self.api_base}/chat/completions", json=payload, timeout=180)
+            response = requests.post(
+                f"{self.api_base}/chat/completions", json=payload, timeout=180
+            )
             response.raise_for_status()
             return response.json()["choices"][0]["message"]["content"]
         except Exception as e:
-            return f"Error in {self.name}: {str(e)}"
+            return f"[{self.name}] LM Studio error: {e}"
+
+    def _execute_claude(self, prompt: str, system_prompt: str) -> str:
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
+        print(f"[{self.name}] Claude API ({model})...")
+        try:
+            import anthropic
+            client = anthropic.Anthropic(api_key=api_key)
+            message = client.messages.create(
+                model=model,
+                max_tokens=8096,
+                system=f"{system_prompt}\nYour specific role: {self.role}",
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return message.content[0].text
+        except Exception as e:
+            return f"[{self.name}] Claude API error: {e}"

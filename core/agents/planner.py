@@ -13,11 +13,12 @@ class SprintContract:
 
 
 class PlannerAgent(BaseAgent):
-    def __init__(self, model: str = "qwen3.5-9b-claude-4.6-opus-reasoning-distilled-v2"):
+    def __init__(self, model: str = "qwen3.5-9b-claude-4.6-opus-reasoning-distilled-v2", backend: str = "lm_studio"):
         super().__init__(
             name="Planner",
             role="Technical Architect & Strategist — decomposes goals into structured sprint contracts",
-            model=model
+            model=model,
+            backend=backend,
         )
 
     def plan(self, goal: str, skill_md: str, knowledge: str = "") -> SprintContract:

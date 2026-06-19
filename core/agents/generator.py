@@ -3,11 +3,12 @@ from .planner import SprintContract
 
 
 class GeneratorAgent(BaseAgent):
-    def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx"):
+    def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx", backend: str = "lm_studio"):
         super().__init__(
             name="Generator",
             role="Expert Software Engineer — executes sprint plans step by step",
-            model=model
+            model=model,
+            backend=backend,
         )
 
     def generate(
