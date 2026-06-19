@@ -33,11 +33,16 @@ TELEGRAM_CHAT_ID   = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 # ── Telegram ─────────────────────────────────────────────────────────────────
 
-def _tg(method: str, **params) -> dict:
+def _tg(method: str, json_body: dict = None, **params) -> dict:
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
-    data = urllib.parse.urlencode(params).encode()
+    if json_body is not None:
+        body = json.dumps(json_body).encode()
+        req = urllib.request.Request(url, data=body,
+                                     headers={"Content-Type": "application/json"})
+    else:
+        body = urllib.parse.urlencode(params).encode()
+        req = urllib.request.Request(url, data=body)
     try:
-        req = urllib.request.Request(url, data=data)
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read())
     except Exception as e:
@@ -52,11 +57,32 @@ def send_telegram(text: str):
     if result.get("ok"):
         print("[Telegram] 전송 완료")
 
-def wait_for_reply(after_update_id: int, timeout_sec: int = WAIT_MINUTES * 60) -> str | None:
-    """사용자 답장을 long-polling으로 대기. 숫자 텍스트 반환 or None(시간 초과)."""
+def send_with_buttons(text: str, items: list[dict]) -> int:
+    """인라인 키보드 버튼으로 후보 목록 전송. callback_query는 openclaw가 가로채지 않음."""
+    keyboard = [[{"text": f"{i+1}. {it['title'][:35]}", "callback_data": str(i+1)}]
+                for i, it in enumerate(items)]
+    result = _tg("sendMessage", json_body={
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": text,
+        "parse_mode": "Markdown",
+        "reply_markup": {"inline_keyboard": keyboard},
+    })
+    msg = result.get("result", {})
+    print(f"[Telegram] 버튼 메시지 전송: message_id={msg.get('message_id')}")
+    return msg.get("message_id", 0)
+
+def answer_callback(callback_query_id: str):
+    _tg("answerCallbackQuery", callback_query_id=callback_query_id)
+
+def wait_for_button(timeout_sec: int = WAIT_MINUTES * 60) -> str | None:
+    """callback_query(버튼 탭)만 polling — openclaw message 이벤트와 충돌 없음."""
+    # 현재 update_id 이후 것만 받기
+    latest = _tg("getUpdates", offset=-1, limit=1)
+    updates = latest.get("result", [])
+    offset = (updates[-1]["update_id"] + 1) if updates else 0
+
     deadline = time.time() + timeout_sec
-    offset = after_update_id + 1
-    print(f"[Telegram] 답장 대기 중 ({WAIT_MINUTES}분)...")
+    print(f"[Telegram] 버튼 탭 대기 중 ({WAIT_MINUTES}분)...")
 
     while time.time() < deadline:
         remaining = int(deadline - time.time())
@@ -65,14 +91,14 @@ def wait_for_reply(after_update_id: int, timeout_sec: int = WAIT_MINUTES * 60) -
             break
 
         result = _tg("getUpdates", offset=offset, timeout=poll_timeout,
-                     allowed_updates="message")
+                     allowed_updates=json.dumps(["callback_query"]))
         for update in result.get("result", []):
             offset = update["update_id"] + 1
-            msg = update.get("message", {})
-            chat_id = str(msg.get("chat", {}).get("id", ""))
-            text = msg.get("text", "").strip()
-            if chat_id == str(TELEGRAM_CHAT_ID) and text.isdigit():
-                return text
+            cq = update.get("callback_query", {})
+            if str(cq.get("from", {}).get("id", "")) == str(TELEGRAM_CHAT_ID) or \
+               str(cq.get("message", {}).get("chat", {}).get("id", "")) == str(TELEGRAM_CHAT_ID):
+                answer_callback(cq["id"])
+                return cq.get("data")
 
     return None
 
@@ -217,31 +243,31 @@ def main():
         send_telegram(f"⚠️ SODA-agent 개선 항목을 파싱하지 못했습니다 ({today})")
         return
 
-    # 3. 후보 목록 텔레그램 전송
+    # 3. 후보 목록 인라인 버튼으로 전송
     items_text = "\n".join(
-        f"  {i+1}. [{it['difficulty']}] {it['title']}" for i, it in enumerate(items)
+        f"  {i+1}. `[{it['difficulty']}]` {it['title']}" for i, it in enumerate(items)
     )
-    send_telegram(
+    send_with_buttons(
         f"🤖 *SODA-agent 일일 개선* ({today})\n\n"
         f"*개선 후보 목록:*\n{items_text}\n\n"
-        f"번호로 답장하면 해당 항목을 구현합니다.\n"
-        f"_{WAIT_MINUTES}분 내 답장 없으면 1번 자동 실행_"
+        f"아래 버튼을 탭하면 해당 항목을 구현합니다.\n"
+        f"_{WAIT_MINUTES}분 내 선택 없으면 1번 자동 실행_",
+        items
     )
 
-    # 4. 사용자 선택 대기
-    last_update_id = get_latest_update_id()
-    reply = wait_for_reply(last_update_id, timeout_sec=WAIT_MINUTES * 60)
+    # 4. 버튼 탭 대기 (callback_query — openclaw와 충돌 없음)
+    reply = wait_for_button(timeout_sec=WAIT_MINUTES * 60)
 
     if reply and reply.isdigit():
         idx = int(reply) - 1
         if 0 <= idx < len(items):
             chosen = items[idx]
-            send_telegram(f"✅ *{idx+1}번 선택됨*\n`{chosen['title']}`\n\n구현 시작합니다...")
+            send_telegram(f"✅ *{idx+1}번 선택*\n`{chosen['title']}`\n\n구현 시작합니다...")
         else:
-            send_telegram(f"⚠️ 잘못된 번호 ({reply}). 1번으로 진행합니다.")
             chosen = items[0]
+            send_telegram(f"⚠️ 범위 초과. 1번으로 진행합니다.")
     else:
-        print("답장 없음 — 자동으로 1번 선택")
+        print("선택 없음 — 자동으로 easy 1번 선택")
         easy = [i for i in items if i.get("difficulty") == "easy"]
         chosen = easy[0] if easy else items[0]
         send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
