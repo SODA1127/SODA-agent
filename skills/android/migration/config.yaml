@@ -1,0 +1,8 @@
+name: "Android Migration"
+version: "1.0.0"
+category: "android"
+tags: ["migration", "kotlin", "compose"]
+author: "SODA-agent Team"
+tools:
+  - id: "j2k-converter"
+    path: "tools/j2k.py"

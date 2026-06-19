@@ -1,0 +1,8 @@
+name: "Android Code Review"
+version: "1.0.0"
+category: "android"
+tags: ["review", "performance", "architecture"]
+author: "SODA-agent Team"
+tools:
+  - id: "static-analyzer"
+    path: "tools/analyze.py"
