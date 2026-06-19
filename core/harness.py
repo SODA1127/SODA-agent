@@ -7,6 +7,7 @@ from core.skill_manager import Skill
 from core.agents import PlannerAgent, GeneratorAgent, EvaluatorAgent, SprintContract, EvaluationResult
 from core.knowledge import KnowledgeRepository
 from core.feedback import FeedbackLoop
+from core.journal import Journal
 
 
 class HarnessState(Enum):
@@ -55,6 +56,7 @@ class Harness:
         project_root = Path(skill.path).parent.parent
         self.knowledge = KnowledgeRepository(project_root)
         self.feedback = FeedbackLoop(project_root)
+        self.journal = Journal(project_root)
 
         self.planner = PlannerAgent(backend=backend)
         self.generator = GeneratorAgent(backend=backend)
@@ -150,7 +152,44 @@ class Harness:
 
         result.state = self.state
         result.log = list(self._log)
+
+        # ── 일지 자동 작성 ───────────────────────────────────────────────────
+        lessons = self._extract_lessons(contract, evaluation)
+        journal_path = self.journal.write_sprint(
+            goal=user_goal,
+            state=self.state.value,
+            attempts=attempt,
+            score=evaluation.score if evaluation else None,
+            issues=evaluation.issues if evaluation else [],
+            feedback=evaluation.feedback if evaluation and not evaluation.passed else "",
+            lessons=lessons,
+            agent=f"Harness[{self.backend}]",
+        )
+        self._log_print(f"📓 Journal: {journal_path}")
+
         return result
+
+    def _extract_lessons(
+        self,
+        contract: Optional[SprintContract],
+        evaluation: Optional[EvaluationResult],
+    ) -> List[str]:
+        """스프린트 결과에서 Lesson Learned 자동 추출."""
+        lessons: List[str] = []
+
+        if evaluation and evaluation.passed and contract:
+            lessons.append(f"'{contract.goal}' 스프린트 성공")
+
+        if evaluation and not evaluation.passed:
+            for issue in (evaluation.issues or []):
+                lessons.append(f"미해결 이슈: {issue}")
+            if evaluation.feedback:
+                # 첫 문장만 lesson으로 추출
+                first = evaluation.feedback.split(".")[0].strip()
+                if first:
+                    lessons.append(first)
+
+        return lessons
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 
