@@ -16,7 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-SAVE_DIR = Path.home() / "Downloads" / "ajou_lectures"
+BASE_DIR = Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/아주대/ajou_univ/ajou_lectures_summary"
 MODEL = "gemini-2.5-pro"
 GEMINI_API_KEY = os.environ.get("GOOGLE_API_KEY", "")
 
@@ -46,9 +46,23 @@ def safe_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
 
 
+def extract_subject(title: str) -> str:
+    # "언어란 무엇인가 10주차 3강" → "언어란 무엇인가"
+    match = re.search(r'\s+\d+주차|\s+\d+강|\s+\d+차시', title)
+    if match:
+        return title[:match.start()].strip()
+    return title.strip()
+
+
+def subject_dir(title: str) -> Path:
+    subject = extract_subject(title)
+    path = BASE_DIR / subject
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def download_video(content_id: str, filename: str, cdn_url: str, title: str, cookies: str = "") -> Path:
-    SAVE_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = SAVE_DIR / f"{safe_filename(title)}.mp4"
+    out_path = subject_dir(title) / f"{safe_filename(title)}.mp4"
 
     if out_path.exists():
         print(f"이미 존재함: {out_path}")
@@ -154,7 +168,7 @@ def summarize_with_gemini(video_path: Path, title: str) -> Path:
         contents=[types.Part.from_uri(file_uri=video_file.uri, mime_type="video/mp4"), prompt]
     )
 
-    summary_path = SAVE_DIR / f"{safe_filename(title)}_요약.md"
+    summary_path = subject_dir(title) / f"{safe_filename(title)}_요약.md"
     summary_path.write_text(f"# {title} - 강의 요약\n\n{response.text}", encoding="utf-8")
     print(f"요약 저장됨: {summary_path}")
 
