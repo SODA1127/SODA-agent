@@ -111,13 +111,47 @@ def get_latest_update_id() -> int:
 # ── Claude CLI ────────────────────────────────────────────────────────────────
 
 def call_claude(system: str, user: str) -> str:
-    result = subprocess.run(
-        ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"],
-        capture_output=True, text=True, timeout=120
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"claude CLI 오류: {result.stderr[:200]}")
-    return result.stdout.strip()
+    try:
+        # stdin=subprocess.DEVNULL를 추가하여 Warning: no stdin data... 경고와 3초 대기를 회피합니다.
+        result = subprocess.run(
+            ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"],
+            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL
+        )
+        if result.returncode == 0 and "session limit" not in result.stderr and "session limit" not in result.stdout:
+            return result.stdout.strip()
+        print(f"[Claude CLI] 실패 또는 세션 한도 도달 (code={result.returncode}). Gemini 백업 모델로 대체 시도합니다...")
+    except Exception as e:
+        print(f"[Claude CLI] 에러 발생 ({e}). Gemini 백업 모델로 대체 시도합니다...")
+
+    # Gemini 백업 호출
+    try:
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            env_path = Path(__file__).parent.parent / ".env"
+            if env_path.exists():
+                for line in env_path.read_text().splitlines():
+                    line = line.strip()
+                    if line and "=" in line:
+                        k, _, v = line.partition("=")
+                        if k.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+                            api_key = v.strip()
+                            break
+        
+        if api_key and not api_key.startswith("AIzaSyB059u6"):
+            from google import genai
+            client = genai.Client(api_key=api_key)
+            # 빠른 응답을 위해 gemini-2.0-flash 사용
+            response = client.models.generate_content(
+                model="gemini-2.0-flash",
+                contents=f"System Instruction: {system}\n\nUser Request: {user}"
+            )
+            if response.text:
+                print("[Gemini] 백업 모델 호출 성공")
+                return response.text.strip()
+    except Exception as e:
+        print(f"[Gemini 백업] 호출 실패: {e}")
+
+    raise RuntimeError("Claude CLI 및 Gemini 백업 모델 호출에 모두 실패했습니다.")
 
 
 # ── Codebase snapshot ─────────────────────────────────────────────────────────
