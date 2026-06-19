@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
 SODA-agent 자동 일일 개선 스크립트
-매일 09:00 실행 — 개선 항목 분석 → 1개 구현 → 커밋/푸시 → 텔레그램 알림
+매일 09:00 실행:
+  1. 코드베이스 분석 → 후보 5개 텔레그램 전송
+  2. 30분 대기 — 사용자가 번호로 답장하면 해당 항목 구현
+  3. 답장 없으면 자동으로 1번(easy) 구현
+  4. 완료 후 텔레그램 결과 전송 + 커밋/푸시
 """
 
-import os
-import sys
-import subprocess
-import json
-import urllib.request
-import urllib.parse
+import os, sys, subprocess, json, time, urllib.request, urllib.parse
 from datetime import datetime
 from pathlib import Path
 
 REPO_DIR = Path(__file__).parent.parent.parent
+WAIT_MINUTES = 30  # 사용자 답장 대기 시간
+
+
 def _load_env():
     env_path = Path(__file__).parent.parent / ".env"
     if env_path.exists():
@@ -26,38 +28,65 @@ def _load_env():
 _load_env()
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-MODEL = "claude-sonnet-4-6"
+TELEGRAM_CHAT_ID   = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 
-# ── Telegram ────────────────────────────────────────────────────────────────
+# ── Telegram ─────────────────────────────────────────────────────────────────
 
-def send_telegram(text: str):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("[Telegram] 토큰 없음, 스킵")
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    data = urllib.parse.urlencode({
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": text,
-        "parse_mode": "Markdown",
-    }).encode()
+def _tg(method: str, **params) -> dict:
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
+    data = urllib.parse.urlencode(params).encode()
     try:
         req = urllib.request.Request(url, data=data)
-        urllib.request.urlopen(req, timeout=10)
-        print("[Telegram] 전송 완료")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read())
     except Exception as e:
-        print(f"[Telegram] 전송 실패: {e}")
+        print(f"[Telegram/{method}] 실패: {e}")
+        return {}
+
+def send_telegram(text: str):
+    if not TELEGRAM_BOT_TOKEN:
+        print("[Telegram] 토큰 없음")
+        return
+    result = _tg("sendMessage", chat_id=TELEGRAM_CHAT_ID, text=text, parse_mode="Markdown")
+    if result.get("ok"):
+        print("[Telegram] 전송 완료")
+
+def wait_for_reply(after_update_id: int, timeout_sec: int = WAIT_MINUTES * 60) -> str | None:
+    """사용자 답장을 long-polling으로 대기. 숫자 텍스트 반환 or None(시간 초과)."""
+    deadline = time.time() + timeout_sec
+    offset = after_update_id + 1
+    print(f"[Telegram] 답장 대기 중 ({WAIT_MINUTES}분)...")
+
+    while time.time() < deadline:
+        remaining = int(deadline - time.time())
+        poll_timeout = min(30, remaining)
+        if poll_timeout <= 0:
+            break
+
+        result = _tg("getUpdates", offset=offset, timeout=poll_timeout,
+                     allowed_updates="message")
+        for update in result.get("result", []):
+            offset = update["update_id"] + 1
+            msg = update.get("message", {})
+            chat_id = str(msg.get("chat", {}).get("id", ""))
+            text = msg.get("text", "").strip()
+            if chat_id == str(TELEGRAM_CHAT_ID) and text.isdigit():
+                return text
+
+    return None
+
+def get_latest_update_id() -> int:
+    result = _tg("getUpdates", offset=-1, limit=1)
+    updates = result.get("result", [])
+    return updates[-1]["update_id"] if updates else 0
 
 
-# ── Claude API ───────────────────────────────────────────────────────────────
+# ── Claude CLI ────────────────────────────────────────────────────────────────
 
 def call_claude(system: str, user: str) -> str:
-    """Claude Code CLI를 subprocess로 호출 — API 키 불필요, 구독 인증 사용."""
-    full_prompt = f"{system}\n\n{user}"
     result = subprocess.run(
-        ["claude", "-p", full_prompt, "--output-format", "text"],
+        ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"],
         capture_output=True, text=True, timeout=120
     )
     if result.returncode != 0:
@@ -65,67 +94,46 @@ def call_claude(system: str, user: str) -> str:
     return result.stdout.strip()
 
 
-# ── Codebase snapshot ────────────────────────────────────────────────────────
+# ── Codebase snapshot ─────────────────────────────────────────────────────────
 
 def snapshot_codebase() -> str:
-    """핵심 파일 구조와 최근 변경사항 요약."""
-    lines = []
-
-    # 파일 트리
     result = subprocess.run(
-        ["find", ".", "-name", "*.py", "-o", "-name", "*.md", "-o", "-name", "*.yaml",
-         "-o", "-name", "*.sh"],
+        ["find", ".", "-name", "*.py", "-o", "-name", "*.md",
+         "-o", "-name", "*.yaml", "-o", "-name", "*.sh"],
         capture_output=True, text=True, cwd=str(REPO_DIR)
     )
-    files = [f for f in result.stdout.splitlines()
-             if not any(x in f for x in [".git", "__pycache__", "venv", "node_modules"])]
-    lines.append("## 파일 목록\n" + "\n".join(sorted(files)))
+    files = sorted(f for f in result.stdout.splitlines()
+                   if not any(x in f for x in [".git", "__pycache__", "venv", "node_modules"]))
 
-    # 최근 커밋 5개
-    log = subprocess.run(
-        ["git", "log", "--oneline", "-10"],
-        capture_output=True, text=True, cwd=str(REPO_DIR)
-    ).stdout
-    lines.append(f"\n## 최근 커밋\n{log}")
+    log = subprocess.run(["git", "log", "--oneline", "-10"],
+                         capture_output=True, text=True, cwd=str(REPO_DIR)).stdout
 
-    # 오늘 일지
     today = datetime.now().strftime("%Y-%m-%d")
     journal_path = REPO_DIR / "docs" / "journal" / f"{today}.md"
-    if journal_path.exists():
-        lines.append(f"\n## 오늘 일지\n{journal_path.read_text()[:2000]}")
+    journal = journal_path.read_text()[:2000] if journal_path.exists() else ""
 
-    # AGENTS.md 요약
     agents_md = REPO_DIR / "AGENTS.md"
-    if agents_md.exists():
-        lines.append(f"\n## AGENTS.md (일부)\n{agents_md.read_text()[:1500]}")
+    agents = agents_md.read_text()[:1500] if agents_md.exists() else ""
 
-    return "\n".join(lines)
+    return "\n".join([
+        f"## 파일 목록\n" + "\n".join(files),
+        f"\n## 최근 커밋\n{log}",
+        f"\n## 오늘 일지\n{journal}" if journal else "",
+        f"\n## AGENTS.md\n{agents}" if agents else "",
+    ])
 
 
-# ── Improvement analysis ─────────────────────────────────────────────────────
+# ── Analysis & Implementation ─────────────────────────────────────────────────
 
 def analyze_improvements(snapshot: str) -> list[dict]:
-    """Claude에게 개선 항목 5개 제안 요청."""
-    system = """You are a senior software architect reviewing a Python agent framework called SODA-agent.
-Analyze the codebase and suggest concrete, small improvements.
-
-Each improvement must be:
-- Implementable in under 50 lines of code
-- Self-contained (no external dependencies beyond what's installed)
-- Genuinely useful (not cosmetic)
+    system = """You are a senior software architect reviewing SODA-agent (Python agent framework).
+Suggest 5 concrete, small improvements. Each must be implementable in under 50 lines.
 
 Respond ONLY as valid JSON array:
-[
-  {"id": 1, "title": "...", "file": "path/to/file.py", "description": "what to add/change", "difficulty": "easy|medium"},
-  ...
-]
-Suggest exactly 5 improvements."""
+[{"id":1,"title":"...","file":"path/to/file.py","description":"what to change","difficulty":"easy|medium"}]"""
 
     response = call_claude(system, f"SODA-agent codebase:\n\n{snapshot}")
-
-    # JSON 추출
-    start = response.find("[")
-    end = response.rfind("]") + 1
+    start, end = response.find("["), response.rfind("]") + 1
     if start == -1 or end == 0:
         return []
     try:
@@ -134,76 +142,56 @@ Suggest exactly 5 improvements."""
         return []
 
 
-# ── Implement improvement ────────────────────────────────────────────────────
+def implement_improvement(item: dict, snapshot: str) -> bool:
+    target = REPO_DIR / item["file"]
+    existing = f"\nExisting:\n```\n{target.read_text()[:3000]}\n```" if target.exists() else ""
 
-def implement_improvement(item: dict, snapshot: str) -> tuple[bool, str]:
-    """선택된 개선 항목을 Claude가 직접 구현."""
-    target_file = REPO_DIR / item["file"]
+    system = "Output ONLY the complete new file content. No explanation, no markdown fences."
+    prompt = (f"Implement: {item['title']}\nFile: {item['file']}\n"
+              f"Description: {item['description']}{existing}\n\nContext:\n{snapshot[:2000]}")
 
-    existing = ""
-    if target_file.exists():
-        existing = f"\nExisting file content:\n```python\n{target_file.read_text()[:3000]}\n```"
-
-    system = """You are implementing a specific improvement to a Python codebase.
-Output ONLY the complete new file content — no explanation, no markdown fences, no commentary.
-The output will be written directly to the file."""
-
-    prompt = f"""Implement this improvement:
-Title: {item['title']}
-File: {item['file']}
-Description: {item['description']}
-{existing}
-
-Codebase context:
-{snapshot[:3000]}
-
-Output the complete file content only."""
-
-    new_content = call_claude(system, prompt)
-
-    # 마크다운 코드 블록 제거
-    if new_content.startswith("```"):
-        lines = new_content.splitlines()
-        new_content = "\n".join(lines[1:-1] if lines[-1] == "```" else lines[1:])
+    content = call_claude(system, prompt)
+    if content.startswith("```"):
+        lines = content.splitlines()
+        content = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
 
     try:
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        target_file.write_text(new_content, encoding="utf-8")
-        return True, new_content
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return True
     except Exception as e:
-        return False, str(e)
+        print(f"파일 쓰기 실패: {e}")
+        return False
 
-
-# ── Git ──────────────────────────────────────────────────────────────────────
 
 def git_commit_push(title: str, file_path: str) -> bool:
     try:
         subprocess.run(["git", "add", file_path], cwd=str(REPO_DIR), check=True)
         subprocess.run(
-            ["git", "commit", "-m", f"improve: {title}\n\nCo-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"],
+            ["git", "commit", "-m",
+             f"improve: {title}\n\nCo-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"],
             cwd=str(REPO_DIR), check=True
         )
         subprocess.run(["git", "push", "origin", "main"], cwd=str(REPO_DIR), check=True)
         return True
-    except subprocess.CalledProcessError as e:
-        print(f"Git 실패: {e}")
+    except subprocess.CalledProcessError:
         return False
 
 
-# ── Journal ──────────────────────────────────────────────────────────────────
-
-def write_journal(items: list[dict], implemented: dict, success: bool):
+def write_journal(items: list[dict], chosen: dict, success: bool):
     sys.path.insert(0, str(REPO_DIR))
     from core.journal import Journal
     j = Journal(REPO_DIR)
-    all_titles = "\n".join(f"- [{i['difficulty']}] {i['title']}" for i in items)
-    j.write_note(f"일일 개선 분석 — {len(items)}개 항목 도출:\n{all_titles}", tag="🔍")
-    if implemented:
+    j.write_note(
+        "일일 개선 분석 — " + ", ".join(f"[{i['difficulty']}] {i['title']}" for i in items),
+        tag="🔍"
+    )
+    if chosen:
         j.write_lesson(
-            title=implemented["title"],
-            context=f"자동 개선 루틴 — {implemented['file']}",
-            lesson=implemented["description"],
-            action="다음 실행 시 추가 개선 항목 선택"
+            title=chosen["title"],
+            context=f"자동 개선 루틴 — {chosen['file']}",
+            lesson=chosen["description"],
+            action="" if success else "구현 실패 — 다음 실행 시 재시도"
         )
 
 
@@ -213,8 +201,8 @@ def main():
     today = datetime.now().strftime("%m/%d")
     print(f"[{datetime.now()}] SODA-agent 자동 개선 시작")
 
-    # 1. 코드베이스 분석
-    print("📊 코드베이스 스냅샷 생성...")
+    # 1. 스냅샷
+    print("📊 코드베이스 분석 중...")
     snapshot = snapshot_codebase()
 
     # 2. 개선 항목 도출
@@ -222,46 +210,62 @@ def main():
     try:
         items = analyze_improvements(snapshot)
     except Exception as e:
-        msg = f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n\n`{str(e)[:200]}`"
-        send_telegram(msg)
-        print(msg)
+        send_telegram(f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n`{str(e)[:200]}`")
         return
 
     if not items:
-        msg = f"⚠️ SODA-agent 개선 분석 실패 ({today})"
-        send_telegram(msg)
+        send_telegram(f"⚠️ SODA-agent 개선 항목을 파싱하지 못했습니다 ({today})")
         return
 
-    # 3. easy 항목 우선 선택
-    easy = [i for i in items if i.get("difficulty") == "easy"]
-    chosen = easy[0] if easy else items[0]
+    # 3. 후보 목록 텔레그램 전송
+    items_text = "\n".join(
+        f"  {i+1}. [{it['difficulty']}] {it['title']}" for i, it in enumerate(items)
+    )
+    send_telegram(
+        f"🤖 *SODA-agent 일일 개선* ({today})\n\n"
+        f"*개선 후보 목록:*\n{items_text}\n\n"
+        f"번호로 답장하면 해당 항목을 구현합니다.\n"
+        f"_{WAIT_MINUTES}분 내 답장 없으면 1번 자동 실행_"
+    )
 
-    # 4. 구현
+    # 4. 사용자 선택 대기
+    last_update_id = get_latest_update_id()
+    reply = wait_for_reply(last_update_id, timeout_sec=WAIT_MINUTES * 60)
+
+    if reply and reply.isdigit():
+        idx = int(reply) - 1
+        if 0 <= idx < len(items):
+            chosen = items[idx]
+            send_telegram(f"✅ *{idx+1}번 선택됨*\n`{chosen['title']}`\n\n구현 시작합니다...")
+        else:
+            send_telegram(f"⚠️ 잘못된 번호 ({reply}). 1번으로 진행합니다.")
+            chosen = items[0]
+    else:
+        print("답장 없음 — 자동으로 1번 선택")
+        easy = [i for i in items if i.get("difficulty") == "easy"]
+        chosen = easy[0] if easy else items[0]
+        send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
+
+    # 5. 구현
     print(f"⚙️ 구현 중: {chosen['title']}")
-    success, _ = implement_improvement(chosen, snapshot)
+    success = implement_improvement(chosen, snapshot)
 
-    # 5. 커밋 & 푸시
-    pushed = False
-    if success:
-        pushed = git_commit_push(chosen["title"], chosen["file"])
+    # 6. 커밋/푸시
+    pushed = git_commit_push(chosen["title"], chosen["file"]) if success else False
 
-    # 6. 일지 작성
+    # 7. 일지
     write_journal(items, chosen, success and pushed)
 
-    # 7. 텔레그램 알림
-    items_text = "\n".join(f"  {i+1}. [{it['difficulty']}] {it['title']}" for i, it in enumerate(items))
-    status = "✅ 구현 완료" if (success and pushed) else "⚠️ 구현 실패"
-
-    msg = (
-        f"🤖 *SODA-agent 일일 개선* ({today})\n\n"
-        f"*오늘 개선된 항목:*\n"
-        f"→ `{chosen['title']}`\n"
-        f"→ 파일: `{chosen['file']}`\n"
-        f"→ {status}\n\n"
-        f"*전체 후보 목록:*\n{items_text}"
+    # 8. 완료 알림
+    status = "✅ 완료" if (success and pushed) else "⚠️ 실패"
+    send_telegram(
+        f"🏁 *구현 {status}* ({today})\n\n"
+        f"*항목:* `{chosen['title']}`\n"
+        f"*파일:* `{chosen['file']}`\n"
+        f"*상태:* {status}" +
+        ("\n\ngit push 완료 ✓" if pushed else "")
     )
-    send_telegram(msg)
-    print(msg)
+    print(f"완료: {chosen['title']} — {status}")
 
 
 if __name__ == "__main__":
