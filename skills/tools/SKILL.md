@@ -43,9 +43,9 @@ python3 ajou_downloader.py <url> --no-summary
 ```
 
 ## Output
-저장 경로: `~/Library/Mobile Documents/com~apple~CloudDocs/아주대/ajou_univ/ajou_lectures_summary/<과목명>/`
+저장 경로: `~/Downloads/ajou_lectures/<과목명>/`
 - `<title>.mp4` — 강의 영상 (--delete-after 시 삭제)
-- `<title>_요약.md` — Gemini 요약 (gemini-2.5-pro)
+- `<title>_요약.md` — Gemini 요약 (gemini-3.1-pro-preview)
 
 과목명은 제목에서 자동 추출 ("언어란 무엇인가 10주차 3강" → "언어란 무엇인가" 폴더)
 

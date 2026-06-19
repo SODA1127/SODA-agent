@@ -16,9 +16,52 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-BASE_DIR = Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/아주대/ajou_univ/ajou_lectures_summary"
-MODEL = "gemini-2.5-pro"
-GEMINI_API_KEY = os.environ.get("GOOGLE_API_KEY", "")
+BASE_DIR = Path.home() / "Downloads/ajou_lectures"
+DEFAULT_MODEL = "gemini-3.1-pro-preview"
+
+def get_api_key() -> str:
+    # 1. Try GEMINI_API_KEY from env
+    key = os.environ.get("GEMINI_API_KEY", "")
+    if key and not key.startswith("AIzaSyB059u6"):
+        return key
+    
+    # 2. Try GOOGLE_API_KEY from env
+    key = os.environ.get("GOOGLE_API_KEY", "")
+    if key and not key.startswith("AIzaSyB059u6"):
+        return key
+
+    # 3. Try to load from jobs/.env in the project
+    try:
+        env_path = Path("/Users/leekijung/Documents/git/SODA-agent/jobs/.env")
+        if env_path.exists():
+            content = env_path.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k in ("GEMINI_API_KEY", "GOOGLE_API_KEY") and v and not v.startswith("AIzaSyB059u6"):
+                        return v
+    except Exception:
+        pass
+
+    # 4. Try parsing ~/.zshrc
+    try:
+        zshrc = Path.home() / ".zshrc"
+        if zshrc.exists():
+            content = zshrc.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                match = re.search(r'export\s+(GOOGLE_API_KEY|GEMINI_API_KEY)\s*=\s*["\']?([^"\']+)["\']?', line)
+                if match:
+                    val = match.group(2)
+                    if val and not val.startswith("AIzaSyB059u6"):
+                        return val
+    except Exception:
+        pass
+
+    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+
+GEMINI_API_KEY = get_api_key()
 
 
 def fetch_content_xml(content_id: str) -> ET.Element:
@@ -96,9 +139,9 @@ def download_video(content_id: str, filename: str, cdn_url: str, title: str, coo
     return out_path
 
 
-def summarize_with_gemini(video_path: Path, title: str) -> Path:
+def summarize_with_gemini(video_path: Path, title: str, model_name: str = DEFAULT_MODEL) -> Path:
     if not GEMINI_API_KEY:
-        print("GOOGLE_API_KEY 환경변수가 없습니다.")
+        print("GEMINI_API_KEY 또는 GOOGLE_API_KEY가 존재하지 않거나 올바르지 않습니다.")
         sys.exit(1)
 
     from google import genai
@@ -164,7 +207,7 @@ def summarize_with_gemini(video_path: Path, title: str) -> Path:
 """
     print("요약 생성 중...")
     response = client.models.generate_content(
-        model=MODEL,
+        model=model_name,
         contents=[types.Part.from_uri(file_uri=video_file.uri, mime_type="video/mp4"), prompt]
     )
 
@@ -182,6 +225,7 @@ def main():
     parser.add_argument("--cookies", default="", help="브라우저 쿠키 문자열 (403 시 필요)")
     parser.add_argument("--no-summary", action="store_true", help="요약 생성 건너뜀")
     parser.add_argument("--delete-after", action="store_true", help="요약 후 영상 파일 삭제")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini 모델명 (기본값: {DEFAULT_MODEL})")
     args = parser.parse_args()
 
     match = re.search(r"/em/([a-f0-9]+)", args.url)
@@ -200,7 +244,7 @@ def main():
     video_path = download_video(content_id, filename, cdn_url, title, args.cookies)
 
     if not args.no_summary:
-        summarize_with_gemini(video_path, title)
+        summarize_with_gemini(video_path, title, args.model)
         if args.delete_after:
             video_path.unlink()
             print(f"영상 삭제됨: {video_path}")
