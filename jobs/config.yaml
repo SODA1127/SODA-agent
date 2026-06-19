@@ -1,0 +1,28 @@
+# SODA-agent 자동화 작업 설정
+# openclaw cron에 동일하게 등록되어 실행됨
+
+jobs:
+  - id: compose-blog-tue
+    name: "Compose Internals 블로그 포스팅 (화요일)"
+    schedule: "0 9 * * 2"  # 매주 화요일 09:00 KST
+    tz: Asia/Seoul
+    script: blog/compose_blog.sh
+    model: anthropic/claude-sonnet-4-6
+
+  - id: compose-blog-thu
+    name: "Compose Internals 블로그 포스팅 (목요일)"
+    schedule: "0 9 * * 4"  # 매주 목요일 09:00 KST
+    tz: Asia/Seoul
+    script: blog/compose_blog.sh
+    model: anthropic/claude-sonnet-4-6
+
+  - id: daily-economy-briefing
+    name: "경제 트렌드 브리핑 (매일)"
+    schedule: "0 9 * * *"  # 매일 09:00 KST
+    tz: Asia/Seoul
+    script: briefing/daily_brief.sh
+    model: anthropic/claude-sonnet-4-6
+    channels:
+      - gmail
+      - telegram
+      - kakao
