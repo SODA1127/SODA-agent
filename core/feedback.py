@@ -31,7 +31,7 @@ class FeedbackLoop:
         all_issues: List[str] = []
         all_output: List[str] = []
 
-        for sensor in [self._check_structure_drift, self._run_tests, self._check_doc_drift]:
+        for sensor in [self._check_structure_drift, self._check_python_syntax, self._run_tests, self._check_doc_drift]:
             result = sensor()
             if not result.passed:
                 all_issues.extend(result.issues)
@@ -44,6 +44,31 @@ class FeedbackLoop:
         )
 
     # ── Individual sensors ──────────────────────────────────────────────────
+
+    def _check_python_syntax(self) -> SensorResult:
+        """모든 파이썬 파일의 문법 검사 (ast.parse)."""
+        import ast
+        errors: List[str] = []
+        for p in self.root.rglob("*.py"):
+            if any(part in self.EXCLUDE_DIRS for part in p.parts):
+                continue
+            try:
+                file_content = p.read_text(encoding="utf-8")
+                ast.parse(file_content, filename=str(p))
+            except SyntaxError as e:
+                errors.append(f"{p.relative_to(self.root)}: {e}")
+            except Exception as e:
+                pass
+
+        if errors:
+            return SensorResult(
+                passed=False,
+                output=f"Python syntax error detected:\n" + "\n".join(errors),
+                issues=[f"SyntaxError: {err}" for err in errors],
+            )
+        return SensorResult(passed=True, output="Python Syntax: OK")
+
+
 
     def _check_structure_drift(self) -> SensorResult:
         """임시/백업 파일 존재 감지 (구조 드리프트)."""

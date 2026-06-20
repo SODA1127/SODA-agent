@@ -1,3 +1,4 @@
+from __future__ import annotations
 #!/usr/bin/env python3
 """
 SODA-agent 자동 일일 개선 스크립트
@@ -8,7 +9,8 @@ SODA-agent 자동 일일 개선 스크립트
   4. 완료 후 텔레그램 결과 전송 + 커밋/푸시
 """
 
-from __future__ import annotations
+import ssl
+ssl._create_default_https_context = ssl._create_unverified_context
 
 import os, sys, subprocess, json, time, urllib.request, urllib.parse
 from datetime import datetime

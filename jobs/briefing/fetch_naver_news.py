@@ -5,6 +5,8 @@ import re
 import html
 import sys
 import time
+import ssl
+ssl._create_default_https_context = ssl._create_unverified_context
 
 def get_news_robust():
     try:
@@ -64,18 +66,21 @@ def get_news_robust():
     return None
 
 def call_gemini(model, prompt, api_key):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
     try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'), headers={'Content-Type': 'application/json'})
-        with urllib.request.urlopen(req) as response:
-            res_data = json.loads(response.read().decode('utf-8'))
-            if "candidates" in res_data and res_data["candidates"]:
-                return res_data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            return None
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        actual_model = model
+        if model == 'gemini-pro':
+            actual_model = 'gemini-1.5-pro'
+        response = client.models.generate_content(
+            model=actual_model,
+            contents=prompt
+        )
+        if response.text:
+            return response.text.strip()
     except Exception as e:
-        # print(f"Model {model} failed: {e}", file=sys.stderr)
-        return None
+        pass
+    return None
 
 def clean_output(text):
     if not text: return ""
@@ -127,20 +132,15 @@ def summarize_with_api(news_list):
 
     result_text = None
     if api_key:
-        # Try primary model (2.0-flash)
-        res = call_gemini("gemini-2.0-flash", prompt, api_key)
+        # Try primary model (gemini-2.5-flash)
+        res = call_gemini("gemini-2.5-flash", prompt, api_key)
         if res: 
             result_text = res
         else:
-            # Try fallback model (1.5-flash)
+            # Try fallback model (gemini-2.5-pro)
             time.sleep(1)
-            res = call_gemini("gemini-1.5-flash", prompt, api_key) 
+            res = call_gemini("gemini-2.5-pro", prompt, api_key) 
             if res: result_text = res
-            else:
-                # Try fallback model (gemini-pro)
-                time.sleep(1)
-                res = call_gemini("gemini-pro", prompt, api_key) 
-                if res: result_text = res
 
     if result_text:
         return clean_output(result_text)

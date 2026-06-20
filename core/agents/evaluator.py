@@ -98,3 +98,17 @@ Does this implementation fully satisfy every success criterion?"""
             issues=issues,
             feedback="\n".join(feedback_lines),
         )
+
+
+    def poll_for_marker(self, marker_path: str, timeout_sec: int = 60, interval_sec: int = 2) -> bool:
+        """비동기 작업 완료를 나타내는 특정 마커 파일의 존재를 폴링하며 대기합니다."""
+        import time
+        from pathlib import Path
+        
+        p = Path(marker_path)
+        start_time = time.time()
+        while time.time() - start_time < timeout_sec:
+            if p.exists():
+                return True
+            time.sleep(interval_sec)
+        return False
