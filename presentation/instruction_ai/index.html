@@ -579,18 +579,27 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/reveal.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <script src="assets/mermaid.min.js"></script>
     <script>
-        // Initialize Mermaid
-        mermaid.initialize({ 
-            startOnLoad: false, 
-            theme: 'dark',
-            securityLevel: 'loose',
-            fontFamily: 'Pretendard'
-        });
+        // Safely check and initialize Mermaid without blocking Reveal.js
+        if (typeof mermaid !== 'undefined') {
+            try {
+                mermaid.initialize({ 
+                    startOnLoad: false, 
+                    theme: 'dark',
+                    securityLevel: 'loose',
+                    fontFamily: 'Pretendard'
+                });
+            } catch (e) {
+                console.error('Mermaid init failed:', e);
+            }
+        } else {
+            console.warn('Mermaid library not loaded!');
+        }
 
         // Parse and render the mermaid chart only when visible to prevent layout dimension errors (NaN)
         function renderVisibleMermaid() {
+            if (typeof mermaid === 'undefined') return;
             var currentSlide = Reveal.getCurrentSlide();
             if (!currentSlide) return;
             
