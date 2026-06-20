@@ -25,18 +25,18 @@
             text-transform: none !important;
             font-weight: 800 !important;
             letter-spacing: -0.02em !important;
-            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
+            color: #ffffff;
         }
         
         .reveal h1 {
-            color: var(--sky-400) !important;
             font-size: 2.3em !important;
+            color: var(--sky-400) !important;
             margin-bottom: 20px !important;
         }
         
         .reveal h2 {
-            color: var(--sky-400) !important;
             font-size: 1.8em !important;
+            color: var(--sky-400) !important;
             border-bottom: 3px solid var(--sky-500);
             padding-bottom: 10px;
             margin-bottom: 30px !important;
@@ -86,7 +86,7 @@
         
         .card li {
             font-size: 0.7em !important;
-            color: #f1f5f9 !important;
+            color: #ecfdf5 !important;
             margin-bottom: 8px !important;
             line-height: 1.4 !important;
             position: relative;
@@ -107,6 +107,14 @@
             margin-top: 30px;
             text-align: center;
             color: var(--sky-400) !important;
+        }
+        
+        .shadow-img {
+            border: 1px solid rgba(56, 189, 248, 0.4) !important;
+            border-radius: 12px !important;
+            box-shadow: 0 15px 40px rgba(0,0,0,0.6) !important;
+            max-width: 100%;
+            height: auto;
         }
     </style>
 </head>
@@ -146,10 +154,28 @@
                 <p class="footer-note">"왜 교수자와 학생이 각자의 시점에서 피드백을 공유하는 원스톱 AI 교실이 없을까?"</p>
             </section>
 
-            <!-- Slide 3: Core Solution 1 -->
+            <!-- Slide 3: Streamlit Interface Showcase -->
             <section data-background-color="#0f172a">
-                <h2>2. 핵심 가치: 지능형 문항 생성 & 풀이</h2>
-                <p style="font-size: 0.8em; margin-bottom: 30px; font-weight: bold;">"JSON 파싱 오류를 원천 차단하는 무중단 정밀 퀴즈 시스템"</p>
+                <h2>2. 실제 애플리케이션 메인 인터페이스</h2>
+                <div class="grid-2" style="grid-template-columns: 1.2fr 1fr; align-items: center;">
+                    <div class="card">
+                        <h4>Streamlit 기반 프리미엄 대시보드</h4>
+                        <ul>
+                            <li><strong>사이드바 통합 제어</strong>: AI 모델(Gemini, Claude, 로컬 LLM) 및 페르소나 매칭 실시간 조정.</li>
+                            <li><strong>글래스모피즘 UI</strong>: 고급스러운 다크 사파이어 테마로 설계되어 사용자 가독성 및 학습 편의 극대화.</li>
+                            <li><strong>무중단 풀이 연동</strong>: 퀴즈 생성부터 오답노트 적재까지 논스톱으로 연결된 인터랙티브 메뉴 라우팅.</li>
+                        </ul>
+                    </div>
+                    <div>
+                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" alt="Main UI" class="shadow-img" style="max-height: 380px; object-fit: contain;">
+                        <p style="font-size: 0.4em; opacity: 0.6; margin-top: 10px; text-align: center;">▲ Streamlit 기반 통합 AI 런처 캡처본</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Slide 4: Core Value 1 - Smart Quiz System -->
+            <section data-background-color="#0f172a">
+                <h2>3. 지능형 문항 생성 및 인터랙티브 풀이</h2>
                 <div style="display: flex; justify-content: space-around; gap: 20px; width: 100%;">
                     <div class="card" style="flex: 1; text-align: center;">
                         <div style="font-size: 1.8em; margin-bottom: 10px;">🧩</div>
@@ -167,11 +193,12 @@
                         <p style="font-size: 0.55em; line-height: 1.4; color: #f1f5f9; margin: 0;">앱 내에서 바로 풀이하고, AI 오답 분석 및 단계별 가이드를 메타인지적으로 제공</p>
                     </div>
                 </div>
+                <p class="footer-note">JSON 기반 정밀 파싱 설계를 통해 AI 오출력으로 인한 앱 다운 현상을 완벽 차단</p>
             </section>
 
-            <!-- Slide 4: Core Solution 2 -->
+            <!-- Slide 5: Core Value 2 - Subject Inference -->
             <section data-background-color="#0f172a">
-                <h2>3. 핵심 가치: AI 과목 자동 추론 오답노트</h2>
+                <h2>4. AI 과목 자동 추론 스마트 오답노트</h2>
                 <div class="grid-2">
                     <div class="card">
                         <h4>Zero-Shot 과목 자동 추론</h4>
@@ -191,9 +218,9 @@
                 <p class="footer-note">* Streamlit Session State 기반으로 데이터의 일관성 및 정합성 완벽 유지</p>
             </section>
 
-            <!-- Slide 5: Document Engine -->
+            <!-- Slide 6: Document Engine -->
             <section data-background-color="#0f172a">
-                <h2>4. 문서/교안 분석: 하이브리드 추출 & Vision</h2>
+                <h2>5. 문서/교안 분석: 하이브리드 추출 & Vision</h2>
                 <div class="grid-2">
                     <div class="card">
                         <h4>📖 PyMuPDF & PyPDF 하이브리드</h4>
@@ -212,20 +239,33 @@
                 </div>
             </section>
 
-            <!-- Slide 6: Export Pipeline -->
+            <!-- Slide 7: High-Fidelity Output Examples -->
             <section data-background-color="#0f172a">
-                <h2>5. 인쇄용 학습지: WeasyPrint & LaTeX 수식</h2>
-                <p style="font-size: 0.6em; color: var(--sky-400); margin-bottom: 20px;">디지털 화면을 넘어 종이 시험지와 학습지에 최적화된 출판 품질 렌더링</p>
-                <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 12px; padding: 20px; font-size: 0.55em; text-align: left; font-family: monospace; line-height: 1.6;">
-                    <span class="gold">[수식 보존 엔진]</span> Matplotlib 수식 렌더러와 HTML-LaTeX 매핑 모듈 탑재<br>
-                    <span class="gold">[렌더링 파이프라인]</span> AI 생성 데이터 ➔ Markdown ➔ Dynamic HTML ➔ WeasyPrint ➔ 고품질 PDF<br>
-                    <span class="gold">[인쇄용 PDF 결과]</span> 줄 바꿈, 폰트 깨짐 없이 대학수학능력시험 및 공식 교육청 평가서 수준의 고해상도 벡터 PDF 출력 완수
+                <h2>6. 고해상도 PDF 아웃풋 (WeasyPrint 렌더링)</h2>
+                <div class="grid-2" style="grid-template-columns: 1fr 1.3fr; align-items: center;">
+                    <div class="card">
+                        <h4>인쇄 및 배포용 벡터 PDF 자동 출력</h4>
+                        <ul>
+                            <li><strong>LaTeX 수식 보존</strong>: Matplotlib 수식 엔진과 매핑 모듈을 연계하여 시험지의 꽃인 수식을 고화질 벡터로 보존.</li>
+                            <li><strong>Markdown ➔ WeasyPrint</strong>: 마크다운으로 편집된 분석 보고서와 퀴즈 시험지를 즉시 실물 인쇄용 교안 규격의 PDF 파일로 변환 출력.</li>
+                        </ul>
+                    </div>
+                    <div style="display: flex; gap: 15px; justify-content: center;">
+                        <div style="text-align: center;">
+                            <img src="./assets/test_user_download.pdf.png" alt="PDF Output 1" class="shadow-img" style="max-height: 280px; object-fit: contain;">
+                            <p style="font-size: 0.35em; opacity: 0.6; margin-top: 5px;">인쇄용 시험지 PDF</p>
+                        </div>
+                        <div style="text-align: center;">
+                            <img src="./assets/user_file_test.pdf.png" alt="PDF Output 2" class="shadow-img" style="max-height: 280px; object-fit: contain;">
+                            <p style="font-size: 0.35em; opacity: 0.6; margin-top: 5px;">채점표 및 학습 보고서 PDF</p>
+                        </div>
+                    </div>
                 </div>
             </section>
 
-            <!-- Slide 7: AI Persona & Dispatcher -->
+            <!-- Slide 8: AI Persona & Dispatcher -->
             <section data-background-color="#0f172a">
-                <h2>6. AI 페르소나 및 하이브리드 디스패처</h2>
+                <h2>7. AI 페르소나 및 하이브리드 디스패처</h2>
                 <div class="grid-2">
                     <div class="card">
                         <h4>👥 전역 사용자 페르소나</h4>
@@ -245,9 +285,9 @@
                 </div>
             </section>
 
-            <!-- Slide 8: System Architecture -->
+            <!-- Slide 9: System Architecture Diagram -->
             <section data-background-color="#0f172a">
-                <h2>7. 시스템 아키텍처 다이어그램</h2>
+                <h2>8. 계층형 하이브리드 시스템 아키텍처</h2>
                 <div style="background: rgba(255,255,255,0.05); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 12px; padding: 15px; font-size: 0.52em; text-align: left; font-family: monospace; color: #f8fafc; line-height: 1.5;">
                     <div style="color: var(--sky-400); font-weight: bold; margin-bottom: 5px;">[UI Layer]</div>
                     &nbsp;&nbsp;Streamlit Web Application & Flutter Mobile app ➔ Sidebar 글로벌 상태 관리 (페르소나/모델)<br>
@@ -260,7 +300,7 @@
                 </div>
             </section>
 
-            <!-- Slide 9: Outro -->
+            <!-- Slide 10: Outro -->
             <section data-background-gradient="linear-gradient(135deg, #1e293b 0%, #0f172a 100%)">
                 <div style="text-align: center;">
                     <h2 style="border: none !important; color: var(--sky-400) !important; font-size: 2.2em !important; margin-bottom: 20px !important;">교육에 인공지능의 깊이를 더하다.</h2>
