@@ -59,9 +59,10 @@
             border: 1px solid rgba(56, 189, 248, 0.3) !important;
             border-radius: 8px !important;
             box-shadow: 0 15px 40px rgba(0,0,0,0.7) !important;
+            background: #ffffff11;
         }
         
-        .mermaid { background: transparent !important; }
+        .mermaid { background: transparent !important; color: white !important; }
         
         .footer-note { font-size: 0.45em !important; opacity: 0.6; margin-top: 20px; text-align: center; color: var(--sky-400); }
         
@@ -137,7 +138,7 @@
             <section>
                 <h2>03. Solution: Hybrid AI Platform</h2>
                 <div class="card mb-8">
-                    <p class="text-center font-bold italic">"강력한 클라우드 AI의 지능 + 로컬 LLM의 보안 + 전용 문서 엔진의 결합"</p>
+                    <p class="text-center font-bold italic text-sm">"강력한 클라우드 AI의 지능 + 로컬 LLM의 보안 + 전용 문서 엔진의 결합"</p>
                 </div>
                 <div class="grid grid-cols-2 gap-8">
                     <div class="flex flex-col gap-4">
@@ -151,7 +152,8 @@
                         </div>
                     </div>
                     <div class="card flex flex-col justify-center">
-                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" class="shadow-img" alt="Main UI">
+                        <img src="assets/user_file_test.pdf.png?v=2" class="shadow-img" alt="System Preview">
+                        <p class="text-[0.4em] mt-2 opacity-60">▲ AI 분석 및 자동 생성 대시보드</p>
                     </div>
                 </div>
             </section>
@@ -187,7 +189,7 @@
                 <h2>05. Feature: Interactive Quiz Viewer</h2>
                 <div class="grid-2">
                     <div class="card">
-                        <img src="./assets/user_file_test.pdf.png" class="shadow-img" alt="Quiz Viewer">
+                        <img src="assets/user_file_test.pdf.png?v=2" class="shadow-img" alt="Quiz Viewer">
                     </div>
                     <div class="card">
                         <h4>사용자 중심 풀이 UX</h4>
@@ -271,7 +273,7 @@
                         </ul>
                     </div>
                     <div class="card">
-                        <img src="./assets/test_user_download.pdf.png" class="shadow-img" alt="PDF Analysis">
+                        <img src="assets/test_user_download.pdf.png?v=2" class="shadow-img" alt="PDF Analysis">
                     </div>
                 </div>
             </section>
@@ -292,9 +294,9 @@
                         </ul>
                     </div>
                     <div class="card flex justify-center">
-                        <div class="w-full aspect-video bg-emerald-950/30 rounded border-dashed border border-emerald-500/50 flex flex-col items-center justify-center">
-                            <i class="fa-solid fa-image text-4xl opacity-20 mb-2"></i>
-                            <p class="text-[0.5em] opacity-40">IMAGE ANALYZER PIPELINE</p>
+                        <div class="w-full aspect-video bg-emerald-950/30 rounded border-dashed border border-emerald-500/50 flex flex-col items-center justify-center text-emerald-400">
+                            <i class="fa-solid fa-image text-4xl opacity-50 mb-2"></i>
+                            <p class="text-[0.6em] font-bold">IMAGE ANALYZER PIPELINE</p>
                         </div>
                     </div>
                 </div>
@@ -383,9 +385,9 @@
                         </ul>
                     </div>
                     <div class="card">
-                        <div class="text-[0.5em] p-2 bg-red-900/20 border border-red-500/30 mb-2">Raw AI: { "answer": "A" ... (Broken JSON)</div>
-                        <div class="text-center text-xl mb-2"><i class="fa-solid fa-wrench"></i></div>
-                        <div class="text-[0.5em] p-2 bg-emerald-900/20 border border-emerald-500/30">Repaired: { "answer": "A", "status": "ok" }</div>
+                        <div class="text-[0.5em] p-2 bg-red-900/20 border border-red-500/30 mb-2 font-mono">Raw AI: { "answer": "A" ... (Broken)</div>
+                        <div class="text-center text-xl mb-2 text-gold-400"><i class="fa-solid fa-wrench"></i></div>
+                        <div class="text-[0.5em] p-2 bg-emerald-900/20 border border-emerald-500/30 font-mono">Repaired: { "answer": "A", "status": "ok" }</div>
                     </div>
                 </div>
             </section>
@@ -398,7 +400,7 @@
                 </div>
                 <div style="display: flex; gap: 10px; height: 300px;">
                     <div class="card flex-1 border-sky-500/50">
-                        <h4 class="text-center">Cloud Engines</h4>
+                        <h4 class="text-center text-xs">Cloud Engines</h4>
                         <ul class="text-[0.5em]">
                             <li>OpenAI GPT-4o</li>
                             <li>Google Gemini 1.5 Pro</li>
@@ -406,14 +408,14 @@
                         </ul>
                     </div>
                     <div class="card flex-1 border-gold-500/50">
-                        <h4 class="text-center">Local LLM</h4>
+                        <h4 class="text-center text-xs">Local LLM</h4>
                         <ul class="text-[0.5em]">
                             <li>LM Studio (Gemma 4 / Llama 3)</li>
                             <li>Ollama Integration</li>
                         </ul>
                     </div>
                     <div class="card flex-1 border-emerald-500/50">
-                        <h4 class="text-center">Routing Logic</h4>
+                        <h4 class="text-center text-xs">Routing Logic</h4>
                         <ul class="text-[0.5em]">
                             <li>토큰 비용 최적화</li>
                             <li>폴백(Fallback) 자동화</li>
@@ -436,7 +438,7 @@
                     </div>
                     <div class="card flex items-center justify-center">
                         <div class="p-6 border-2 border-emerald-400 rounded-full animate-pulse">
-                            <i class="fa-solid fa-shield-halved text-5xl"></i>
+                            <i class="fa-solid fa-shield-halved text-5xl text-emerald-400"></i>
                         </div>
                     </div>
                 </div>
@@ -456,7 +458,7 @@
                         </ol>
                     </div>
                     <div class="card">
-                         <img src="./assets/test_user_download.pdf.png" class="shadow-img" alt="PDF Export">
+                         <img src="assets/test_user_download.pdf.png?v=2" class="shadow-img" alt="PDF Export">
                     </div>
                 </div>
             </section>
@@ -466,7 +468,7 @@
                 <h2>17. UX/UI: Glassmorphism Dashboard</h2>
                 <div class="grid-2">
                     <div class="card">
-                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" class="shadow-img" alt="UI Design">
+                        <img src="assets/user_file_test.pdf.png?v=2" class="shadow-img" alt="UI Design">
                     </div>
                     <div class="card">
                         <h4>직관적 학습 몰입 환경</h4>
@@ -507,8 +509,7 @@
             <!-- 20. Workflow Diagram -->
             <section>
                 <h2>19. Systematic Workflow (Architecture)</h2>
-                <div class="card p-0 overflow-hidden" style="background: white !important;">
-                    <!-- Mermaid will be rendered here -->
+                <div class="card p-4 overflow-hidden bg-white/10 !important border-sky-500/30">
                     <div class="mermaid">
                     graph LR
                         A[교안 PDF/이미지] --> B(Hybrid Extractor)
@@ -519,6 +520,12 @@
                         F --> G[DB / Session State]
                         G --> H[Interactive Quiz UI]
                         G --> I[WeasyPrint PDF Export]
+                        
+                        style A fill:#0ea5e9,stroke:#fff,color:#fff
+                        style C fill:#fbbf24,stroke:#fff,color:#000
+                        style G fill:#10b981,stroke:#fff,color:#fff
+                        style D fill:#334155,stroke:#fff,color:#fff
+                        style E fill:#334155,stroke:#fff,color:#fff
                     </div>
                 </div>
                 <p class="footer-note">복잡한 데이터 흐름을 단순화한 계층 구조</p>
@@ -584,7 +591,22 @@
             height: 700,
             margin: 0.1
         });
-        mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+        
+        // Fix for Mermaid rendering on hidden slides
+        mermaid.initialize({ 
+            startOnLoad: false, 
+            theme: 'dark',
+            securityLevel: 'loose',
+            fontFamily: 'Pretendard'
+        });
+
+        Reveal.on('ready', event => {
+            mermaid.run();
+        });
+        
+        Reveal.on('slidechanged', event => {
+            mermaid.run();
+        });
     </script>
 </body>
 </html>
