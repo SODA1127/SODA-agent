@@ -8,6 +8,8 @@ SODA-agent 자동 일일 개선 스크립트
   4. 완료 후 텔레그램 결과 전송 + 커밋/푸시
 """
 
+from __future__ import annotations
+
 import os, sys, subprocess, json, time, urllib.request, urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -175,11 +177,18 @@ def snapshot_codebase() -> str:
     agents_md = REPO_DIR / "AGENTS.md"
     agents = agents_md.read_text()[:1500] if agents_md.exists() else ""
 
+    conventions_dir = REPO_DIR / "docs" / "conventions"
+    conventions = []
+    if conventions_dir.exists():
+        for path in sorted(conventions_dir.glob("*.md")):
+            conventions.append(f"### {path.name}\n{path.read_text()[:1200]}")
+
     return "\n".join([
         f"## 파일 목록\n" + "\n".join(files),
         f"\n## 최근 커밋\n{log}",
         f"\n## 오늘 일지\n{journal}" if journal else "",
         f"\n## AGENTS.md\n{agents}" if agents else "",
+        f"\n## Conventions\n" + "\n\n".join(conventions) if conventions else "",
     ])
 
 
@@ -216,9 +225,14 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
         content = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
 
     try:
+        if target.suffix == ".py":
+            compile(content, str(target), "exec")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return True
+    except SyntaxError as e:
+        print(f"Python 문법 검증 실패: {target}: {e}")
+        return False
     except Exception as e:
         print(f"파일 쓰기 실패: {e}")
         return False
