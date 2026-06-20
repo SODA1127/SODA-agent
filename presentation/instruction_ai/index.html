@@ -278,7 +278,7 @@
                 </div>
             </section>
 
-            <!-- 10. AI Vision Analysis -->
+            <!-- 10. AI Vision (Image to Quiz) -->
             <section>
                 <h2>09. AI Vision (Image to Quiz)</h2>
                 <div class="grid-2">
@@ -601,20 +601,25 @@
         });
 
         // Parse and render the mermaid chart only when visible to prevent layout dimension errors (NaN)
-        async function renderVisibleMermaid() {
-            const currentSlide = Reveal.getCurrentSlide();
+        function renderVisibleMermaid() {
+            var currentSlide = Reveal.getCurrentSlide();
             if (!currentSlide) return;
             
-            const mermaidDiv = currentSlide.querySelector('.mermaid');
+            var mermaidDiv = currentSlide.querySelector('.mermaid');
             if (mermaidDiv && !mermaidDiv.hasAttribute('data-processed')) {
-                const code = mermaidDiv.textContent.trim();
+                var code = mermaidDiv.textContent.trim();
+                var id = 'mermaid-svg-' + Math.floor(Math.random() * 1000000);
+                mermaidDiv.setAttribute('data-processed', 'true');
                 try {
-                    const id = 'mermaid-svg-' + Math.floor(Math.random() * 1000000);
-                    const { svg } = await mermaid.render(id, code);
-                    mermaidDiv.innerHTML = svg;
-                    mermaidDiv.setAttribute('data-processed', 'true');
+                    mermaid.render(id, code).then(function(result) {
+                        mermaidDiv.innerHTML = result.svg;
+                    }).catch(function(err) {
+                        console.error('Mermaid render error:', err);
+                        mermaidDiv.removeAttribute('data-processed');
+                    });
                 } catch (err) {
-                    console.error('Mermaid render error:', err);
+                    console.error('Mermaid render sync error:', err);
+                    mermaidDiv.removeAttribute('data-processed');
                 }
             }
         }
