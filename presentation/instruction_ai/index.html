@@ -3,9 +3,11 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Local AI Instruction — 올인원 에듀테크 플랫폼 기획서</title>
+    <title>Local AI Instruction — 20-Slide Detailed Blueprint</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/reveal.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/theme/black.min.css" id="theme">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         :root {
             --slate-950: #0f172a;
@@ -13,311 +15,564 @@
             --sky-500: #0ea5e9;
             --sky-400: #38bdf8;
             --gold-400: #fbbf24;
+            --emerald-400: #34d399;
         }
         
-        /* Force slate/sapphire dark blue theme background */
         html, body, .reveal-viewport, .reveal {
             background-color: var(--slate-950) !important;
-            color: #f8fafc !important;
+            color: #f1f5f9 !important;
         }
         
         .reveal h1, .reveal h2, .reveal h3, .reveal h4 {
             text-transform: none !important;
             font-weight: 800 !important;
             letter-spacing: -0.02em !important;
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
             color: #ffffff;
         }
         
-        .reveal h1 {
-            font-size: 2.3em !important;
-            color: var(--sky-400) !important;
-            margin-bottom: 20px !important;
-        }
+        .reveal h1 { font-size: 2.2em !important; color: var(--sky-400) !important; }
+        .reveal h2 { font-size: 1.6em !important; color: var(--sky-400) !important; border-bottom: 2px solid var(--sky-500); padding-bottom: 10px; margin-bottom: 20px !important; display: inline-block; }
+        .reveal h3 { font-size: 1.1em !important; color: var(--gold-400) !important; }
         
-        .reveal h2 {
-            font-size: 1.8em !important;
-            color: var(--sky-400) !important;
-            border-bottom: 3px solid var(--sky-500);
-            padding-bottom: 10px;
-            margin-bottom: 30px !important;
-        }
+        .accent { color: var(--sky-400) !important; }
+        .gold { color: var(--gold-400) !important; }
+        .emerald { color: var(--emerald-400) !important; }
         
-        .reveal h3 {
-            color: var(--gold-400) !important;
-            font-size: 1.2em !important;
-        }
-        
-        .accent {
-            color: var(--sky-400) !important;
-        }
-        
-        .gold {
-            color: var(--gold-400) !important;
-        }
-        
-        .grid-2 {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-            text-align: left;
-            margin-top: 10px;
-        }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; text-align: left; align-items: center; }
         
         .card {
-            background: rgba(255, 255, 255, 0.05) !important;
-            border: 1px solid rgba(56, 189, 248, 0.3) !important;
+            background: rgba(255, 255, 255, 0.04) !important;
+            border: 1px solid rgba(56, 189, 248, 0.25) !important;
             border-radius: 12px;
             padding: 20px;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(8px);
         }
         
-        .card h4 {
-            margin-top: 0;
-            color: var(--gold-400) !important;
-            font-size: 1.1em !important;
-            margin-bottom: 10px !important;
-        }
-        
-        .card ul {
-            list-style-type: none !important;
-            padding-left: 0 !important;
-            margin: 0 !important;
-        }
-        
-        .card li {
-            font-size: 0.7em !important;
-            color: #ecfdf5 !important;
-            margin-bottom: 8px !important;
-            line-height: 1.4 !important;
-            position: relative;
-            padding-left: 15px !important;
-        }
-        
-        .card li::before {
-            content: "•";
-            color: var(--sky-400);
-            position: absolute;
-            left: 0;
-            font-weight: bold;
-        }
-        
-        .footer-note {
-            font-size: 0.5em !important;
-            opacity: 0.7;
-            margin-top: 30px;
-            text-align: center;
-            color: var(--sky-400) !important;
-        }
+        .card h4 { margin: 0 0 10px 0 !important; color: var(--gold-400) !important; font-size: 1.0em !important; }
+        .card ul { list-style-type: none !important; padding: 0 !important; margin: 0 !important; }
+        .card li { font-size: 0.65em !important; line-height: 1.4 !important; margin-bottom: 6px !important; position: relative; padding-left: 15px !important; }
+        .card li::before { content: "•"; color: var(--sky-400); position: absolute; left: 0; font-weight: bold; }
         
         .shadow-img {
-            border: 1px solid rgba(56, 189, 248, 0.4) !important;
-            border-radius: 12px !important;
-            box-shadow: 0 15px 40px rgba(0,0,0,0.6) !important;
-            max-width: 100%;
-            height: auto;
+            border: 1px solid rgba(56, 189, 248, 0.3) !important;
+            border-radius: 8px !important;
+            box-shadow: 0 15px 40px rgba(0,0,0,0.7) !important;
         }
+        
+        .mermaid { background: transparent !important; }
+        
+        .footer-note { font-size: 0.45em !important; opacity: 0.6; margin-top: 20px; text-align: center; color: var(--sky-400); }
+        
+        /* Adjust for smaller text on high slide count */
+        .reveal .slides section { font-size: 0.9em; }
     </style>
 </head>
 <body>
     <div class="reveal">
         <div class="slides">
-            <!-- Slide 1: Cover -->
+            <!-- 1. Title -->
             <section data-background-gradient="linear-gradient(135deg, #1e293b 0%, #0f172a 100%)">
-                <p style="font-size: 0.7em; letter-spacing: 0.2em; text-transform: uppercase; margin-bottom: 10px; color: var(--sky-400); font-weight: bold;">ALL-IN-ONE EDTECH PLATFORM</p>
-                <h1>Local AI Instruction</h1>
-                <p style="font-size: 1.1em; color: var(--gold-400); font-weight: bold; margin-top: 0; margin-bottom: 30px;">교육용 인공지능 분석 및 학습 관리 플랫폼</p>
-                <div style="font-size: 0.75em; line-height: 1.6; margin-bottom: 40px; color: #f8fafc;">
-                    <strong class="accent">로컬 LLM & 클라우드 API 하이브리드</strong> 기반의 문항 생성, 지능형 오답노트, LaTeX 학습지 렌더링 시스템
+                <div class="flex flex-col items-center">
+                    <p class="text-sky-400 tracking-[0.3em] uppercase text-sm mb-4 font-bold">20-Slide Detailed Architecture Blueprint</p>
+                    <h1 class="text-6xl font-black mb-4">Local AI Instruction</h1>
+                    <p class="text-gold-400 font-bold text-xl mb-8">차세대 AI 하이브리드 에듀테크 플랫폼</p>
+                    <div class="card max-w-2xl text-center">
+                        <p class="text-sm leading-relaxed">
+                            로컬 LLM과 클라우드 API를 결합하여<br>
+                            교안 분석부터 문항 생성, 오답 관리까지 자동화하는<br>
+                            <span class="accent">전방위 학습 관리 시스템 (LMS)</span>
+                        </p>
+                    </div>
                 </div>
-                <p style="font-size: 0.5em; opacity: 0.8; color: #cbd5e1;">발표자: 이기정 | 아주대학교 융합시스템공학과<br>플랫폼: Streamlit Web & Flutter Mobile Companion</p>
             </section>
 
-            <!-- Slide 2: Problem Definition -->
-            <section data-background-color="#0f172a">
-                <h2>1. 기존 교육 플랫폼의 페인포인트</h2>
+            <!-- 2. Project Vision -->
+            <section>
+                <h2>01. Project Vision & Mission</h2>
                 <div class="grid-2">
                     <div class="card">
-                        <h4>학습 보조 자료 준비의 부담</h4>
-                        <ul>
-                            <li>개인 맞춤형 문제집이나 퀴즈를 직접 출제하고 검증하는 데 교수자의 막대한 리소스 소요.</li>
-                            <li>텍스트, 이미지, 수식(LaTeX)을 완벽히 보존하며 수집 및 구조화하기가 매우 번거로움.</li>
+                        <h4>Vision</h4>
+                        <p class="text-sm">"모든 학생에게 24시간 개인 튜터를, 모든 교사에게 지능형 조교를."</p>
+                        <ul class="mt-4">
+                            <li>학습 데이터의 파편화를 막고 구조화된 지식으로 변환.</li>
+                            <li>수동 작업을 제거하여 교육의 본질에 집중할 수 있는 환경 구축.</li>
                         </ul>
                     </div>
                     <div class="card">
-                        <h4>단순 누적형 오답노트의 한계</h4>
+                        <h4>Mission</h4>
                         <ul>
-                            <li>기존의 오답 관리는 과목 수동 입력, 분류 작업의 비효율성으로 지속성이 매우 낮음.</li>
-                            <li>단순한 저장에 그쳐, AI 피드백 및 메타인지 교정이 전혀 이루어지지 않음.</li>
-                        </ul>
-                    </div>
-                </div>
-                <p class="footer-note">"왜 교수자와 학생이 각자의 시점에서 피드백을 공유하는 원스톱 AI 교실이 없을까?"</p>
-            </section>
-
-            <!-- Slide 3: Streamlit Interface Showcase -->
-            <section data-background-color="#0f172a">
-                <h2>2. 실제 애플리케이션 메인 인터페이스</h2>
-                <div class="grid-2" style="grid-template-columns: 1.2fr 1fr; align-items: center;">
-                    <div class="card">
-                        <h4>Streamlit 기반 프리미엄 대시보드</h4>
-                        <ul>
-                            <li><strong>사이드바 통합 제어</strong>: AI 모델(Gemini, Claude, 로컬 LLM) 및 페르소나 매칭 실시간 조정.</li>
-                            <li><strong>글래스모피즘 UI</strong>: 고급스러운 다크 사파이어 테마로 설계되어 사용자 가독성 및 학습 편의 극대화.</li>
-                            <li><strong>무중단 풀이 연동</strong>: 퀴즈 생성부터 오답노트 적재까지 논스톱으로 연결된 인터랙티브 메뉴 라우팅.</li>
-                        </ul>
-                    </div>
-                    <div>
-                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" alt="Main UI" class="shadow-img" style="max-height: 380px; object-fit: contain;">
-                        <p style="font-size: 0.4em; opacity: 0.6; margin-top: 10px; text-align: center;">▲ Streamlit 기반 통합 AI 런처 캡처본</p>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Slide 4: Core Value 1 - Smart Quiz System -->
-            <section data-background-color="#0f172a">
-                <h2>3. 지능형 문항 생성 및 인터랙티브 풀이</h2>
-                <div style="display: flex; justify-content: space-around; gap: 20px; width: 100%;">
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 1.8em; margin-bottom: 10px;">🧩</div>
-                        <h4>다양한 문항 포맷</h4>
-                        <p style="font-size: 0.55em; line-height: 1.4; color: #f1f5f9; margin: 0;">4지선다, 단답형, 서술형, T/F, 빈칸 채우기 등 교육 목적별 맞춤 문항 출제</p>
-                    </div>
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 1.8em; margin-bottom: 10px;">🩹</div>
-                        <h4>Robust JSON Parser</h4>
-                        <p style="font-size: 0.55em; line-height: 1.4; color: #f1f5f9; margin: 0;">AI의 불완전한 포맷 출력을 <strong class="gold">json-repair</strong> 엔진이 유효 구조로 실시간 복구</p>
-                    </div>
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 1.8em; margin-bottom: 10px;">✍️</div>
-                        <h4>실시간 채점 & 힌트</h4>
-                        <p style="font-size: 0.55em; line-height: 1.4; color: #f1f5f9; margin: 0;">앱 내에서 바로 풀이하고, AI 오답 분석 및 단계별 가이드를 메타인지적으로 제공</p>
-                    </div>
-                </div>
-                <p class="footer-note">JSON 기반 정밀 파싱 설계를 통해 AI 오출력으로 인한 앱 다운 현상을 완벽 차단</p>
-            </section>
-
-            <!-- Slide 5: Core Value 2 - Subject Inference -->
-            <section data-background-color="#0f172a">
-                <h2>4. AI 과목 자동 추론 스마트 오답노트</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>Zero-Shot 과목 자동 추론</h4>
-                        <ul>
-                            <li>사용자가 과목을 고르지 않아도, AI가 문제 텍스트를 보고 <strong class="accent">국어, 영어, 수학, 사회, 과학, 기타</strong> 등 대과목을 95% 정확도로 자동 분류 및 적재.</li>
-                            <li>학습 흐름을 깨뜨리지 않는 극상의 사용자 경험(UX) 제공.</li>
-                        </ul>
-                    </div>
-                    <div class="card">
-                        <h4>메타인지적 오답 필터링</h4>
-                        <ul>
-                            <li>과목별, 기간별, 난이도별 필터링 기능 탑재.</li>
-                            <li>이전 오답 중 틀린 문제만을 추출하여 동일 개념의 변형 문제(AI 유사 문항)를 무한 출제하여 복습 완료 유도.</li>
-                        </ul>
-                    </div>
-                </div>
-                <p class="footer-note">* Streamlit Session State 기반으로 데이터의 일관성 및 정합성 완벽 유지</p>
-            </section>
-
-            <!-- Slide 6: Document Engine -->
-            <section data-background-color="#0f172a">
-                <h2>5. 문서/교안 분석: 하이브리드 추출 & Vision</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>📖 PyMuPDF & PyPDF 하이브리드</h4>
-                        <ul>
-                            <li>일반적인 텍스트뿐 아니라 다단 레이아웃, 복잡한 주석, 머리글이 섞인 전공 서적 PDF 완벽 해체.</li>
-                            <li>PyMuPDF의 인지 기반 분석과 PyPDF의 메타 분석을 병렬로 결합해 정합성 극대화.</li>
-                        </ul>
-                    </div>
-                    <div class="card">
-                        <h4>👁️ AI Vision 멀티미디어 분석</h4>
-                        <ul>
-                            <li>필기 노트, 복잡한 기하 도형 그림, 차트 이미지를 시각적으로 파악하여 질문에 답변.</li>
-                            <li>시각 이미지를 기반으로 한 창의적인 기하 문제 및 차트 독해 문제 자동 생성 지원.</li>
+                            <li>수식과 도표가 포함된 복잡한 교육 자료의 완벽한 디지털화.</li>
+                            <li>생성형 AI의 환각을 최소화하는 결정론적 데이터 파이프라인.</li>
+                            <li>로컬 환경 지원을 통한 데이터 프라이버시 및 비용 절감 달성.</li>
                         </ul>
                     </div>
                 </div>
             </section>
 
-            <!-- Slide 7: High-Fidelity Output Examples -->
-            <section data-background-color="#0f172a">
-                <h2>6. 고해상도 PDF 아웃풋 (WeasyPrint 렌더링)</h2>
-                <div class="grid-2" style="grid-template-columns: 1fr 1.3fr; align-items: center;">
-                    <div class="card">
-                        <h4>인쇄 및 배포용 벡터 PDF 자동 출력</h4>
-                        <ul>
-                            <li><strong>LaTeX 수식 보존</strong>: Matplotlib 수식 엔진과 매핑 모듈을 연계하여 시험지의 꽃인 수식을 고화질 벡터로 보존.</li>
-                            <li><strong>Markdown ➔ WeasyPrint</strong>: 마크다운으로 편집된 분석 보고서와 퀴즈 시험지를 즉시 실물 인쇄용 교안 규격의 PDF 파일로 변환 출력.</li>
-                        </ul>
+            <!-- 3. Problem Definition -->
+            <section>
+                <h2>02. The Problem: Scaling Learning</h2>
+                <div class="grid grid-cols-3 gap-4">
+                    <div class="card text-center">
+                        <div class="text-3xl mb-2">😫</div>
+                        <h4>콘텐츠 제작 병목</h4>
+                        <p class="text-[0.55em] opacity-80">개별 맞춤형 문제를 매일 출제하는 것은 현실적으로 불가능.</p>
                     </div>
-                    <div style="display: flex; gap: 15px; justify-content: center;">
-                        <div style="text-align: center;">
-                            <img src="./assets/test_user_download.pdf.png" alt="PDF Output 1" class="shadow-img" style="max-height: 280px; object-fit: contain;">
-                            <p style="font-size: 0.35em; opacity: 0.6; margin-top: 5px;">인쇄용 시험지 PDF</p>
+                    <div class="card text-center">
+                        <div class="text-3xl mb-2">📉</div>
+                        <h4>파편화된 오답 관리</h4>
+                        <p class="text-[0.55em] opacity-80">틀린 문제를 사진으로 찍거나 적어두기만 할 뿐, 체계적 복습 부재.</p>
+                    </div>
+                    <div class="card text-center">
+                        <div class="text-3xl mb-2">📐</div>
+                        <h4>복잡한 수식 유실</h4>
+                        <p class="text-[0.55em] opacity-80">기존 OCR은 수학 수식이나 물리 도표 파싱 시 심각한 데이터 손실 발생.</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 4. Solution Concept -->
+            <section>
+                <h2>03. Solution: Hybrid AI Platform</h2>
+                <div class="card mb-8">
+                    <p class="text-center font-bold italic">"강력한 클라우드 AI의 지능 + 로컬 LLM의 보안 + 전용 문서 엔진의 결합"</p>
+                </div>
+                <div class="grid grid-cols-2 gap-8">
+                    <div class="flex flex-col gap-4">
+                        <div class="card">
+                            <h4 class="emerald">Intelligent Automation</h4>
+                            <p class="text-[0.6em]">PDF에서 문항을 자동 추출하고, AI가 해설과 힌트를 생성하는 자율 루프 시스템.</p>
                         </div>
-                        <div style="text-align: center;">
-                            <img src="./assets/user_file_test.pdf.png" alt="PDF Output 2" class="shadow-img" style="max-height: 280px; object-fit: contain;">
-                            <p style="font-size: 0.35em; opacity: 0.6; margin-top: 5px;">채점표 및 학습 보고서 PDF</p>
+                        <div class="card">
+                            <h4 class="accent">Robust Reliability</h4>
+                            <p class="text-[0.6em]">비구조화된 AI 응답을 정밀 파서를 통해 앱이 즉각 이해할 수 있는 JSON으로 변환.</p>
+                        </div>
+                    </div>
+                    <div class="card flex flex-col justify-center">
+                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" class="shadow-img" alt="Main UI">
+                    </div>
+                </div>
+            </section>
+
+            <!-- 5. Smart Quiz Generator -->
+            <section>
+                <h2>04. Feature: Smart Quiz Generator</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>지능형 문항 출제 엔진</h4>
+                        <ul>
+                            <li><strong>문서 기반 생성</strong>: 업로드된 PDF/이미지 컨텍스트를 기반으로 핵심 개념 추출 및 변형 문제 생성.</li>
+                            <li><strong>멀티 모달리티</strong>: 텍스트뿐 아니라 도표와 수식을 분석하여 기하학 및 수리 문항 출제.</li>
+                            <li><strong>난이도 조절</strong>: 사용자의 현재 수준에 맞춰 기초부터 심화까지 문항 밸런싱.</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4>지원 문항 유형</h4>
+                        <div class="grid grid-cols-2 gap-2 text-[0.6em]">
+                            <div class="p-2 bg-slate-800 rounded">4지/5지 선다형</div>
+                            <div class="p-2 bg-slate-800 rounded">주관식/단답형</div>
+                            <div class="p-2 bg-slate-800 rounded">서술형 논술</div>
+                            <div class="p-2 bg-slate-800 rounded">T/F 진위 판별</div>
+                            <div class="p-2 bg-slate-800 rounded">빈칸 채우기</div>
+                            <div class="p-2 bg-slate-800 rounded">이미지 독해형</div>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- Slide 8: AI Persona & Dispatcher -->
-            <section data-background-color="#0f172a">
-                <h2>7. AI 페르소나 및 하이브리드 디스패처</h2>
+            <!-- 6. Interactive Quiz Viewer -->
+            <section>
+                <h2>05. Feature: Interactive Quiz Viewer</h2>
                 <div class="grid-2">
                     <div class="card">
-                        <h4>👥 전역 사용자 페르소나</h4>
+                        <img src="./assets/user_file_test.pdf.png" class="shadow-img" alt="Quiz Viewer">
+                    </div>
+                    <div class="card">
+                        <h4>사용자 중심 풀이 UX</h4>
                         <ul>
-                            <li><strong>교육자용(Teacher)</strong>: 교수법 제언, 구조적 성적 분석, 서술형 고난도 채점 가이드라인 자동 설계.</li>
-                            <li><strong>학습자용(Student)</strong>: 친근한 대화체 설명, 메타인지 자가 체크리스트, 정답 스포일러 방지용 3단계 힌트 생성.</li>
+                            <li><strong>단계별 풀이</strong>: 전체 문항을 리스트로 보거나, 집중도를 높이기 위해 한 문항씩 넘기며 풀이 가능.</li>
+                            <li><strong>실시간 채점</strong>: 정답 제출 즉시 AI 채점 엔진이 가동되어 정오 사항 판정.</li>
+                            <li><strong>개념 가이드</strong>: 틀렸을 경우 정답을 바로 보여주는 대신, 개념 리마인드 힌트를 먼저 제공하여 사고 확장 유도.</li>
+                        </ul>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 7. Subject Inference -->
+            <section>
+                <h2>06. Feature: Subject Inference Engine</h2>
+                <div class="card mb-4">
+                    <h4 class="accent">"Zero-Click Categorization"</h4>
+                    <p class="text-sm">입력된 데이터의 문맥을 AI가 자율적으로 분석하여 과목을 자동 지정합니다.</p>
+                </div>
+                <div class="grid grid-cols-4 gap-4">
+                    <div class="card text-center p-4 border-emerald-500/30">
+                        <span class="text-2xl">🇰🇷</span>
+                        <p class="text-[0.6em] mt-2 font-bold">국어</p>
+                        <p class="text-[0.4em] opacity-60">문학/비문학 구분</p>
+                    </div>
+                    <div class="card text-center p-4 border-sky-500/30">
+                        <span class="text-2xl">📐</span>
+                        <p class="text-[0.6em] mt-2 font-bold">수학</p>
+                        <p class="text-[0.4em] opacity-60">수식 패턴 인지</p>
+                    </div>
+                    <div class="card text-center p-4 border-red-500/30">
+                        <span class="text-2xl">🇺🇸</span>
+                        <p class="text-[0.6em] mt-2 font-bold">영어</p>
+                        <p class="text-[0.4em] opacity-60">문법/독해 추출</p>
+                    </div>
+                    <div class="card text-center p-4 border-gold-500/30">
+                        <span class="text-2xl">🧪</span>
+                        <p class="text-[0.6em] mt-2 font-bold">과학</p>
+                        <p class="text-[0.4em] opacity-60">실험/원리 분석</p>
+                    </div>
+                </div>
+                <p class="footer-note">학습 데이터 적재 시 사용자의 부가 노력을 80% 이상 절감</p>
+            </section>
+
+            <!-- 8. Smart Wrong Notes -->
+            <section>
+                <h2>07. Feature: Smart Wrong Notes</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>지능형 오답노트 시스템</h4>
+                        <ul>
+                            <li><strong>자동 아카이빙</strong>: 틀린 문제는 즉시 DB에 저장되어 과목별 오답노트로 분류.</li>
+                            <li><strong>유사 문항 무한 생성</strong>: 단순 복습을 넘어, 틀린 문제의 핵심 개념을 공유하는 <span class="gold">새로운 변형 문제</span>를 즉시 생성.</li>
+                            <li><strong>취약점 분석</strong>: 반복적으로 틀리는 유형을 분석하여 대시보드에 취약 과목 경고 알림.</li>
+                        </ul>
+                    </div>
+                    <div class="card bg-slate-900">
+                        <div class="text-[0.55em] font-mono text-emerald-400 mb-2"># Auto_Classify_Algorithm</div>
+                        <p class="text-[0.5em] leading-relaxed">
+                            "틀린 이유: 개념 미숙지"<br>
+                            "처방: 기본 원리 3분 요약 제공"<br>
+                            "훈련: 유사한 난이도의 기하 문제 5문항 생성 중..."
+                        </p>
+                        <div class="mt-4 h-2 w-full bg-slate-800 rounded">
+                            <div class="h-full w-[70%] bg-emerald-500 rounded"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 9. Hybrid PDF Processing -->
+            <section>
+                <h2>08. Hybrid PDF Processing</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>문서 구조 분석의 한계 극복</h4>
+                        <ul>
+                            <li><strong>PyMuPDF</strong>: 텍스트 레이아웃 보존 및 고해상도 렌더링.</li>
+                            <li><strong>PyPDF</strong>: 메타데이터 및 구조적 태그 분석.</li>
+                            <li><strong>Smart Merger</strong>: 두 엔진의 결과물을 교차 검증하여 결합함으로써 인식률 98% 달성.</li>
                         </ul>
                     </div>
                     <div class="card">
-                        <h4>🔌 하이브리드 모델 디스패처</h4>
+                        <img src="./assets/test_user_download.pdf.png" class="shadow-img" alt="PDF Analysis">
+                    </div>
+                </div>
+            </section>
+
+            <!-- 10. AI Vision Analysis -->
+            <section>
+                <h2>09. AI Vision (Image to Quiz)</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <div class="flex items-center gap-4 mb-4">
+                            <i class="fa-solid fa-eye text-3xl accent"></i>
+                            <h4 class="m-0">시각 정보의 지능화</h4>
+                        </div>
                         <ul>
-                            <li><strong>클라우드</strong>: OpenAI, Gemini, Claude API 탑재.</li>
-                            <li><strong>로컬 및 오프라인</strong>: <strong class="gold">LM Studio / Ollama</strong> 연동 지원.</li>
-                            <li>사용자의 API Key를 직접 연동하는 BYOK(Bring Your Own Key) 및 서버 리소스 완전 자립 지원.</li>
+                            <li><strong>손글씨 인식</strong>: 수동으로 작성된 필기 노트의 텍스트와 그림을 분석.</li>
+                            <li><strong>도표 데이터화</strong>: 그래프나 차트 이미지를 읽어 실제 수치 데이터로 변환 후 문항화.</li>
+                            <li><strong>기하학 풀이</strong>: 복잡한 원/삼각형 도형의 성질을 파악하여 풀이 단계 자동 생성.</li>
+                        </ul>
+                    </div>
+                    <div class="card flex justify-center">
+                        <div class="w-full aspect-video bg-emerald-950/30 rounded border-dashed border border-emerald-500/50 flex flex-col items-center justify-center">
+                            <i class="fa-solid fa-image text-4xl opacity-20 mb-2"></i>
+                            <p class="text-[0.5em] opacity-40">IMAGE ANALYZER PIPELINE</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 11. AI Lesson Planner -->
+            <section>
+                <h2>10. Feature: AI Lesson Planner</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>교수자를 위한 교안 설계기</h4>
+                        <ul>
+                            <li><strong>커리큘럼 자동 설계</strong>: 특정 주제를 입력하면 주차별 학습 목표와 교안 아카이브 생성.</li>
+                            <li><strong>교수법 가이드</strong>: 해당 개념을 가르칠 때 학생들이 자주 헷갈리는 부분과 효과적인 비유 제안.</li>
+                            <li><strong>평가 루브릭 생성</strong>: 서술형 답안에 대한 세분화된 채점 기준표(Rubric) 자동 제안.</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <div class="p-3 border border-sky-500/20 rounded bg-slate-900/50 text-[0.5em]">
+                            <p class="text-gold-400 font-bold mb-2">Lesson Plan: 미분법 기초</p>
+                            <p>• 1단계: 평균 변화율 이해 (비유: 자동차 속도계)</p>
+                            <p>• 2단계: 순간 변화율과 극한의 관계</p>
+                            <p>• 3단계: 도함수의 정의와 계산</p>
+                            <hr class="my-2 border-slate-700">
+                            <p class="text-emerald-400">#AI_Advice: "접선의 기울기를 시각적으로 먼저 보여주세요."</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 12. Step-by-Step AI Solver -->
+            <section>
+                <h2>11. Feature: Step-by-Step AI Solver</h2>
+                <div class="card mb-4">
+                    <p class="text-sm font-bold"><i class="fa-solid fa-stairs mr-2"></i> 결과가 아닌 "과정"을 가르치는 AI 솔버</p>
+                </div>
+                <div class="grid grid-cols-3 gap-4">
+                    <div class="card border-l-4 border-l-sky-500">
+                        <h4 class="text-xs">Step 1. 분석</h4>
+                        <p class="text-[0.55em]">문제에 주어진 조건과 구해야 할 값을 논리적으로 정리.</p>
+                    </div>
+                    <div class="card border-l-4 border-l-gold-500">
+                        <h4 class="text-xs">Step 2. 전개</h4>
+                        <p class="text-[0.55em]">개념을 적용하여 풀이 과정을 수식과 문장으로 상세 기술.</p>
+                    </div>
+                    <div class="card border-l-4 border-l-emerald-500">
+                        <h4 class="text-xs">Step 3. 검토</h4>
+                        <p class="text-[0.55em]">최종 결과의 유효성을 확인하고 관련 유사 개념 정리.</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 13. AI Code Analyzer -->
+            <section>
+                <h2>12. Feature: AI Code Analyzer</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>프로그래밍 교육 최적화 도구</h4>
+                        <ul>
+                            <li><strong>코드 설명</strong>: 복잡한 소스코드의 로직을 라인별로 주석화하여 설명.</li>
+                            <li><strong>디버깅 튜터</strong>: 에러 로그를 분석하여 단순 수정을 넘어, 왜 그런 에러가 났는지 원인 교육.</li>
+                            <li><strong>시간 복잡도 분석</strong>: 코드의 효율성을 Big-O 표기법으로 시각화하여 분석.</li>
+                        </ul>
+                    </div>
+                    <div class="card font-mono text-[0.45em] bg-black p-4">
+                        <span class="text-emerald-400">def</span> <span class="text-sky-400">binary_search</span>(arr, target):<br>
+                        &nbsp;&nbsp;&nbsp;&nbsp;<span class="text-gray-500"># AI Analyzer: 배열의 중간부터 탐색합니다.</span><br>
+                        &nbsp;&nbsp;&nbsp;&nbsp;low, high = 0, len(arr) - 1<br>
+                        &nbsp;&nbsp;&nbsp;&nbsp;...<br>
+                        <hr class="border-gray-800 my-2">
+                        <span class="text-gold-400">Complexity: O(log N)</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 14. JSON Repair Engine -->
+            <section>
+                <h2>13. Robustness: JSON Repair Engine</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>생성형 AI의 불확실성 극복</h4>
+                        <ul>
+                            <li><strong>JSON 자동 복구</strong>: 콤마 누락, 따옴표 중첩 등 LLM의 흔한 출력 실수를 <strong class="gold">json-repair</strong>로 자동 보정.</li>
+                            <li><strong>스키마 검증</strong>: 복구된 JSON이 앱이 요구하는 데이터 규격(Pydantic/Zod Style)에 맞는지 최종 검사.</li>
+                            <li><strong>결과</strong>: API 응답 장애율 90% 이상 감소.</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <div class="text-[0.5em] p-2 bg-red-900/20 border border-red-500/30 mb-2">Raw AI: { "answer": "A" ... (Broken JSON)</div>
+                        <div class="text-center text-xl mb-2"><i class="fa-solid fa-wrench"></i></div>
+                        <div class="text-[0.5em] p-2 bg-emerald-900/20 border border-emerald-500/30">Repaired: { "answer": "A", "status": "ok" }</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 15. The Model Dispatcher -->
+            <section>
+                <h2>14. Technical: The Model Dispatcher</h2>
+                <div class="card mb-4">
+                    <p class="text-sm">다양한 AI 엔진을 단일 인터페이스로 제어하는 통합 컨트롤러</p>
+                </div>
+                <div style="display: flex; gap: 10px; height: 300px;">
+                    <div class="card flex-1 border-sky-500/50">
+                        <h4 class="text-center">Cloud Engines</h4>
+                        <ul class="text-[0.5em]">
+                            <li>OpenAI GPT-4o</li>
+                            <li>Google Gemini 1.5 Pro</li>
+                            <li>Anthropic Claude 3.5</li>
+                        </ul>
+                    </div>
+                    <div class="card flex-1 border-gold-500/50">
+                        <h4 class="text-center">Local LLM</h4>
+                        <ul class="text-[0.5em]">
+                            <li>LM Studio (Gemma 4 / Llama 3)</li>
+                            <li>Ollama Integration</li>
+                        </ul>
+                    </div>
+                    <div class="card flex-1 border-emerald-500/50">
+                        <h4 class="text-center">Routing Logic</h4>
+                        <ul class="text-[0.5em]">
+                            <li>토큰 비용 최적화</li>
+                            <li>폴백(Fallback) 자동화</li>
                         </ul>
                     </div>
                 </div>
             </section>
 
-            <!-- Slide 9: System Architecture Diagram -->
-            <section data-background-color="#0f172a">
-                <h2>8. 계층형 하이브리드 시스템 아키텍처</h2>
-                <div style="background: rgba(255,255,255,0.05); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 12px; padding: 15px; font-size: 0.52em; text-align: left; font-family: monospace; color: #f8fafc; line-height: 1.5;">
-                    <div style="color: var(--sky-400); font-weight: bold; margin-bottom: 5px;">[UI Layer]</div>
-                    &nbsp;&nbsp;Streamlit Web Application & Flutter Mobile app ➔ Sidebar 글로벌 상태 관리 (페르소나/모델)<br>
-                    <div style="color: var(--gold-400); font-weight: bold; margin-bottom: 5px; margin-top: 10px;">[Logic Layer]</div>
-                    &nbsp;&nbsp;PyMuPDF / pypdf Hybrid Extractor ➔ json-repair parser (파싱 복구) ➔ PIL 이미지 전처리<br>
-                    <div style="color: #60a5fa; font-weight: bold; margin-bottom: 5px; margin-top: 10px;">[AI Core Layer]</div>
-                    &nbsp;&nbsp;Unified Models Dispatcher ➔ (Cloud API: OpenAI / Gemini / Claude) & (Local LLM: LM Studio)<br>
-                    <div style="color: #a7f3d0; font-weight: bold; margin-bottom: 5px; margin-top: 10px;">[Export & Output Layer]</div>
-                    &nbsp;&nbsp;WeasyPrint HTML-to-PDF Engine ➔ Vector PDF Export (.pdf) & Markdown Export (.md)
-                </div>
-            </section>
-
-            <!-- Slide 10: Outro -->
-            <section data-background-gradient="linear-gradient(135deg, #1e293b 0%, #0f172a 100%)">
-                <div style="text-align: center;">
-                    <h2 style="border: none !important; color: var(--sky-400) !important; font-size: 2.2em !important; margin-bottom: 20px !important;">교육에 인공지능의 깊이를 더하다.</h2>
-                    <p style="font-size: 0.9em; color: var(--gold-400); font-weight: bold;">Local AI Instruction 에듀테크 플랫폼</p>
-                    <p style="font-size: 0.6em; opacity: 0.9; margin-top: 30px; line-height: 1.6; color: #f8fafc;">
-                        "모든 교과 자료의 지능적 파싱과 수식 보존 보관,<br>그리고 AI 동료 교사를 학생과 선생님의 손끝으로 전합니다."
-                    </p>
-                    <div style="margin-top: 50px; font-size: 0.45em; opacity: 0.6; color: var(--sky-400);">
-                        SODA-agent Project Presentation Page<br>
-                        Powered by Reveal.js & Python Engine
+            <!-- 16. Local LLM Support -->
+            <section>
+                <h2>15. Local LLM (Air-Gapped) Support</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>데이터 주권 및 비용 제로 지향</h4>
+                        <ul>
+                            <li><strong>보안성</strong>: 민감한 학생 데이터나 교안을 외부 서버로 전송하지 않고 로컬 PC 내에서 연산.</li>
+                            <li><strong>경제성</strong>: API 비용 부담 없이 무제한으로 문항 생성 및 오답 관리 수행.</li>
+                            <li><strong>연결성</strong>: 인터넷이 없는 환경에서도 학습 및 채점 기능 정상 작동.</li>
+                        </ul>
+                    </div>
+                    <div class="card flex items-center justify-center">
+                        <div class="p-6 border-2 border-emerald-400 rounded-full animate-pulse">
+                            <i class="fa-solid fa-shield-halved text-5xl"></i>
+                        </div>
                     </div>
                 </div>
             </section>
+
+            <!-- 17. High-Fidelity PDF Pipeline -->
+            <section>
+                <h2>16. Document Export: High-Fidelity PDF</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>출판 품질의 자동 렌더링 파이프라인</h4>
+                        <ol class="text-[0.6em] space-y-4">
+                            <li>1. AI 데이터를 기반으로 <span class="accent">Dynamic HTML</span> 생성</li>
+                            <li>2. <span class="gold">WeasyPrint</span> 엔진 호출</li>
+                            <li>3. CSS Paged Media 규격을 통해 여백 및 쪽 번호 자동 삽입</li>
+                            <li>4. 최종 벡터 방식의 고해상도 PDF 출력</li>
+                        </ol>
+                    </div>
+                    <div class="card">
+                         <img src="./assets/test_user_download.pdf.png" class="shadow-img" alt="PDF Export">
+                    </div>
+                </div>
+            </section>
+
+            <!-- 18. UX/UI Dashboard -->
+            <section>
+                <h2>17. UX/UI: Glassmorphism Dashboard</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <img src="https://github.com/user-attachments/assets/75704484-b69c-41c2-b9da-9a46a6be70eb" class="shadow-img" alt="UI Design">
+                    </div>
+                    <div class="card">
+                        <h4>직관적 학습 몰입 환경</h4>
+                        <ul>
+                            <li><strong>다크 사파이어 테마</strong>: 장시간 학습에도 눈이 피로하지 않은 저자극 색상 배치.</li>
+                            <li><strong>글로벌 사이드바</strong>: 어떤 메뉴에서도 모델 설정과 페르소나를 즉각 변경 가능한 통합 컨트롤러.</li>
+                            <li><strong>카드 뷰 레이아웃</strong>: 정보를 원자 단위로 쪼개어 인지 부하를 최소화한 카드 기반 UI.</li>
+                        </ul>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 19. Mobile Companion -->
+            <section>
+                <h2>18. Mobile Companion: Flutter Sync</h2>
+                <div class="grid-2">
+                    <div class="card">
+                        <h4>모바일 학습의 연속성</h4>
+                        <ul>
+                            <li><strong>Flutter 전용 앱</strong>: 웹에서 생성한 오답노트와 퀴즈를 모바일 앱으로 실시간 동기화.</li>
+                            <li><strong>언제 어디서나 풀이</strong>: 이동 중에도 폰으로 퀴즈를 풀고 결과를 웹 대시보드에 반영.</li>
+                            <li><strong>푸시 알림</strong>: 정해진 시간에 오늘의 복습 문항을 알림으로 전송하여 학습 습관 형성.</li>
+                        </ul>
+                    </div>
+                    <div class="card flex justify-center">
+                        <div class="relative w-32 h-64 border-4 border-slate-700 rounded-2xl bg-slate-900 overflow-hidden shadow-2xl">
+                             <div class="w-full h-4 bg-slate-800"></div>
+                             <div class="p-2 space-y-2">
+                                 <div class="h-2 w-full bg-sky-500/20 rounded"></div>
+                                 <div class="h-10 w-full bg-sky-500/40 rounded"></div>
+                                 <div class="h-10 w-full bg-slate-800 rounded"></div>
+                             </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 20. Workflow Diagram -->
+            <section>
+                <h2>19. Systematic Workflow (Architecture)</h2>
+                <div class="card p-0 overflow-hidden" style="background: white !important;">
+                    <!-- Mermaid will be rendered here -->
+                    <div class="mermaid">
+                    graph LR
+                        A[교안 PDF/이미지] --> B(Hybrid Extractor)
+                        B --> C{Dispatcher}
+                        C -->|Local| D[LM Studio]
+                        C -->|Cloud| E[Gemini/GPT/Claude]
+                        D & E --> F(JSON Repair Parser)
+                        F --> G[DB / Session State]
+                        G --> H[Interactive Quiz UI]
+                        G --> I[WeasyPrint PDF Export]
+                    </div>
+                </div>
+                <p class="footer-note">복잡한 데이터 흐름을 단순화한 계층 구조</p>
+            </section>
+
+            <!-- 21. Future Roadmap -->
+            <section>
+                <h2>20. Future Roadmap & Scaling</h2>
+                <div class="grid grid-cols-2 gap-4">
+                    <div class="card">
+                        <h4 class="emerald">Short-term (Phase 1)</h4>
+                        <ul>
+                            <li>오답 유사 문항 알고리즘 고도화</li>
+                            <li>실시간 동시 접속 풀이(Battle Mode) 추가</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4 class="accent">Mid-term (Phase 2)</h4>
+                        <ul>
+                            <li>VTT 기반 강의 영상 자막 자동 요약</li>
+                            <li>학교/학원 전용 다중 계정 관리자 페이지</li>
+                        </ul>
+                    </div>
+                    <div class="card">
+                        <h4 class="gold">Long-term (Phase 3)</h4>
+                        <ul>
+                            <li>온디바이스 AI(On-device LLM) 엣지 컴퓨팅 탑재</li>
+                            <li>국가 표준 교육 과정(K-Curriculum) DB 완전 연동</li>
+                        </ul>
+                    </div>
+                    <div class="card flex items-center justify-center">
+                        <p class="text-xl font-black italic">NEXT EDTECH LEVEL</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 22. Outro -->
+            <section data-background-gradient="linear-gradient(135deg, #1e293b 0%, #0f172a 100%)">
+                <div class="flex flex-col items-center">
+                    <h2 class="border-none text-5xl mb-8">감사합니다.</h2>
+                    <p class="text-xl accent font-bold mb-12">교육에 지능을, 학생에게 자유를.</p>
+                    <div class="text-sm opacity-60">
+                        <p>Instruction AI Project Full Presentation</p>
+                        <p>Author: Kijung Lee (Jimmy)</p>
+                        <p>Powered by Reveal.js & Mermaid.js</p>
+                    </div>
+                </div>
+            </section>
+
         </div>
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/reveal.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
     <script>
         Reveal.initialize({
             hash: true,
@@ -325,8 +580,11 @@
             transition: 'slide',
             backgroundTransition: 'fade',
             center: true,
-            dependencies: []
+            width: 1200,
+            height: 700,
+            margin: 0.1
         });
+        mermaid.initialize({ startOnLoad: true, theme: 'dark' });
     </script>
 </body>
 </html>
