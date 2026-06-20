@@ -8,107 +8,106 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/theme/black.min.css" id="theme">
     <style>
         :root {
-            --r-background-color: #022c22; /* Dark green/forest theme */
-            --r-main-font: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-            --r-heading-font: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-            --r-link-color: #10b981; /* Emerald green */
-            --r-selection-background-color: #047857;
-            --r-selection-color: #ffffff;
+            --emerald-950: #022c22;
+            --emerald-900: #064e3b;
+            --emerald-500: #10b981;
+            --emerald-400: #34d399;
+            --gold-400: #fbbf24;
         }
-        body, .reveal-viewport, .reveal {
-            background-color: #022c22 !important;
-            color: #ecfdf5;
+        
+        /* Force viewport and body background to be forest dark green */
+        html, body, .reveal-viewport, .reveal {
+            background-color: var(--emerald-950) !important;
+            color: #ecfdf5 !important;
         }
+        
         .reveal h1, .reveal h2, .reveal h3, .reveal h4 {
-            text-transform: none;
-            font-weight: 800;
-            letter-spacing: -0.02em;
-            color: #ffffff;
+            text-transform: none !important;
+            font-weight: 800 !important;
+            letter-spacing: -0.02em !important;
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
         }
+        
+        /* Force solid, high-contrast text colors to avoid transparency bugs in webviews */
         .reveal h1 {
-            font-size: 2.8em;
-            background: linear-gradient(to right, #34d399, #fbbf24);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            margin-bottom: 20px;
+            color: var(--gold-400) !important;
+            font-size: 2.5em !important;
+            margin-bottom: 20px !important;
         }
+        
         .reveal h2 {
-            font-size: 1.8em;
-            border-bottom: 3px solid #10b981;
+            color: var(--emerald-400) !important;
+            font-size: 1.8em !important;
+            border-bottom: 3px solid var(--emerald-500);
             padding-bottom: 10px;
-            display: inline-block;
-            margin-bottom: 30px;
+            margin-bottom: 30px !important;
         }
+        
         .reveal h3 {
-            font-size: 1.3em;
-            color: #fbbf24; /* Warm Gold */
+            color: var(--gold-400) !important;
+            font-size: 1.2em !important;
         }
+        
         .accent {
-            color: #34d399; /* Emerald accent */
+            color: var(--emerald-400) !important;
         }
+        
         .gold {
-            color: #fbbf24;
+            color: var(--gold-400) !important;
         }
-        .slide-container {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            height: 100%;
-        }
+        
         .grid-2 {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 30px;
+            gap: 20px;
             text-align: left;
-            margin-top: 20px;
+            margin-top: 10px;
         }
+        
         .card {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(16, 185, 129, 0.2);
+            background: rgba(255, 255, 255, 0.07) !important;
+            border: 1px solid rgba(52, 211, 153, 0.3) !important;
             border-radius: 12px;
             padding: 20px;
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
-            backdrop-filter: blur(10px);
         }
+        
         .card h4 {
             margin-top: 0;
-            color: #fbbf24;
-            font-size: 1.1em;
-            margin-bottom: 10px;
+            color: var(--gold-400) !important;
+            font-size: 1.1em !important;
+            margin-bottom: 10px !important;
         }
+        
         .card ul {
-            list-style-type: none;
+            list-style-type: none !important;
             padding-left: 0 !important;
-            margin: 0;
+            margin: 0 !important;
         }
+        
         .card li {
-            font-size: 0.75em !important;
-            margin-bottom: 8px;
-            line-height: 1.4;
+            font-size: 0.7em !important;
+            color: #ecfdf5 !important;
+            margin-bottom: 8px !important;
+            line-height: 1.4 !important;
             position: relative;
-            padding-left: 15px;
+            padding-left: 15px !important;
         }
+        
         .card li::before {
             content: "•";
-            color: #10b981;
+            color: var(--emerald-400);
             position: absolute;
             left: 0;
-        }
-        .badge {
-            background: #10b981;
-            color: #0d1510;
-            padding: 4px 10px;
-            border-radius: 9999px;
-            font-size: 0.4em;
             font-weight: bold;
-            vertical-align: middle;
-            margin-left: 10px;
         }
+        
         .footer-note {
-            font-size: 0.4em !important;
-            opacity: 0.6;
-            margin-top: 40px;
+            font-size: 0.5em !important;
+            opacity: 0.7;
+            margin-top: 30px;
+            text-align: center;
+            color: var(--emerald-400) !important;
         }
     </style>
 </head>
@@ -117,15 +116,13 @@
         <div class="slides">
             <!-- Slide 1: Cover -->
             <section data-background-gradient="linear-gradient(135deg, #064e3b 0%, #022c22 100%)">
-                <div class="slide-container">
-                    <p style="font-size: 0.8em; letter-spacing: 0.2em; text-transform: uppercase; margin-bottom: 5px; opacity: 0.8;">AJOU BUILD 아이디어 구체화</p>
-                    <h1>동네 (dongne.me)</h1>
-                    <p style="font-size: 1.2em; color: #fbbf24; font-weight: 600; margin-top: 0;">AI 하이퍼로컬 자동 브리핑 서비스</p>
-                    <div style="margin: 40px 0; font-size: 0.7em; line-height: 1.6; opacity: 0.9;">
-                        <strong>공공 OpenAPI + AI 요약</strong>으로 매일 아침 동네 소식을 배달하는 구독형 플랫폼
-                    </div>
-                    <p style="font-size: 0.5em; opacity: 0.6;">발표자: 이기정 (아주대 융합시스템공학과)<br>작성일자: 2026-06-20</p>
+                <p style="font-size: 0.7em; letter-spacing: 0.2em; text-transform: uppercase; margin-bottom: 10px; color: var(--emerald-400); font-weight: bold;">AJOU BUILD 아이디어 구체화</p>
+                <h1>동네 (dongne.me)</h1>
+                <p style="font-size: 1.1em; color: var(--gold-400); font-weight: bold; margin-top: 0; margin-bottom: 30px;">AI 하이퍼로컬 자동 브리핑 서비스</p>
+                <div style="font-size: 0.75em; line-height: 1.6; margin-bottom: 40px; color: #ecfdf5;">
+                    <strong class="accent">공공 OpenAPI + AI 요약</strong>으로 매일 아침 동네 소식을 배달하는 구독형 플랫폼
                 </div>
+                <p style="font-size: 0.5em; opacity: 0.8; color: #a7f3d0;">발표자: 이기정 (아주대 융합시스템공학과)<br>작성일자: 2026-06-20</p>
             </section>
 
             <!-- Slide 2: Problem Definition -->
@@ -136,7 +133,7 @@
                         <h4>파편화된 하이퍼로컬 정보</h4>
                         <ul>
                             <li>우리 동네 소식을 알려면 구청 홈페이지, 맘카페, 당근마켓, 지역 뉴스를 각각 찾아 헤매야 합니다.</li>
-                            <li>정보를 모아서 정리해 읽는 데 <strong>과도한 시간 소요</strong>.</li>
+                            <li>정보를 모아서 정리해 읽는 데 <strong class="gold">과도한 시간 소요</strong>.</li>
                         </ul>
                     </div>
                     <div class="card">
@@ -153,22 +150,22 @@
             <!-- Slide 3: Solution -->
             <section data-background-color="#022c22">
                 <h2>2. 솔루션 & 핵심 가치</h2>
-                <p style="font-size: 0.85em; margin-bottom: 30px;">"만들어지길 기다리는 것이 아닌, 매일 아침 배달되는 인공지능 로컬 신문"</p>
+                <p style="font-size: 0.8em; margin-bottom: 30px; font-weight: bold;">"만들어지길 기다리는 것이 아닌, 매일 아침 배달되는 인공지능 로컬 신문"</p>
                 <div style="display: flex; justify-content: space-around; gap: 20px; width: 100%;">
                     <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">📡</div>
+                        <div style="font-size: 1.8em; margin-bottom: 10px;">📡</div>
                         <h4>자동 수집</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">공공 OpenAPI, 지역 뉴스, 카페 등에서 실시간 공식 및 여론 정보 획득</p>
+                        <p style="font-size: 0.55em; line-height: 1.4; color: #ecfdf5; margin: 0;">공공 OpenAPI, 지역 뉴스, 카페 등에서 실시간 공식 및 여론 정보 획득</p>
                     </div>
                     <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">🧠</div>
+                        <div style="font-size: 1.8em; margin-bottom: 10px;">🧠</div>
                         <h4>AI 요약</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">Gemini API 기반으로 불필요한 노이즈를 제거하고 정량화된 핵심 3줄 요약 생산</p>
+                        <p style="font-size: 0.55em; line-height: 1.4; color: #ecfdf5; margin: 0;">Gemini API 기반으로 불필요한 노이즈를 제거하고 정량화된 핵심 3줄 요약 생산</p>
                     </div>
                     <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">📧</div>
+                        <div style="font-size: 1.8em; margin-bottom: 10px;">📧</div>
                         <h4>매일 아침 배달</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">매일 오전 8시, 이메일 및 카카오톡 채널로 개인화된 동네 브리핑 발송</p>
+                        <p style="font-size: 0.55em; line-height: 1.4; color: #ecfdf5; margin: 0;">매일 오전 8시, 이메일 및 카카오톡 채널로 개인화된 동네 브리핑 발송</p>
                     </div>
                 </div>
             </section>
@@ -176,37 +173,37 @@
             <!-- Slide 4: Market Analysis -->
             <section data-background-color="#022c22">
                 <h2>3. 차별점 분석 (vs 경쟁사)</h2>
-                <table style="font-size: 0.6em; width: 100%; border-collapse: collapse; margin-top: 20px;">
+                <table style="font-size: 0.55em; width: 100%; border-collapse: collapse; margin-top: 10px; color: #ecfdf5;">
                     <thead>
                         <tr style="border-bottom: 2px solid #10b981; color: #fbbf24;">
-                            <th style="padding: 12px; text-align: left;">비교 항목</th>
-                            <th style="padding: 12px;">당근마켓 동네생활</th>
-                            <th style="padding: 12px;">네이버 이웃톡</th>
-                            <th style="padding: 12px; color: #34d399; font-weight: bold;">dongne.me (동네)</th>
+                            <th style="padding: 10px; text-align: left;">비교 항목</th>
+                            <th style="padding: 10px; text-align: center;">당근마켓 동네생활</th>
+                            <th style="padding: 10px; text-align: center;">네이버 이웃톡</th>
+                            <th style="padding: 10px; text-align: center; color: #34d399; font-weight: bold;">dongne.me (동네)</th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">콘텐츠 생성</td>
-                            <td style="padding: 12px; text-align: center;">주민 수동 작성 (UGC)</td>
-                            <td style="padding: 12px; text-align: center;">카페 게시글 미러링</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">AI 스케줄러 자동 생성</td>
+                            <td style="padding: 10px; font-weight: bold;">콘텐츠 생성</td>
+                            <td style="padding: 10px; text-align: center;">주민 수동 작성 (UGC)</td>
+                            <td style="padding: 10px; text-align: center;">카페 게시글 미러링</td>
+                            <td style="padding: 10px; text-align: center; color: #34d399; font-weight: bold;">AI 스케줄러 자동 생성</td>
                         </tr>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">공공 데이터</td>
-                            <td style="padding: 12px; text-align: center;">없음 (주민 의견 중심)</td>
-                            <td style="padding: 12px; text-align: center;">없음</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">경찰청·구청·기상청 API</td>
+                            <td style="padding: 10px; font-weight: bold;">공공 데이터</td>
+                            <td style="padding: 10px; text-align: center;">없음</td>
+                            <td style="padding: 10px; text-align: center;">없음</td>
+                            <td style="padding: 10px; text-align: center; color: #34d399; font-weight: bold;">경찰청·구청·기상청 API</td>
                         </tr>
                         <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">소비 방식</td>
-                            <td style="padding: 12px; text-align: center;">사용자 직접 탐색</td>
-                            <td style="padding: 12px; text-align: center;">단순 원문 스크롤</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">매일 아침 푸시 (이메일/카톡)</td>
+                            <td style="padding: 10px; font-weight: bold;">소비 방식</td>
+                            <td style="padding: 10px; text-align: center;">사용자 직접 탐색</td>
+                            <td style="padding: 10px; text-align: center;">단순 원문 스크롤</td>
+                            <td style="padding: 10px; text-align: center; color: #34d399; font-weight: bold;">매일 아침 푸시 발송</td>
                         </tr>
                     </tbody>
                 </table>
-                <p class="footer-note" style="margin-top: 20px;">* 미국에서 3만 개 지역으로 확장 성공한 <strong>Patch.com</strong>과 동일한 지향점</p>
+                <p class="footer-note">* 미국에서 3만 개 지역으로 확장 성공한 <strong>Patch.com</strong>과 동일한 지향점</p>
             </section>
 
             <!-- Slide 5: Core Features -->
@@ -236,14 +233,14 @@
             <!-- Slide 6: Architecture -->
             <section data-background-color="#022c22">
                 <h2>5. 시스템 아키텍처</h2>
-                <p style="font-size: 0.6em; color: #fbbf24; margin-bottom: 20px;">FastAPI (Python) 백엔드와 Next.js 프론트엔드의 모던 디커플드 아키텍처</p>
-                <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 12px; padding: 15px; font-size: 0.55em; text-align: left; font-family: monospace;">
-                    <div style="color: #34d399; margin-bottom: 5px;">[Data Ingestion (06:00 KST)]</div>
+                <p style="font-size: 0.6em; color: #fbbf24; margin-bottom: 15px;">FastAPI 백엔드와 Next.js 프론트엔드의 모던 디커플드 아키텍처</p>
+                <div style="background: rgba(255,255,255,0.05); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 12px; padding: 15px; font-size: 0.52em; text-align: left; font-family: monospace; color: #ecfdf5; line-height: 1.5;">
+                    <div style="color: #34d399; font-weight: bold; margin-bottom: 5px;">[Data Ingestion (06:00 KST)]</div>
                     &nbsp;&nbsp;기상청 API + localdata API + 네이버 API ➔ FastAPI Pipeline ➔ Supabase DB (raw)<br>
-                    <div style="color: #fbbf24; margin-bottom: 5px; margin-top: 10px;">[AI Generation & Summarization (07:00 KST)]</div>
+                    <div style="color: #fbbf24; font-weight: bold; margin-bottom: 5px; margin-top: 10px;">[AI Generation & Summarization (07:00 KST)]</div>
                     &nbsp;&nbsp;Supabase Raw Data ➔ Gemini AI 요약 ➔ Structured JSON Result ➔ Supabase DB (structured)<br>
-                    <div style="color: #60a5fa; margin-bottom: 5px; margin-top: 10px;">[Delivery & Presentation (08:00 KST)]</div>
-                    &nbsp;&nbsp;DB structured data ➔ Resend API (이메일) & KakaoTalk 비즈니스 API (친구톡) ➔ 구독자 발송<br>
+                    <div style="color: #60a5fa; font-weight: bold; margin-bottom: 5px; margin-top: 10px;">[Delivery & Presentation (08:00 KST)]</div>
+                    &nbsp;&nbsp;DB structured data ➔ Resend API (이메일) & KakaoTalk 비즈니스 API ➔ 구독자 발송<br>
                     &nbsp;&nbsp;웹뷰(Next.js App Router) ➔ Supabase ISR 캐싱(정적 열람 아카이브 제공)
                 </div>
             </section>
@@ -296,15 +293,15 @@
 
             <!-- Slide 9: Q&A / Outro -->
             <section data-background-gradient="linear-gradient(135deg, #022c22 0%, #0d1510 100%)">
-                <div class="slide-container">
-                    <h2>경청해 주셔서 감사합니다.</h2>
-                    <p style="font-size: 0.9em; color: #34d399; font-weight: 600;">동네 (dongne.me) AI 브리핑 서비스</p>
-                    <p style="font-size: 0.6em; opacity: 0.8; margin-top: 30px;">
+                <div style="text-align: center;">
+                    <h2 style="border: none !important; color: var(--gold-400) !important; font-size: 2.2em !important; margin-bottom: 20px !important;">경청해 주셔서 감사합니다.</h2>
+                    <p style="font-size: 0.9em; color: var(--emerald-400); font-weight: bold;">동네 (dongne.me) AI 브리핑 서비스</p>
+                    <p style="font-size: 0.6em; opacity: 0.9; margin-top: 30px; line-height: 1.6; color: #ecfdf5;">
                         "지역 사회의 모든 가치 있는 가벼운 소식들을<br>가장 믿을 수 있는 아침의 활자로 전합니다."
                     </p>
-                    <div style="margin-top: 50px; font-size: 0.5em; opacity: 0.5;">
+                    <div style="margin-top: 50px; font-size: 0.45em; opacity: 0.6; color: var(--emerald-400);">
                         SODA-agent Project Presentation Page<br>
-                        Powered by Reveal.js & Tailwind Core
+                        Powered by Reveal.js
                     </div>
                 </div>
             </section>
@@ -316,7 +313,7 @@
         Reveal.initialize({
             hash: true,
             slideNumber: 'c/t',
-            transition: 'slide', // none/fade/slide/convex/concave/zoom
+            transition: 'slide',
             backgroundTransition: 'fade',
             center: true,
             dependencies: []
