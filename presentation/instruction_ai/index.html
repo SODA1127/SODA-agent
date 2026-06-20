@@ -600,12 +600,31 @@
             fontFamily: 'Pretendard'
         });
 
+        // Parse and render the mermaid chart only when visible to prevent layout dimension errors (NaN)
+        async function renderVisibleMermaid() {
+            const currentSlide = Reveal.getCurrentSlide();
+            if (!currentSlide) return;
+            
+            const mermaidDiv = currentSlide.querySelector('.mermaid');
+            if (mermaidDiv && !mermaidDiv.hasAttribute('data-processed')) {
+                const code = mermaidDiv.textContent.trim();
+                try {
+                    const id = 'mermaid-svg-' + Math.floor(Math.random() * 1000000);
+                    const { svg } = await mermaid.render(id, code);
+                    mermaidDiv.innerHTML = svg;
+                    mermaidDiv.setAttribute('data-processed', 'true');
+                } catch (err) {
+                    console.error('Mermaid render error:', err);
+                }
+            }
+        }
+
         Reveal.on('ready', event => {
-            mermaid.run();
+            renderVisibleMermaid();
         });
         
         Reveal.on('slidechanged', event => {
-            mermaid.run();
+            renderVisibleMermaid();
         });
     </script>
 </body>
