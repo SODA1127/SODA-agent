@@ -1,322 +1,172 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>동네 (dongne.me) — AI 하이퍼로컬 브리핑 서비스 기획서</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>dongne.me | Hyperlocal AI Briefing</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/reveal.min.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/theme/black.min.css" id="theme">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/theme/black.min.css">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         :root {
-            --r-background-color: #0d1510; /* Dark green/forest theme */
-            --r-main-font: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-            --r-heading-font: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-            --r-link-color: #10b981; /* Emerald green */
-            --r-selection-background-color: #047857;
-            --r-selection-color: #ffffff;
+            --emerald-950: #022c22;
+            --emerald-900: #064e3b;
+            --emerald-500: #10b981;
+            --emerald-400: #34d399;
         }
-        .reveal h1, .reveal h2, .reveal h3, .reveal h4 {
-            text-transform: none;
-            font-weight: 800;
-            letter-spacing: -0.02em;
-            color: #ffffff;
+        .reveal {
+            background-color: var(--emerald-950);
+            color: #ecfdf5;
         }
-        .reveal h1 {
-            font-size: 2.8em;
-            background: linear-gradient(to right, #34d399, #fbbf24);
+        .reveal .slides section {
+            text-align: left;
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
+        }
+        .glass-card {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 1rem;
+            padding: 1.5rem;
+        }
+        .accent-text {
+            color: var(--emerald-400);
+        }
+        .gradient-text {
+            background: linear-gradient(to right, #34d399, #a7f3d0);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
-            margin-bottom: 20px;
         }
-        .reveal h2 {
-            font-size: 1.8em;
-            border-bottom: 3px solid #10b981;
-            padding-bottom: 10px;
-            display: inline-block;
-            margin-bottom: 30px;
-        }
-        .reveal h3 {
-            font-size: 1.3em;
-            color: #fbbf24; /* Warm Gold */
-        }
-        .accent {
-            color: #34d399; /* Emerald accent */
-        }
-        .gold {
-            color: #fbbf24;
-        }
-        .slide-container {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            height: 100%;
-        }
-        .grid-2 {
+        .matrix-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 30px;
-            text-align: left;
-            margin-top: 20px;
+            grid-template-rows: 1fr 1fr;
+            gap: 10px;
+            height: 400px;
         }
-        .card {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(16, 185, 129, 0.2);
-            border-radius: 12px;
+        .matrix-item {
+            display: flex;
+            align-items: center;
+            justify-content: center;
             padding: 20px;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
-            backdrop-filter: blur(10px);
+            border: 1px solid rgba(52, 211, 153, 0.2);
+            border-radius: 8px;
         }
-        .card h4 {
-            margin-top: 0;
-            color: #fbbf24;
-            font-size: 1.1em;
-            margin-bottom: 10px;
-        }
-        .card ul {
-            list-style-type: none;
-            padding-left: 0 !important;
-            margin: 0;
-        }
-        .card li {
-            font-size: 0.75em !important;
-            margin-bottom: 8px;
-            line-height: 1.4;
-            position: relative;
-            padding-left: 15px;
-        }
-        .card li::before {
-            content: "•";
-            color: #10b981;
-            position: absolute;
-            left: 0;
-        }
-        .badge {
-            background: #10b981;
-            color: #0d1510;
-            padding: 4px 10px;
-            border-radius: 9999px;
-            font-size: 0.4em;
-            font-weight: bold;
-            vertical-align: middle;
-            margin-left: 10px;
-        }
-        .footer-note {
-            font-size: 0.4em !important;
-            opacity: 0.6;
-            margin-top: 40px;
-        }
+        .matrix-label-x { position: absolute; bottom: -30px; left: 50%; transform: translateX(-50%); font-size: 0.8rem; color: var(--emerald-400); }
+        .matrix-label-y { position: absolute; left: -60px; top: 50%; transform: rotate(-90deg) translateX(-50%); font-size: 0.8rem; color: var(--emerald-400); }
     </style>
 </head>
 <body>
     <div class="reveal">
         <div class="slides">
+
             <!-- Slide 1: Cover -->
-            <section data-background-gradient="linear-gradient(135deg, #064e3b 0%, #022c22 100%)">
-                <div class="slide-container">
-                    <p style="font-size: 0.8em; letter-spacing: 0.2em; text-transform: uppercase; margin-bottom: 5px; opacity: 0.8;">AJOU BUILD 아이디어 구체화</p>
-                    <h1>동네 (dongne.me)</h1>
-                    <p style="font-size: 1.2em; color: #fbbf24; font-weight: 600; margin-top: 0;">AI 하이퍼로컬 자동 브리핑 서비스</p>
-                    <div style="margin: 40px 0; font-size: 0.7em; line-height: 1.6; opacity: 0.9;">
-                        <strong>공공 OpenAPI + AI 요약</strong>으로 매일 아침 동네 소식을 배달하는 구독형 플랫폼
+            <section data-background-gradient="linear-gradient(to bottom, #022c22, #064e3b)">
+                <div class="flex flex-col items-center justify-center h-full text-center">
+                    <div class="mb-6 px-4 py-1 border border-emerald-400 rounded-full text-emerald-400 text-sm tracking-widest uppercase">
+                        AI Hyperlocal Service
                     </div>
-                    <p style="font-size: 0.5em; opacity: 0.6;">발표자: 이기정 (아주대 융합시스템공학과)<br>작성일자: 2026-06-20</p>
+                    <h1 class="text-8xl font-bold mb-4 gradient-text">dongne.me</h1>
+                    <p class="text-3xl text-emerald-100 opacity-90">"오늘 우리 동네에서 무슨 일이 있었나요?"</p>
+                    <div class="mt-20 text-emerald-300/60 text-lg">
+                        <p>이기정 | 아주대학교 융합시스템공학과</p>
+                        <p class="text-sm">2026. 06. 08</p>
+                    </div>
                 </div>
             </section>
 
             <!-- Slide 2: Problem Definition -->
-            <section data-background-color="#0d1510">
-                <h2>1. 문제 정의</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>파편화된 하이퍼로컬 정보</h4>
-                        <ul>
-                            <li>우리 동네 소식을 알려면 구청 홈페이지, 맘카페, 당근마켓, 지역 뉴스를 각각 찾아 헤매야 합니다.</li>
-                            <li>정보를 모아서 정리해 읽는 데 <strong>과도한 시간 소요</strong>.</li>
-                        </ul>
+            <section>
+                <h2 class="text-4xl font-bold mb-12 accent-text"><i class="fa-solid fa-circle-exclamation mr-4"></i>Problem Definition</h2>
+                <div class="grid grid-cols-2 gap-8">
+                    <div class="space-y-6">
+                        <div class="glass-card">
+                            <h3 class="text-xl font-bold mb-2 text-emerald-400">Information Fragmentation</h3>
+                            <p class="text-lg text-emerald-50/80">정보가 당근마켓, 네이버 카페, 구청 공지, 지역 뉴스에 파편화되어 존재</p>
+                        </div>
+                        <div class="glass-card">
+                            <h3 class="text-xl font-bold mb-2 text-emerald-400">High Cognitive Load</h3>
+                            <p class="text-lg text-emerald-50/80">관심 정보를 얻기 위해 매번 여러 플랫폼을 직접 탐색해야 하는 번거로움</p>
+                        </div>
                     </div>
-                    <div class="card">
-                        <h4>주민 참여형(UGC) 서비스의 한계</h4>
-                        <ul>
-                            <li>당근마켓, 네이버 이웃톡 등은 주민이 직접 써야만 콘텐츠가 활성화됩니다.</li>
-                            <li>콘텐츠가 전혀 없거나 편향된 사견 위주의 빈 공간이 다수 존재.</li>
+                    <div class="glass-card bg-red-900/10 border-red-500/20">
+                        <h3 class="text-xl font-bold mb-4 text-red-400">User Pain Points</h3>
+                        <ul class="space-y-4 text-lg">
+                            <li><i class="fa-solid fa-triangle-exclamation mr-2 text-red-400"></i> 공사/도로 통제 여부 파악 불가</li>
+                            <li><i class="fa-solid fa-triangle-exclamation mr-2 text-red-400"></i> 동네 사건/사고 실시간 인지 지연</li>
+                            <li><i class="fa-solid fa-triangle-exclamation mr-2 text-red-400"></i> 지역 행사/프로그램 정보 누락</li>
+                            <li><i class="fa-solid fa-triangle-exclamation mr-2 text-red-400"></i> 동네 트렌드 파악의 어려움</li>
                         </ul>
                     </div>
                 </div>
-                <p class="footer-note">"왜 날씨 앱처럼 매일 아침 동네 브리핑을 받아볼 수 없을까?"</p>
             </section>
 
             <!-- Slide 3: Solution -->
-            <section data-background-color="#0d1510">
-                <h2>2. 솔루션 & 핵심 가치</h2>
-                <p style="font-size: 0.85em; margin-bottom: 30px;">"만들어지길 기다리는 것이 아닌, 매일 아침 배달되는 인공지능 로컬 신문"</p>
-                <div style="display: flex; justify-content: space-around; gap: 20px; width: 100%;">
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">📡</div>
-                        <h4>자동 수집</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">공공 OpenAPI, 지역 뉴스, 카페 등에서 실시간 공식 및 여론 정보 획득</p>
+            <section>
+                <h2 class="text-4xl font-bold mb-8 accent-text">The Solution</h2>
+                <div class="text-center mb-12">
+                    <p class="text-2xl italic text-emerald-100">"매일 아침 자동으로 배달되는 우리 동네 신문"</p>
+                </div>
+                <div class="flex justify-around items-center">
+                    <div class="text-center space-y-4">
+                        <div class="w-24 h-24 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-4xl">
+                            <i class="fa-solid fa-database"></i>
+                        </div>
+                        <p class="font-bold">Collect</p>
+                        <p class="text-sm text-emerald-300/60">공공 API & 지역 뉴스</p>
                     </div>
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">🧠</div>
-                        <h4>AI 요약</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">Gemini API 기반으로 불필요한 노이즈를 제거하고 정량화된 핵심 3줄 요약 생산</p>
+                    <div class="text-emerald-500 text-4xl"><i class="fa-solid fa-arrow-right"></i></div>
+                    <div class="text-center space-y-4">
+                        <div class="w-24 h-24 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-4xl">
+                            <i class="fa-solid fa-robot"></i>
+                        </div>
+                        <p class="font-bold">Summarize</p>
+                        <p class="text-sm text-emerald-300/60">AI 핵심 요약 엔진</p>
                     </div>
-                    <div class="card" style="flex: 1; text-align: center;">
-                        <div style="font-size: 2em; margin-bottom: 10px;">📧</div>
-                        <h4>매일 아침 배달</h4>
-                        <p style="font-size: 0.6em; line-height: 1.4; opacity: 0.8; margin: 0;">매일 오전 8시, 이메일 및 카카오톡 채널로 개인화된 동네 브리핑 발송</p>
+                    <div class="text-emerald-500 text-4xl"><i class="fa-solid fa-arrow-right"></i></div>
+                    <div class="text-center space-y-4">
+                        <div class="w-24 h-24 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-4xl">
+                            <i class="fa-solid fa-paper-plane"></i>
+                        </div>
+                        <p class="font-bold">Briefing</p>
+                        <p class="text-sm text-emerald-300/60">매일 아침 개인화 푸시</p>
                     </div>
                 </div>
             </section>
 
-            <!-- Slide 4: Market Analysis -->
-            <section data-background-color="#0d1510">
-                <h2>3. 차별점 분석 (vs 경쟁사)</h2>
-                <table style="font-size: 0.6em; width: 100%; border-collapse: collapse; margin-top: 20px;">
-                    <thead>
-                        <tr style="border-bottom: 2px solid #10b981; color: #fbbf24;">
-                            <th style="padding: 12px; text-align: left;">비교 항목</th>
-                            <th style="padding: 12px;">당근마켓 동네생활</th>
-                            <th style="padding: 12px;">네이버 이웃톡</th>
-                            <th style="padding: 12px; color: #34d399; font-weight: bold;">dongne.me (동네)</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">콘텐츠 생성</td>
-                            <td style="padding: 12px; text-align: center;">주민 수동 작성 (UGC)</td>
-                            <td style="padding: 12px; text-align: center;">카페 게시글 미러링</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">AI 스케줄러 자동 생성</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">공공 데이터</td>
-                            <td style="padding: 12px; text-align: center;">없음 (주민 의견 중심)</td>
-                            <td style="padding: 12px; text-align: center;">없음</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">경찰청·구청·기상청 API</td>
-                        </tr>
-                        <tr style="border-bottom: 1px solid rgba(255,255,255,0.1);">
-                            <td style="padding: 12px; font-weight: bold;">소비 방식</td>
-                            <td style="padding: 12px; text-align: center;">사용자 직접 탐색</td>
-                            <td style="padding: 12px; text-align: center;">단순 원문 스크롤</td>
-                            <td style="padding: 12px; text-align: center; color: #34d399; font-weight: bold;">매일 아침 푸시 (이메일/카톡)</td>
-                        </tr>
-                    </tbody>
-                </table>
-                <p class="footer-note" style="margin-top: 20px;">* 미국에서 3만 개 지역으로 확장 성공한 <strong>Patch.com</strong>과 동일한 지향점</p>
+            <!-- Slide 4: Competitive Analysis -->
+            <section>
+                <h2 class="text-4xl font-bold mb-12 accent-text">Competitive Landscape</h2>
+                <div class="relative h-[450px] w-full">
+                    <div class="matrix-grid">
+                        <div class="matrix-item bg-emerald-500/20 border-emerald-400">
+                            <div class="text-center">
+                                <p class="text-emerald-400 font-bold text-xl">dongne.me</p>
+                                <p class="text-xs opacity-60">Official + AI Automation</p>
+                            </div>
+                        </div>
+                        <div class="matrix-item opacity-50">
+                            <p class="text-sm">Patch.com</p>
+                        </div>
+                        <div class="matrix-item opacity-50">
+                            <p class="text-sm">Nextdoor</p>
+                        </div>
+                        <div class="matrix-item opacity-50">
+                            <p class="text-sm">Danggeun (UGC)</p>
+                        </div>
+                    </div>
+                    <div class="matrix-label-x">Automation (AI) $\longrightarrow$</div>
+                    <div class="matrix-label-y">Data Type $\downarrow$</div>
+                    <div class="absolute top-0 left-0 p-4 text-xs text-emerald-400">High Automation</div>
+                    <div class="absolute bottom-0 right-0 p-4 text-xs text-emerald-400">High Automation</div>
+                    <div class="absolute top-0 right-0 p-4 text-xs text-emerald-400">Official Data</div>
+                    <div class="absolute bottom-0 left-0 p-4 text-xs text-emerald-400">Official Data</div>
+                </div>
+                <p class="mt-16 text-center text-xl font-bold text-emerald-300">"The Blue Ocean: High Automation + Official Data"</p>
             </section>
 
             <!-- Slide 5: Core Features -->
-            <section data-background-color="#0d1510">
-                <h2>4. 핵심 서비스 명세</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>🌤 일일 브리핑 카테고리</h4>
-                        <ul>
-                            <li><strong>안전/치안</strong>: 경찰청 범죄 정보 및 소방 출동 현황</li>
-                            <li><strong>교통/공사</strong>: 도로 통제, 구청 공사 예고</li>
-                            <li><strong>날씨</strong>: 초정밀 동네 기온, 미세먼지(PM10)</li>
-                            <li><strong>지역 소식</strong>: 해당 동 키워드 맞춤 로컬 기사</li>
-                        </ul>
-                    </div>
-                    <div class="card">
-                        <h4>🧩 부가 기능 (Phase 2/3)</h4>
-                        <ul>
-                            <li><strong>동네 트렌드</strong>: 주간 급상승 동네 키워드 TOP 5</li>
-                            <li><strong>인터랙티브 지도</strong>: 지도 위에 AI 이슈 핀 팝업 표시</li>
-                            <li><strong>아카이브 검색</strong>: 과거 우리 동네 브리핑 검색 제공</li>
-                        </ul>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Slide 6: Architecture -->
-            <section data-background-color="#0d1510">
-                <h2>5. 시스템 아키텍처</h2>
-                <p style="font-size: 0.6em; color: #fbbf24; margin-bottom: 20px;">FastAPI (Python) 백엔드와 Next.js 프론트엔드의 모던 디커플드 아키텍처</p>
-                <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 12px; padding: 15px; font-size: 0.55em; text-align: left; font-family: monospace;">
-                    <div style="color: #34d399; margin-bottom: 5px;">[Data Ingestion (06:00 KST)]</div>
-                    &nbsp;&nbsp;기상청 API + localdata API + 네이버 API ➔ FastAPI Pipeline ➔ Supabase DB (raw)<br>
-                    <div style="color: #fbbf24; margin-bottom: 5px; margin-top: 10px;">[AI Generation & Summarization (07:00 KST)]</div>
-                    &nbsp;&nbsp;Supabase Raw Data ➔ Gemini AI 요약 ➔ Structured JSON Result ➔ Supabase DB (structured)<br>
-                    <div style="color: #60a5fa; margin-bottom: 5px; margin-top: 10px;">[Delivery & Presentation (08:00 KST)]</div>
-                    &nbsp;&nbsp;DB structured data ➔ Resend API (이메일) & KakaoTalk 비즈니스 API (친구톡) ➔ 구독자 발송<br>
-                    &nbsp;&nbsp;웹뷰(Next.js App Router) ➔ Supabase ISR 캐싱(정적 열람 아카이브 제공)
-                </div>
-            </section>
-
-            <!-- Slide 7: MVP Scope -->
-            <section data-background-color="#0d1510">
-                <h2>6. MVP 범위 & 성공 지표</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>검증 목표</h4>
-                        <ul>
-                            <li><strong>지역 범위</strong>: 영통구(수원시) 단일 지역 타겟</li>
-                            <li><strong>검증 방법</strong>: 아주대 대학생 및 거주민 핵심 가설 검증</li>
-                            <li><strong>기간</strong>: 총 6주의 신속 구현 스프린트</li>
-                        </ul>
-                    </div>
-                    <div class="card">
-                        <h4>핵심 성공 지표 (KPI)</h4>
-                        <ul>
-                            <li><strong>구독자 수</strong>: 6주 내 100명 확보</li>
-                            <li><strong>주간 이메일 오픈율</strong>: 30% 이상 유지</li>
-                            <li><strong>정보 정확도</strong>: 환각 및 오보 10% 미만</li>
-                            <li><strong>자동화 안정성</strong>: 99% 이상 정시 발송 성공</li>
-                        </ul>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Slide 8: Roadmap & Monetization -->
-            <section data-background-color="#0d1510">
-                <h2>7. 비즈니스 모델 & 로드맵</h2>
-                <div class="grid-2">
-                    <div class="card">
-                        <h4>6개월 로드맵</h4>
-                        <ul>
-                            <li><strong>1~6주 (Betas)</strong>: 영통구 단일 지역 MVP 출시 및 이메일 수신 가설 검증</li>
-                            <li><strong>7~12주 (Growth)</strong>: 수원시 전체 구(8개) 확장 및 피드백 반영</li>
-                            <li><strong>13~24주 (Scale)</strong>: 경기 주요 도시 확장 및 지도 UI 런칭</li>
-                        </ul>
-                    </div>
-                    <div class="card">
-                        <h4>수익화 전략 (BM)</h4>
-                        <ul>
-                            <li><strong>프리미엄 구독 (B2C)</strong>: 긴급 카톡 푸시, 추가 상세 키워드 구독 (월 990원)</li>
-                            <li><strong>소상공인 타겟 광고 (B2B)</strong>: 브리핑 하단에 해당 동네 로컬 업체의 지역 기반 타겟팅 광고 삽입</li>
-                        </ul>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Slide 9: Q&A / Outro -->
-            <section data-background-gradient="linear-gradient(135deg, #022c22 0%, #0d1510 100%)">
-                <div class="slide-container">
-                    <h2>경청해 주셔서 감사합니다.</h2>
-                    <p style="font-size: 0.9em; color: #34d399; font-weight: 600;">동네 (dongne.me) AI 브리핑 서비스</p>
-                    <p style="font-size: 0.6em; opacity: 0.8; margin-top: 30px;">
-                        "지역 사회의 모든 가치 있는 가벼운 소식들을<br>가장 믿을 수 있는 아침의 활자로 전합니다."
-                    </p>
-                    <div style="margin-top: 50px; font-size: 0.5em; opacity: 0.5;">
-                        SODA-agent Project Presentation Page<br>
-                        Powered by Reveal.js & Tailwind Core
-                    </div>
-                </div>
-            </section>
-        </div>
-    </div>
-
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/reveal.js/4.5.0/reveal.js"></script>
-    <script>
-        Reveal.initialize({
-            hash: true,
-            slideNumber: 'c/t',
-            transition: 'slide', // none/fade/slide/convex/concave/zoom
-            backgroundTransition: 'fade',
-            center: true,
-            dependencies: []
-        });
-    </script>
-</body>
-</html>
+            <section>
+                <h2 class="text-4xl font-bold mb-8 accent-text">Core Features</h2>
+                <div class="grid grid-cols-3 ga
