@@ -322,9 +322,16 @@ def main():
         chosen = easy[0] if easy else items[0]
         send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
 
-    # 5. 구현
-    print(f"⚙️ 구현 중: {chosen['title']}")
-    success = implement_improvement(chosen, snapshot)
+    # 5. 구현 & Gemma 코드리뷰 재귀적 개선 루프 (Ralph-Loop)
+    print(f"⚙️ 구현 중 (Gemma 자동 코드리뷰 루프 포함): {chosen['title']}")
+    sys.path.insert(0, str(REPO_DIR))
+    try:
+        from core.reviewer import GemmaReviewer
+        reviewer = GemmaReviewer(REPO_DIR)
+        success = reviewer.recursive_improve(chosen, snapshot, implement_improvement)
+    except Exception as e:
+        print(f"⚠️ [Ralph-Loop] 로더 오류 ({e}). 기본 단일 구현으로 진행합니다.")
+        success = implement_improvement(chosen, snapshot)
 
     # 6. 커밋/푸시
     pushed = git_commit_push(chosen["title"], chosen["file"]) if success else False
