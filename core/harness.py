@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, Optional
 import datetime
 
+from core.config import HarnessConfig
 from core.skill_manager import Skill
 from core.agents import PlannerAgent, GeneratorAgent, EvaluatorAgent, SprintContract, EvaluationResult
 from core.knowledge import KnowledgeRepository
@@ -45,14 +46,21 @@ class Harness:
     def __init__(
         self,
         skill: Skill,
+        config: Optional[HarnessConfig] = None,
         max_retries: int = 3,
         pause_on_review: bool = False,
         backend: str = "lm_studio",
     ):
         self.skill = skill
-        self.max_retries = max_retries
-        self.pause_on_review = pause_on_review
-        self.backend = backend
+        if config is None:
+            config = HarnessConfig(
+                max_retries=max_retries,
+                pause_on_review=pause_on_review,
+                backend=backend
+            )
+        self.max_retries = config.max_retries
+        self.pause_on_review = config.pause_on_review
+        self.backend = config.backend
 
         self.project_root = Path(skill.path).parent.parent
         self.knowledge = KnowledgeRepository(self.project_root)

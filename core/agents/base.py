@@ -2,9 +2,14 @@ import os
 import time
 import functools
 import requests
-from typing import Dict, Optional
+from typing import Dict, Optional, Any
 
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
+
+
+class ContextWindowExceededError(ValueError):
+    """Raised when prompt + system prompt exceeds the allowed token budget."""
+    pass
 
 
 def log_execution(func):
@@ -16,6 +21,29 @@ def log_execution(func):
         print(f"[{self.name}] Task completed in {duration:.2f}s")
         return result
     return wrapper
+
+
+def check_context_window(max_tokens: int = 8192):
+    """Guardrail decorator to prevent running out of context window."""
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
+            # Estimate tokens: 1 token ~= 3 characters for conservative Korean/English estimation.
+            estimated_tokens = (len(prompt) + len(system_prompt)) // 3
+            if estimated_tokens > max_tokens:
+                print(f"⚠️ [{self.name} Guardrail] Estimated tokens ({estimated_tokens}) exceeds context limit ({max_tokens}).")
+                # Truncate prompt to fit within max_tokens (conservatively)
+                allowed_chars = (max_tokens - (len(system_prompt) // 3)) * 3
+                if allowed_chars > 100:
+                    prompt = prompt[:allowed_chars] + "\n\n[WARNING: Prompt truncated by Context Window Guardrail]"
+                    print(f"⚠️ [{self.name} Guardrail] Prompt truncated to {allowed_chars} characters.")
+                else:
+                    raise ContextWindowExceededError(
+                        f"System prompt itself ({len(system_prompt)} chars) is too large for the context limit ({max_tokens} tokens)."
+                    )
+            return func(self, prompt, system_prompt, *args, **kwargs)
+        return wrapper
+    return decorator
 
 
 class BaseAgent:
@@ -32,6 +60,7 @@ class BaseAgent:
         role: str,
         model: str,
         backend: str = "lm_studio",
+        metadata: Optional[Dict[str, Any]] = None,
     ):
         self.name = name
         self.role = role
@@ -39,8 +68,10 @@ class BaseAgent:
         self.backend = backend
         self.api_base = "http://localhost:1234/v1"
         self._claude_client = None
+        self.metadata = metadata or {}
 
     @log_execution
+    @check_context_window(max_tokens=8192)
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
         if self.backend == "claude":
             return self._execute_claude(prompt, system_prompt)
