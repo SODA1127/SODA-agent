@@ -1,10 +1,13 @@
 import os
 import time
+import logging
 import functools
 import requests
 from typing import Dict, Optional, Any, Tuple, Type
 
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
+
+logger = logging.getLogger(__name__)
 
 
 class ContextWindowExceededError(ValueError):
@@ -18,7 +21,7 @@ def log_execution(func):
         start_time = time.time()
         result = func(self, *args, **kwargs)
         duration = time.time() - start_time
-        print(f"[{self.name}] Task completed in {duration:.2f}s")
+        logger.info("[%s] Task completed in %.2fs", self.name, duration)
         return result
     return wrapper
 
@@ -31,12 +34,12 @@ def check_context_window(max_tokens: int = 8192):
             # Estimate tokens: 1 token ~= 3 characters for conservative Korean/English estimation.
             estimated_tokens = (len(prompt) + len(system_prompt)) // 3
             if estimated_tokens > max_tokens:
-                print(f"⚠️ [{self.name} Guardrail] Estimated tokens ({estimated_tokens}) exceeds context limit ({max_tokens}).")
+                logger.warning("[%s Guardrail] Estimated tokens (%d) exceeds context limit (%d).", self.name, estimated_tokens, max_tokens)
                 # Truncate prompt to fit within max_tokens (conservatively)
                 allowed_chars = (max_tokens - (len(system_prompt) // 3)) * 3
                 if allowed_chars > 100:
                     prompt = prompt[:allowed_chars] + "\n\n[WARNING: Prompt truncated by Context Window Guardrail]"
-                    print(f"⚠️ [{self.name} Guardrail] Prompt truncated to {allowed_chars} characters.")
+                    logger.warning("[%s Guardrail] Prompt truncated to %d characters.", self.name, allowed_chars)
                 else:
                     raise ContextWindowExceededError(
                         f"System prompt itself ({len(system_prompt)} chars) is too large for the context limit ({max_tokens} tokens)."
@@ -46,11 +49,11 @@ def check_context_window(max_tokens: int = 8192):
     return decorator
 
 
-def prune_tokens(max_chars: int = 24000):
+def prune_chars(max_chars: int = 24000):
     """Prune oversized prompts by keeping head + tail and dropping the middle.
 
-    Preserves beginning (context/instructions) and end (most recent content)
-    which are typically the most important parts for LLM comprehension.
+    Trims by character count (not token count). Preserves beginning
+    (context/instructions) and end (most recent content).
     """
     def decorator(func):
         @functools.wraps(func)
@@ -61,13 +64,17 @@ def prune_tokens(max_chars: int = 24000):
                 dropped = len(prompt) - head_chars - tail_chars
                 prompt = (
                     prompt[:head_chars]
-                    + f"\n\n[...{dropped} chars pruned by token pruner...]\n\n"
+                    + f"\n\n[...{dropped} chars pruned by char pruner...]\n\n"
                     + prompt[-tail_chars:]
                 )
-                print(f"⚠️ [{self.name}] Pruned prompt: dropped {dropped} middle chars")
+                logger.warning("[%s] Pruned prompt: dropped %d middle chars", self.name, dropped)
             return func(self, prompt, system_prompt, *args, **kwargs)
         return wrapper
     return decorator
+
+
+# Backward-compatible alias
+prune_tokens = prune_chars
 
 
 def with_retry(
@@ -86,7 +93,7 @@ def with_retry(
                     if attempt == max_attempts - 1:
                         raise
                     wait = backoff_base ** attempt
-                    print(f"[{self.name}] Retry {attempt + 1}/{max_attempts} in {wait:.1f}s — {e}")
+                    logger.warning("[%s] Retry %d/%d in %.1fs — %s", self.name, attempt + 1, max_attempts, wait, e)
                     time.sleep(wait)
         return wrapper
     return decorator
@@ -117,7 +124,7 @@ class BaseAgent:
         self.metadata = metadata or {}
 
     @log_execution
-    @prune_tokens(max_chars=24000)
+    @prune_chars(max_chars=24000)
     @check_context_window(max_tokens=8192)
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
         if self.backend == "claude":
@@ -128,7 +135,7 @@ class BaseAgent:
 
     @with_retry(max_attempts=3, backoff_base=2.0, retriable=(requests.exceptions.RequestException,))
     def _execute_lm_studio(self, prompt: str, system_prompt: str) -> str:
-        print(f"[{self.name}] LM Studio ({self.model})...")
+        logger.info("[%s] LM Studio (%s)...", self.name, self.model)
         try:
             payload = {
                 "model": self.model,
@@ -144,7 +151,7 @@ class BaseAgent:
             response.raise_for_status()
             data = response.json()
             usage = data.get("usage", {})
-            print(f"[{self.name}] Tokens: {usage.get('prompt_tokens', 0)} in, {usage.get('completion_tokens', 0)} out")
+            logger.info("[%s] Tokens: %d in, %d out", self.name, usage.get('prompt_tokens', 0), usage.get('completion_tokens', 0))
             return data["choices"][0]["message"]["content"]
         except Exception as e:
             return f"[{self.name}] LM Studio error: {e}"
@@ -158,7 +165,7 @@ class BaseAgent:
     @with_retry(max_attempts=3, backoff_base=2.0)
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:
         model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
-        print(f"[{self.name}] Claude API ({model})...")
+        logger.info("[%s] Claude API (%s)...", self.name, model)
         try:
             client = self._get_claude_client()
             message = client.messages.create(
@@ -168,7 +175,7 @@ class BaseAgent:
                 messages=[{"role": "user", "content": prompt}],
             )
             usage = message.usage
-            print(f"[{self.name}] Tokens: {usage.input_tokens} in, {usage.output_tokens} out")
+            logger.info("[%s] Tokens: %d in, %d out", self.name, usage.input_tokens, usage.output_tokens)
             return message.content[0].text
         except Exception as e:
             return f"[{self.name}] Claude API error: {e}"

@@ -1,7 +1,10 @@
+import logging
 import os
 import yaml
 from pathlib import Path
 from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 VALID_BACKENDS = {"lm_studio", "claude", "gemini"}
 VALID_CATEGORIES = {"android", "ios", "web", "devops", "general", "tools"}
@@ -76,13 +79,13 @@ class SkillManager:
             parent_dir = skill_path.parent
             skill_name = parent_dir.name
             skill = Skill(skill_name, parent_dir)
-            errors = skill.validate()
-            if errors:
-                print(f"⚠️ Skill '{skill_name}' loaded with config warnings:")
-                for e in errors:
-                    print(f"   - {e}")
+            try:
+                skill.validate_or_raise()
+            except SkillValidationError as e:
+                logger.warning("Skipping broken skill '%s': %s", skill_name, e)
+                continue
             self.skills[skill_name] = skill
-            print(f"Loaded skill: {skill_name}")
+            logger.info("Loaded skill: %s", skill_name)
 
     def get_skill(self, name: str) -> Optional[Skill]:
         return self.skills.get(name)
