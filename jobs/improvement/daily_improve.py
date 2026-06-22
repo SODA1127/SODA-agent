@@ -141,12 +141,11 @@ def call_claude(system: str, user: str) -> str:
                             api_key = v.strip()
                             break
         
-        if api_key and not api_key.startswith("AIzaSyB059u6"):
+        if api_key:
             from google import genai
             client = genai.Client(api_key=api_key)
-            # 빠른 응답을 위해 gemini-3.1-flash-lite 사용
             response = client.models.generate_content(
-                model="gemini-3.1-flash-lite",
+                model="gemini-2.0-flash-lite",
                 contents=f"System Instruction: {system}\n\nUser Request: {user}"
             )
             if response.text:
@@ -155,7 +154,34 @@ def call_claude(system: str, user: str) -> str:
     except Exception as e:
         print(f"[Gemini 백업] 호출 실패: {e}")
 
-    raise RuntimeError("Claude CLI 및 Gemini 백업 모델 호출에 모두 실패했습니다.")
+    # LM Studio 로컬 폴백 (OpenAI-compatible, 비용 0)
+    try:
+        lm_url = "http://127.0.0.1:1234/v1/chat/completions"
+        lm_payload = {
+            "model": "google/gemma-4-12b",
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user}
+            ],
+            "max_tokens": 2048,
+            "temperature": 0.7
+        }
+        lm_body = json.dumps(lm_payload).encode()
+        lm_req = urllib.request.Request(
+            lm_url,
+            data=lm_body,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(lm_req, timeout=300) as r:
+            lm_resp = json.loads(r.read())
+            text = lm_resp["choices"][0]["message"]["content"]
+            if text:
+                print("[LM Studio] 로컬 모델 호출 성공 (google/gemma-4-12b)")
+                return text.strip()
+    except Exception as e:
+        print(f"[LM Studio] 호출 실패: {e}")
+
+    raise RuntimeError("Claude CLI, Gemini 백업, LM Studio 로컬 모델 모두 실패했습니다.")
 
 
 # ── Codebase snapshot ─────────────────────────────────────────────────────────
