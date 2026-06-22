@@ -2,7 +2,7 @@ import os
 import time
 import functools
 import requests
-from typing import Dict, Optional, Any
+from typing import Dict, Optional, Any, Tuple, Type
 
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
 
@@ -46,6 +46,52 @@ def check_context_window(max_tokens: int = 8192):
     return decorator
 
 
+def prune_tokens(max_chars: int = 24000):
+    """Prune oversized prompts by keeping head + tail and dropping the middle.
+
+    Preserves beginning (context/instructions) and end (most recent content)
+    which are typically the most important parts for LLM comprehension.
+    """
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
+            if len(prompt) > max_chars:
+                head_chars = max_chars * 2 // 3
+                tail_chars = max_chars // 3
+                dropped = len(prompt) - head_chars - tail_chars
+                prompt = (
+                    prompt[:head_chars]
+                    + f"\n\n[...{dropped} chars pruned by token pruner...]\n\n"
+                    + prompt[-tail_chars:]
+                )
+                print(f"⚠️ [{self.name}] Pruned prompt: dropped {dropped} middle chars")
+            return func(self, prompt, system_prompt, *args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def with_retry(
+    max_attempts: int = 3,
+    backoff_base: float = 2.0,
+    retriable: Tuple[Type[Exception], ...] = (Exception,),
+):
+    """Exponential backoff retry decorator for LLM backend calls."""
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(self, *args, **kwargs):
+            for attempt in range(max_attempts):
+                try:
+                    return func(self, *args, **kwargs)
+                except retriable as e:
+                    if attempt == max_attempts - 1:
+                        raise
+                    wait = backoff_base ** attempt
+                    print(f"[{self.name}] Retry {attempt + 1}/{max_attempts} in {wait:.1f}s — {e}")
+                    time.sleep(wait)
+        return wrapper
+    return decorator
+
+
 class BaseAgent:
     """에이전트 기반 클래스.
 
@@ -71,6 +117,7 @@ class BaseAgent:
         self.metadata = metadata or {}
 
     @log_execution
+    @prune_tokens(max_chars=24000)
     @check_context_window(max_tokens=8192)
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
         if self.backend == "claude":
@@ -79,6 +126,7 @@ class BaseAgent:
 
     # ── Backend implementations ─────────────────────────────────────────────
 
+    @with_retry(max_attempts=3, backoff_base=2.0, retriable=(requests.exceptions.RequestException,))
     def _execute_lm_studio(self, prompt: str, system_prompt: str) -> str:
         print(f"[{self.name}] LM Studio ({self.model})...")
         try:
@@ -107,6 +155,7 @@ class BaseAgent:
             self._claude_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
         return self._claude_client
 
+    @with_retry(max_attempts=3, backoff_base=2.0)
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:
         model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
         print(f"[{self.name}] Claude API ({model})...")

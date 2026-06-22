@@ -3,6 +3,14 @@ import yaml
 from pathlib import Path
 from typing import Dict, List, Optional
 
+VALID_BACKENDS = {"lm_studio", "claude", "gemini"}
+VALID_CATEGORIES = {"android", "ios", "web", "devops", "general", "tools"}
+
+
+class SkillValidationError(ValueError):
+    """Raised when a skill's configuration is invalid."""
+
+
 class Skill:
     def __init__(self, name: str, path: Path):
         self.name = name
@@ -14,7 +22,7 @@ class Skill:
         config_path = self.path / "config.yaml"
         if config_path.exists():
             with open(config_path, "r") as f:
-                return yaml.safe_load(f)
+                return yaml.safe_load(f) or {}
         return {}
 
     def _load_skill_md(self) -> str:
@@ -23,6 +31,37 @@ class Skill:
             with open(skill_md_path, "r") as f:
                 return f.read()
         return ""
+
+    def validate(self) -> List[str]:
+        """Validate skill config and SKILL.md. Returns a list of error messages."""
+        errors: List[str] = []
+
+        if not self.skill_md.strip():
+            errors.append("SKILL.md is missing or empty")
+
+        category = self.config.get("category")
+        if category and category not in VALID_CATEGORIES:
+            errors.append(f"Unknown category '{category}'. Valid: {sorted(VALID_CATEGORIES)}")
+
+        backend = self.config.get("backend")
+        if backend and backend not in VALID_BACKENDS:
+            errors.append(f"Unknown backend '{backend}'. Valid: {sorted(VALID_BACKENDS)}")
+
+        max_tokens = self.config.get("max_tokens")
+        if max_tokens is not None:
+            if not isinstance(max_tokens, int) or max_tokens <= 0:
+                errors.append(f"max_tokens must be a positive int, got {max_tokens!r}")
+
+        return errors
+
+    def validate_or_raise(self) -> None:
+        """Raise SkillValidationError if validation fails."""
+        errors = self.validate()
+        if errors:
+            raise SkillValidationError(
+                f"Skill '{self.name}' has {len(errors)} config error(s):\n"
+                + "\n".join(f"  - {e}" for e in errors)
+            )
 
 class SkillManager:
     def __init__(self, skills_dir: str = "skills"):
@@ -36,7 +75,13 @@ class SkillManager:
         for skill_path in self.skills_dir.rglob("SKILL.md"):
             parent_dir = skill_path.parent
             skill_name = parent_dir.name
-            self.skills[skill_name] = Skill(skill_name, parent_dir)
+            skill = Skill(skill_name, parent_dir)
+            errors = skill.validate()
+            if errors:
+                print(f"⚠️ Skill '{skill_name}' loaded with config warnings:")
+                for e in errors:
+                    print(f"   - {e}")
+            self.skills[skill_name] = skill
             print(f"Loaded skill: {skill_name}")
 
     def get_skill(self, name: str) -> Optional[Skill]:
