@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import List
 from .base import BaseAgent
 from .planner import SprintContract
+from .result import TypedResult
 
 
 @dataclass
@@ -36,7 +37,7 @@ Project Context:
             system_prompt=system_prompt,
         )
 
-    def sense(self, contract: SprintContract, implementation: str) -> EvaluationResult:
+    def sense(self, contract: SprintContract, implementation: str) -> TypedResult[EvaluationResult]:
         """Sensor feedback loop — runs AFTER generation to validate correctness."""
         criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
         forbidden_str = "\n".join(f"- {f}" for f in contract.forbidden) if contract.forbidden else "None"
@@ -64,8 +65,11 @@ Implementation:
 
 Does this implementation fully satisfy every success criterion?"""
 
-        response = self.execute(prompt=prompt, system_prompt=system_prompt)
-        return self._parse(response)
+        try:
+            response = self.execute(prompt=prompt, system_prompt=system_prompt)
+            return TypedResult.ok(self._parse(response))
+        except Exception as e:
+            return TypedResult.fail(str(e))
 
     def _parse(self, text: str) -> EvaluationResult:
         passed = bool(re.search(r"RESULT:\s*PASS", text, re.IGNORECASE))

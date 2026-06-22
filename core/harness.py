@@ -7,6 +7,7 @@ import datetime
 from core.config import HarnessConfig
 from core.skill_manager import Skill
 from core.agents import PlannerAgent, GeneratorAgent, EvaluatorAgent, SprintContract, EvaluationResult
+from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
 from core.feedback import FeedbackLoop
 from core.journal import Journal
@@ -76,7 +77,7 @@ class Harness:
 
     # ── Public API ──────────────────────────────────────────────────────────
 
-    def run_sprint(self, user_goal: str) -> SprintResult:
+    def run_sprint(self, user_goal: str) -> TypedResult[SprintResult]:
         self._log = []
         result = SprintResult(goal=user_goal, state=HarnessState.INIT)
 
@@ -109,8 +110,11 @@ class Harness:
             self._record_failure(user_goal, str(e))
             result.state = HarnessState.FAILED
             result.log = self._log
-        
-        return result
+            return TypedResult.fail(str(e))
+
+        result.state = HarnessState.DONE
+        result.log = self._log
+        return TypedResult.ok(result)
 
     # ── Internal Helpers ────────────────────────────────────────────────────
 

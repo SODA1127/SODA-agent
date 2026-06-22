@@ -1,4 +1,3 @@
-from __future__ import annotations
 #!/usr/bin/env python3
 """
 SODA-agent 자동 일일 개선 스크립트
@@ -8,13 +7,28 @@ SODA-agent 자동 일일 개선 스크립트
   3. 답장 없으면 자동으로 1번(easy) 구현
   4. 완료 후 텔레그램 결과 전송 + 커밋/푸시
 """
+from __future__ import annotations
 
 import ssl
 ssl._create_default_https_context = ssl._create_unverified_context
 
-import os, sys, subprocess, json, time, urllib.request, urllib.parse
+import logging
+import os
+import sys
+import subprocess
+import json
+import time
+import urllib.request
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
 
 REPO_DIR = Path(__file__).parent.parent.parent
 WAIT_MINUTES = 30  # 사용자 답장 대기 시간
@@ -50,16 +64,16 @@ def _tg(method: str, json_body: dict = None, **params) -> dict:
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read())
     except Exception as e:
-        print(f"[Telegram/{method}] 실패: {e}")
+        logger.warning("[Telegram/%s] 실패: %s", method, e)
         return {}
 
 def send_telegram(text: str):
     if not TELEGRAM_BOT_TOKEN:
-        print("[Telegram] 토큰 없음")
+        logger.warning("[Telegram] 토큰 없음")
         return
     result = _tg("sendMessage", chat_id=TELEGRAM_CHAT_ID, text=text, parse_mode="Markdown")
     if result.get("ok"):
-        print("[Telegram] 전송 완료")
+        logger.info("[Telegram] 전송 완료")
 
 def send_with_buttons(text: str, items: list[dict]) -> int:
     """인라인 키보드 버튼으로 후보 목록 전송. callback_query는 openclaw가 가로채지 않음."""
@@ -72,7 +86,7 @@ def send_with_buttons(text: str, items: list[dict]) -> int:
         "reply_markup": {"inline_keyboard": keyboard},
     })
     msg = result.get("result", {})
-    print(f"[Telegram] 버튼 메시지 전송: message_id={msg.get('message_id')}")
+    logger.info("[Telegram] 버튼 메시지 전송: message_id=%s", msg.get('message_id'))
     return msg.get("message_id", 0)
 
 def answer_callback(callback_query_id: str):
@@ -86,7 +100,7 @@ def wait_for_button(timeout_sec: int = WAIT_MINUTES * 60) -> str | None:
     offset = (updates[-1]["update_id"] + 1) if updates else 0
 
     deadline = time.time() + timeout_sec
-    print(f"[Telegram] 버튼 탭 대기 중 ({WAIT_MINUTES}분)...")
+    logger.info("[Telegram] 버튼 탭 대기 중 (%d분)...", WAIT_MINUTES)
 
     while time.time() < deadline:
         remaining = int(deadline - time.time())
@@ -123,9 +137,9 @@ def call_claude(system: str, user: str) -> str:
         )
         if result.returncode == 0 and "session limit" not in result.stderr and "session limit" not in result.stdout:
             return result.stdout.strip()
-        print(f"[Claude CLI] 실패 또는 세션 한도 도달 (code={result.returncode}). Gemini 백업 모델로 대체 시도합니다...")
+        logger.warning("[Claude CLI] 실패 또는 세션 한도 도달 (code=%d). Gemini 백업 모델로 대체 시도합니다...", result.returncode)
     except Exception as e:
-        print(f"[Claude CLI] 에러 발생 ({e}). Gemini 백업 모델로 대체 시도합니다...")
+        logger.warning("[Claude CLI] 에러 발생 (%s). Gemini 백업 모델로 대체 시도합니다...", e)
 
     # Gemini 백업 호출
     try:
@@ -140,7 +154,7 @@ def call_claude(system: str, user: str) -> str:
                         if k.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
                             api_key = v.strip()
                             break
-        
+
         if api_key:
             from google import genai
             client = genai.Client(api_key=api_key)
@@ -149,10 +163,10 @@ def call_claude(system: str, user: str) -> str:
                 contents=f"System Instruction: {system}\n\nUser Request: {user}"
             )
             if response.text:
-                print("[Gemini] 백업 모델 호출 성공")
+                logger.info("[Gemini] 백업 모델 호출 성공")
                 return response.text.strip()
     except Exception as e:
-        print(f"[Gemini 백업] 호출 실패: {e}")
+        logger.warning("[Gemini 백업] 호출 실패: %s", e)
 
     # LM Studio 로컬 폴백 (OpenAI-compatible, 비용 0)
     try:
@@ -176,15 +190,26 @@ def call_claude(system: str, user: str) -> str:
             lm_resp = json.loads(r.read())
             text = lm_resp["choices"][0]["message"]["content"]
             if text:
-                print("[LM Studio] 로컬 모델 호출 성공 (google/gemma-4-12b)")
+                logger.info("[LM Studio] 로컬 모델 호출 성공 (google/gemma-4-12b)")
                 return text.strip()
     except Exception as e:
-        print(f"[LM Studio] 호출 실패: {e}")
+        logger.warning("[LM Studio] 호출 실패: %s", e)
 
     raise RuntimeError("Claude CLI, Gemini 백업, LM Studio 로컬 모델 모두 실패했습니다.")
 
 
 # ── Codebase snapshot ─────────────────────────────────────────────────────────
+
+_CORE_FILES = [
+    "core/agents/base.py",
+    "core/agents/result.py",
+    "core/agents/evaluator.py",
+    "core/harness.py",
+    "core/reviewer.py",
+    "core/skill_manager.py",
+    "core/utils/timeout.py",
+    "jobs/improvement/daily_improve.py",
+]
 
 def snapshot_codebase() -> str:
     result = subprocess.run(
@@ -211,9 +236,18 @@ def snapshot_codebase() -> str:
         for path in sorted(conventions_dir.glob("*.md")):
             conventions.append(f"### {path.name}\n{path.read_text()[:1200]}")
 
+    # Include contents of core files for richer LLM context
+    core_snippets = []
+    for rel in _CORE_FILES:
+        path = REPO_DIR / rel
+        if path.exists():
+            content = path.read_text(encoding="utf-8")[:2000]
+            core_snippets.append(f"### {rel}\n```python\n{content}\n```")
+
     return "\n".join([
-        f"## 파일 목록\n" + "\n".join(files),
+        "## 파일 목록\n" + "\n".join(files),
         f"\n## 최근 커밋\n{log}",
+        f"\n## 핵심 파일 내용\n" + "\n\n".join(core_snippets) if core_snippets else "",
         f"\n## 오늘 일지\n{journal}" if journal else "",
         f"\n## AGENTS.md\n{agents}" if agents else "",
         f"\n## Conventions\n" + "\n\n".join(conventions) if conventions else "",
@@ -259,10 +293,10 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
         target.write_text(content, encoding="utf-8")
         return True
     except SyntaxError as e:
-        print(f"Python 문법 검증 실패: {target}: {e}")
+        logger.error("Python 문법 검증 실패: %s: %s", target, e)
         return False
     except Exception as e:
-        print(f"파일 쓰기 실패: {e}")
+        logger.error("파일 쓰기 실패: %s", e)
         return False
 
 
@@ -301,14 +335,14 @@ def write_journal(items: list[dict], chosen: dict, success: bool):
 
 def main():
     today = datetime.now().strftime("%m/%d")
-    print(f"[{datetime.now()}] SODA-agent 자동 개선 시작")
+    logger.info("SODA-agent 자동 개선 시작")
 
     # 1. 스냅샷
-    print("📊 코드베이스 분석 중...")
+    logger.info("📊 코드베이스 분석 중...")
     snapshot = snapshot_codebase()
 
     # 2. 개선 항목 도출
-    print("🤔 개선 항목 분석 중...")
+    logger.info("🤔 개선 항목 분석 중...")
     try:
         items = analyze_improvements(snapshot)
     except Exception as e:
@@ -343,20 +377,20 @@ def main():
             chosen = items[0]
             send_telegram(f"⚠️ 범위 초과. 1번으로 진행합니다.")
     else:
-        print("선택 없음 — 자동으로 easy 1번 선택")
+        logger.info("선택 없음 — 자동으로 easy 1번 선택")
         easy = [i for i in items if i.get("difficulty") == "easy"]
         chosen = easy[0] if easy else items[0]
         send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
 
     # 5. 구현 & Gemma 코드리뷰 재귀적 개선 루프 (Ralph-Loop)
-    print(f"⚙️ 구현 중 (Gemma 자동 코드리뷰 루프 포함): {chosen['title']}")
+    logger.info("⚙️ 구현 중 (Gemma 자동 코드리뷰 루프 포함): %s", chosen['title'])
     sys.path.insert(0, str(REPO_DIR))
     try:
         from core.reviewer import GemmaReviewer
         reviewer = GemmaReviewer(REPO_DIR)
         success = reviewer.recursive_improve(chosen, snapshot, implement_improvement)
     except Exception as e:
-        print(f"⚠️ [Ralph-Loop] 로더 오류 ({e}). 기본 단일 구현으로 진행합니다.")
+        logger.warning("⚠️ [Ralph-Loop] 로더 오류 (%s). 기본 단일 구현으로 진행합니다.", e)
         success = implement_improvement(chosen, snapshot)
 
     # 6. 커밋/푸시
@@ -374,7 +408,7 @@ def main():
         f"*상태:* {status}" +
         ("\n\ngit push 완료 ✓" if pushed else "")
     )
-    print(f"완료: {chosen['title']} — {status}")
+    logger.info("완료: %s — %s", chosen['title'], status)
 
 
 if __name__ == "__main__":

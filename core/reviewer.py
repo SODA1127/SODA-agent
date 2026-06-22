@@ -1,8 +1,11 @@
+import logging
 import os
 import subprocess
 import requests
 from pathlib import Path
 from typing import Dict, Optional, Callable
+
+logger = logging.getLogger(__name__)
 
 class GemmaReviewer:
     """Gemma-backed automatic code reviewer and self-healing engine (Ralph-Loop)."""
@@ -11,11 +14,13 @@ class GemmaReviewer:
         self,
         repo_dir: Path,
         model: str = "google/gemma-4-12b",
-        api_url: str = "http://localhost:1234/v1/chat/completions"
+        api_url: str = "http://localhost:1234/v1/chat/completions",
+        review_timeout: int = 120,
     ):
         self.repo_dir = repo_dir
         self.model = model
         self.api_url = api_url
+        self.review_timeout = review_timeout
 
     def get_git_diff(self) -> str:
         """Returns the current unstaged and staged diff of the repository."""
@@ -51,12 +56,12 @@ If there are absolutely no bugs, risks, or code smells, and the implementation i
         }
         
         try:
-            res = requests.post(self.api_url, json=payload, timeout=120)
+            res = requests.post(self.api_url, json=payload, timeout=self.review_timeout)
             res.raise_for_status()
             data = res.json()
             return data["choices"][0]["message"]["content"].strip()
         except Exception as e:
-            print(f"⚠️ [Gemma Reviewer] Failed to call local Gemma: {e}. Defaulting to APPROVED.")
+            logger.warning("[Gemma Reviewer] Failed to call local Gemma: %s. Defaulting to APPROVED.", e)
             return "APPROVED"
 
     def recursive_improve(
@@ -71,38 +76,36 @@ If there are absolutely no bugs, risks, or code smells, and the implementation i
         current_description = chosen_item.get("description", "")
         
         while attempt <= max_attempts:
-            print(f"\n🔄 [Ralph-Loop] Attempt {attempt}/{max_attempts} for: {chosen_item['title']}")
-            
+            logger.info("[Ralph-Loop] Attempt %d/%d for: %s", attempt, max_attempts, chosen_item['title'])
+
             # 1. Run implementation
             success = implement_fn(chosen_item, snapshot)
             if not success:
-                print("❌ [Ralph-Loop] Implementation failed.")
+                logger.error("[Ralph-Loop] Implementation failed.")
                 return False
-                
+
             # 2. Get diff and review with Gemma
             diff = self.get_git_diff()
             if not diff:
-                print("✅ [Ralph-Loop] No changes detected (already clean/implemented).")
+                logger.info("[Ralph-Loop] No changes detected (already clean/implemented).")
                 return True
-                
-            print("🔍 [Ralph-Loop] Requesting Code Review from Gemma...")
+
+            logger.info("[Ralph-Loop] Requesting Code Review from Gemma...")
             review_result = self.review_code(diff)
-            print(f"\n=== Gemma Review (Attempt {attempt}) ===")
-            print(review_result)
-            print("=========================================\n")
-            
+            logger.info("=== Gemma Review (Attempt %d) ===\n%s\n=================================", attempt, review_result)
+
             if "APPROVED" in review_result.upper() or review_result.strip() == "APPROVED":
-                print("🎉 [Ralph-Loop] Code APPROVED by Gemma!")
+                logger.info("[Ralph-Loop] Code APPROVED by Gemma!")
                 return True
-                
+
             # 3. Code has issues, prepare auto-fix prompt for next iteration
-            print("⚠️ [Ralph-Loop] Gemma identified issues. Injecting feedback for auto-fix...")
+            logger.warning("[Ralph-Loop] Gemma identified issues. Injecting feedback for auto-fix...")
             chosen_item["description"] = (
                 f"{current_description}\n\n"
                 f"🚨 PLEASE RESOLVE THE FOLLOWING CODE REVIEW ISSUES IDENTIFIED BY GEMMA (Attempt {attempt}):\n"
                 f"{review_result}"
             )
             attempt += 1
-            
-        print("❌ [Ralph-Loop] Max attempts reached without Gemma approval.")
+
+        logger.error("[Ralph-Loop] Max attempts reached without Gemma approval.")
         return False
