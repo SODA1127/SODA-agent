@@ -22,6 +22,23 @@ class GemmaReviewer:
         self.api_url = api_url
         self.review_timeout = review_timeout
 
+    def _feedback_fallback(self) -> str:
+        """FeedbackLoop 센서로 프로그래매틱 검사 — Gemma 불가 시 폴백."""
+        try:
+            import sys
+            sys.path.insert(0, str(self.repo_dir))
+            from core.feedback import FeedbackLoop
+            result = FeedbackLoop(self.repo_dir).run_sensors()
+            if result.passed:
+                logger.info("[Feedback Fallback] 센서 통과 — APPROVED 처리")
+                return "APPROVED"
+            issues = "\n".join(f"- {issue}" for issue in result.issues)
+            logger.warning("[Feedback Fallback] 센서 실패:\n%s", issues)
+            return f"[Feedback Fallback — Gemma 불가]\n{issues}"
+        except Exception as e:
+            logger.warning("[Feedback Fallback] 센서 실행 실패 (%s). APPROVED 처리.", e)
+            return "APPROVED"
+
     def get_git_diff(self) -> str:
         """Returns the current unstaged and staged diff of the repository."""
         result = subprocess.run(
@@ -61,8 +78,8 @@ If there are absolutely no bugs, risks, or code smells, and the implementation i
             data = res.json()
             return data["choices"][0]["message"]["content"].strip()
         except Exception as e:
-            logger.warning("[Gemma Reviewer] Failed to call local Gemma: %s. Defaulting to APPROVED.", e)
-            return "APPROVED"
+            logger.warning("[Gemma Reviewer] Gemma 호출 실패: %s. FeedbackLoop 폴백으로 전환.", e)
+            return self._feedback_fallback()
 
     def recursive_improve(
         self,
