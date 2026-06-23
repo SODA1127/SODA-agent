@@ -1,8 +1,9 @@
+import logging
+import datetime
 from enum import Enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
-import datetime
 
 from core.config import HarnessConfig
 from core.skill_manager import Skill
@@ -11,6 +12,8 @@ from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
 from core.feedback import FeedbackLoop
 from core.journal import Journal
+
+logger = logging.getLogger(__name__)
 
 
 class HarnessState(Enum):
@@ -73,26 +76,27 @@ class Harness:
         self.evaluator = EvaluatorAgent(backend=backend)
 
         self.state = HarnessState.INIT
-        self._log: List[str] = []
+        self._messages: List[str] = []
 
     # ── Public API ──────────────────────────────────────────────────────────
 
     def run_sprint(self, user_goal: str) -> TypedResult[SprintResult]:
-        self._log = []
+        self._messages = []
         result = SprintResult(goal=user_goal, state=HarnessState.INIT)
 
-        self._log_print(f"\n🚀 Sprint: {user_goal}")
-        self._log_print(f"   Skill: {self.skill.name} | Max retries: {self.max_retries}")
+        self._log(f"\n🚀 Sprint: {user_goal}")
+        self._log(f"   Skill: {self.skill.name} | Max retries: {self.max_retries}")
 
         try:
-            # ── 지식 저장소 로드 ─────────────────────────────────────────────────
+            # ── 지식 저장소 로드 ──────────────────────────────────────────────
             knowledge = self.knowledge.load_all()
             if knowledge:
-                self._log_print(f"📚 Knowledge loaded ({len(knowledge)} chars)")
+                self._log(f"📚 Knowledge loaded ({len(knowledge)} chars)")
 
-            # ── Phase 1: Planning ────────────────────────────────────────────────
+
+            # ── Phase 1: Planning ─────────────────────────────────────────────
             self.state = HarnessState.PLANNING
-            self._log_print("📋 Planning sprint contract...")
+            self._log("📋 Planning sprint contract...")
             contract = self.planner.plan(
                 goal=user_goal,
                 skill_md=self.skill.skill_md,
@@ -100,43 +104,102 @@ class Harness:
             )
             contract.status = "active"
             result.contract = contract
-            self._log_print(f"   ✓ {len(contract.steps)} steps planned.")
-            
-            # ... (Implementation continuation assumed here) ...
+            self._log(f"   ✓ {len(contract.steps)} steps planned.")
+
+            # ── Phase 2: Guide (pre-generation feedback) ──────────────────────
+            self.state = HarnessState.GUIDING
+            self._log("🧭 Generating guide feedback...")
+            guide = self.evaluator.guide(contract=contract, skill_md=self.skill.skill_md)
+            self._log(f"   ✓ Guide ready ({len(guide)} chars)")
+
+            # ── Phase 3: Generate → Evaluate retry loop ───────────────────────
+            feedback = ""
+            evaluation: Optional[EvaluationResult] = None
+
+            for attempt in range(1, self.max_retries + 1):
+                result.attempts = attempt
+
+                # Generate
+                self.state = HarnessState.GENERATING
+                self._log(f"⚙️  Generating (attempt {attempt}/{self.max_retries})...")
+                implementation = self.generator.generate(
+                    contract=contract,
+                    skill_md=self.skill.skill_md,
+                    guide=guide,
+                    feedback=feedback,
+                )
+                result.implementation = implementation
+                self._log(f"   ✓ Implementation ready ({len(implementation)} chars)")
+
+                # Evaluate (Sensor)
+                self.state = HarnessState.EVALUATING
+                self._log("🔍 Evaluating implementation...")
+                eval_result = self.evaluator.sense(contract=contract, implementation=implementation)
+
+                if eval_result.is_ok():
+                    evaluation = eval_result.unwrap()
+                    result.evaluation = evaluation
+                    self._log(f"   Score: {evaluation.score}/100 | Passed: {evaluation.passed}")
+
+                    if evaluation.passed:
+                        self._log("✅ Evaluation PASSED")
+                        break
+
+                    # FeedbackLoop (structural sensors)
+                    sensor = self.feedback.run_sensors()
+                    if not sensor.passed:
+                        self._log(f"⚠️  Sensor issues: {sensor.issues}")
+
+                    feedback = "\n".join(evaluation.issues)
+                    self._log(f"   Retrying with {len(evaluation.issues)} issue(s)...")
+                else:
+                    self._log(f"⚠️  Evaluation agent error: {eval_result.error}")
+                    feedback = eval_result.error or ""
+
+            # ── Phase 4: Journal ──────────────────────────────────────────────
+            passed = evaluation is not None and evaluation.passed
+            self.journal.record(
+                goal=user_goal,
+                contract=contract,
+                implementation=result.implementation,
+                evaluation=evaluation,
+                success=passed,
+            )
 
         except Exception as e:
             self.state = HarnessState.FAILED
-            self._log_print(f"❌ Sprint failed: {str(e)}")
+            self._log(f"❌ Sprint failed: {str(e)}")
             self._record_failure(user_goal, str(e))
             result.state = HarnessState.FAILED
-            result.log = self._log
+            result.log = self._messages
             return TypedResult.fail(str(e))
 
+        self.state = HarnessState.DONE
         result.state = HarnessState.DONE
-        result.log = self._log
+        result.log = self._messages
         return TypedResult.ok(result)
 
     # ── Internal Helpers ────────────────────────────────────────────────────
 
-    def _log_print(self, message: str):
-        self._log.append(message)
-        print(message)
+    def _log(self, message: str):
+        self._messages.append(message)
+        logger.info(message)
 
     def _record_failure(self, goal: str, error: str):
         fail_dir = self.project_root / "docs" / "failures"
         fail_dir.mkdir(parents=True, exist_ok=True)
-        
+
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = fail_dir / f"fail_{timestamp}.md"
-        
+
         content = [
             f"# Sprint Failure: {goal}",
             f"Timestamp: {timestamp}",
             f"Error: {error}",
             "\n## Execution Log",
             "```",
-            *self._log,
+            *self._messages,
             "```"
         ]
         filename.write_text("\n".join(content), encoding="utf-8")
-        self._log_print(f"💾 Failure recorded: {filename}")
+        self._log(f"💾 Failure recorded: {filename}")

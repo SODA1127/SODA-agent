@@ -31,8 +31,12 @@ def check_context_window(max_tokens: int = 8192):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
-            # Estimate tokens: 1 token ~= 3 characters for conservative Korean/English estimation.
-            estimated_tokens = (len(prompt) + len(system_prompt)) // 3
+            # Korean chars count as ~1.5 tokens each; ASCII/Latin as ~0.25 tokens each.
+            def _count_tokens(text: str) -> int:
+                korean = sum(1 for c in text if "가" <= c <= "힣" or "ᄀ" <= c <= "ᇿ")
+                other = len(text) - korean
+                return int(korean * 1.5 + other * 0.25)
+            estimated_tokens = _count_tokens(prompt) + _count_tokens(system_prompt)
             if estimated_tokens > max_tokens:
                 logger.warning("[%s Guardrail] Estimated tokens (%d) exceeds context limit (%d).", self.name, estimated_tokens, max_tokens)
                 # Truncate prompt to fit within max_tokens (conservatively)

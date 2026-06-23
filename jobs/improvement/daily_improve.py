@@ -141,7 +141,7 @@ def call_claude(system: str, user: str) -> str:
     except Exception as e:
         logger.warning("[Claude CLI] 에러 발생 (%s). Gemini 백업 모델로 대체 시도합니다...", e)
 
-    # Gemini 백업 호출
+    # Gemini 백업 호출 (urllib 직접 호출 — pydantic/SDK 의존성 없음)
     try:
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if not api_key:
@@ -156,15 +156,24 @@ def call_claude(system: str, user: str) -> str:
                             break
 
         if api_key:
-            from google import genai
-            client = genai.Client(api_key=api_key)
-            response = client.models.generate_content(
-                model="gemini-2.0-flash-lite",
-                contents=f"System Instruction: {system}\n\nUser Request: {user}"
+            gemini_url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.0-flash-lite:generateContent?key={api_key}"
             )
-            if response.text:
-                logger.info("[Gemini] 백업 모델 호출 성공")
-                return response.text.strip()
+            gemini_payload = json.dumps({
+                "contents": [{"parts": [{"text": f"System: {system}\n\nUser: {user}"}]}]
+            }).encode()
+            gemini_req = urllib.request.Request(
+                gemini_url,
+                data=gemini_payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(gemini_req, timeout=60) as r:
+                gemini_resp = json.loads(r.read())
+                text = gemini_resp["candidates"][0]["content"]["parts"][0]["text"]
+                if text:
+                    logger.info("[Gemini] 백업 모델 호출 성공 (urllib)")
+                    return text.strip()
     except Exception as e:
         logger.warning("[Gemini 백업] 호출 실패: %s", e)
 
