@@ -256,21 +256,38 @@ def snapshot_codebase() -> str:
 
 # ── Analysis & Implementation ─────────────────────────────────────────────────
 
-def analyze_improvements(snapshot: str) -> list[dict]:
-    system = """You are a senior software architect reviewing SODA-agent (Python agent framework).
-Suggest 5 concrete, small improvements. Each must be implementable in under 50 lines.
-
-Respond ONLY as valid JSON array:
-[{"id":1,"title":"...","file":"path/to/file.py","description":"what to change","difficulty":"easy|medium"}]"""
-
-    response = call_claude(system, f"SODA-agent codebase:\n\n{snapshot}")
+def _parse_json_items(response: str) -> list[dict]:
     start, end = response.find("["), response.rfind("]") + 1
     if start == -1 or end == 0:
         return []
     try:
-        return json.loads(response[start:end])
+        items = json.loads(response[start:end])
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            return items
     except json.JSONDecodeError:
-        return []
+        pass
+    return []
+
+
+def analyze_improvements(snapshot: str) -> list[dict]:
+    system = (
+        "You are a senior software architect reviewing SODA-agent (Python agent framework). "
+        "Suggest 5 concrete, small improvements. Each must be implementable in under 50 lines. "
+        "IMPORTANT: Your ENTIRE response must be ONLY a raw JSON array. "
+        "No explanation, no markdown fences, no prose before or after. "
+        "Start your response with [ and end with ]. "
+        'Example: [{"id":1,"title":"...","file":"path/to/file.py","description":"what to change","difficulty":"easy|medium"}]'
+    )
+    user_prompt = f"SODA-agent codebase:\n\n{snapshot}"
+
+    for attempt in range(3):
+        response = call_claude(system, user_prompt)
+        items = _parse_json_items(response)
+        if items:
+            return items
+        logger.warning("JSON 파싱 실패 (시도 %d/3), 재시도...", attempt + 1)
+
+    return []
 
 
 def implement_improvement(item: dict, snapshot: str) -> bool:
