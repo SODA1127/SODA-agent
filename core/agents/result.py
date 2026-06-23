@@ -23,6 +23,10 @@ class TypedResult(Generic[T]):
     def fail(cls, error: str, **metadata) -> "TypedResult[T]":
         return cls(success=False, error=error, metadata=metadata)
 
+    def is_ok(self) -> bool:
+        """Returns True if the result was successful."""
+        return self.success
+
     def unwrap(self) -> T:
         if not self.success:
             raise RuntimeError(f"TypedResult failed: {self.error}")
@@ -30,3 +34,13 @@ class TypedResult(Generic[T]):
 
     def unwrap_or(self, default: T) -> T:
         return self.value if self.success else default  # type: ignore[return-value]
+
+    def unwrap_or_raise(self) -> T:
+        """unwrap() but with a descriptive error including the full TypedResult repr."""
+        if not self.success:
+            raise RuntimeError(f"TypedResult failed: success={self.success}, error={self.error!r}, metadata={self.metadata}")
+        return self.value  # type: ignore[return-value]
+
+    def __repr__(self) -> str:
+        status = "OK" if self.success else f"FAIL: {self.error}"
+        return f"TypedResult({status}, value={self.value!r}, metadata={self.metadata})"

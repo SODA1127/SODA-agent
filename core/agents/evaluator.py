@@ -69,16 +69,20 @@ Does this implementation fully satisfy every success criterion?"""
             response = self.execute(prompt=prompt, system_prompt=system_prompt)
             return TypedResult.ok(self._parse(response))
         except Exception as e:
-            return TypedResult.fail(str(e))
+            return TypedResult.fail(f"Evaluation failed: {e}")
 
     def _parse(self, text: str) -> EvaluationResult:
-        passed = bool(re.search(r"RESULT:\s*PASS", text, re.IGNORECASE))
+        # Parse RESULT line — explicit matching, not just bool(search)
+        m_result = re.search(r"RESULT:\s*(\w+)", text, re.IGNORECASE)
+        passed = m_result is not None and m_result.group(1).upper() == "PASS"
 
+        # Parse SCORE
         score = 0
-        m = re.search(r"SCORE:\s*(\d+)", text)
-        if m:
-            score = min(100, max(0, int(m.group(1))))
+        m_score = re.search(r"SCORE:\s*(\d+)", text)
+        if m_score:
+            score = min(100, max(0, int(m_score.group(1))))
 
+        # Parse ISSUES and FEEDBACK
         issues: List[str] = []
         feedback_lines: List[str] = []
         section = None
@@ -96,19 +100,22 @@ Does this implementation fully satisfy every success criterion?"""
             elif section == "feedback" and stripped:
                 feedback_lines.append(stripped)
 
-        return EvaluationResult(
-            passed=passed,
-            score=score,
-            issues=issues,
-            feedback="\n".join(feedback_lines),
-        )
-
+        try:
+            return EvaluationResult(
+                passed=passed,
+                score=score,
+                issues=issues,
+                feedback="\n".join(feedback_lines),
+            )
+        except Exception as e:
+            logger.error("[Evaluator._parse] Exception during parsing: %s", e)
+            return EvaluationResult(passed=False, score=0, issues=[f"Parse error: {e}"], feedback="")
 
     def poll_for_marker(self, marker_path: str, timeout_sec: int = 60, interval_sec: int = 2) -> bool:
         """비동기 작업 완료를 나타내는 특정 마커 파일의 존재를 폴링하며 대기합니다."""
         import time
         from pathlib import Path
-        
+
         p = Path(marker_path)
         start_time = time.time()
         while time.time() - start_time < timeout_sec:

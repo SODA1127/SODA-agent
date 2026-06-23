@@ -109,6 +109,7 @@ class BaseAgent:
     backend 옵션:
     - "lm_studio" (기본값): 로컬 LM Studio (http://localhost:1234/v1)
     - "claude": Anthropic Claude API (ANTHROPIC_API_KEY 환경변수 필요)
+    - "gemini": Google Gemini API (GEMINI_API_KEY 환경변수 필요)
     """
 
     def __init__(
@@ -133,6 +134,8 @@ class BaseAgent:
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
         if self.backend == "claude":
             return self._execute_claude(prompt, system_prompt)
+        if self.backend == "gemini":
+            return self._execute_gemini(prompt, system_prompt)
         return self._execute_lm_studio(prompt, system_prompt)
 
     # ── Backend implementations ─────────────────────────────────────────────
@@ -144,7 +147,7 @@ class BaseAgent:
             payload = {
                 "model": self.model,
                 "messages": [
-                    {"role": "system", "content": f"{system_prompt}\nYour specific role: {self.role}"},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
                 "temperature": 0.3,
@@ -160,12 +163,6 @@ class BaseAgent:
         except Exception as e:
             return f"[{self.name}] LM Studio error: {e}"
 
-    def _get_claude_client(self):
-        if self._claude_client is None:
-            import anthropic
-            self._claude_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
-        return self._claude_client
-
     @with_retry(max_attempts=3, backoff_base=2.0)
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:
         model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
@@ -175,7 +172,7 @@ class BaseAgent:
             message = client.messages.create(
                 model=model,
                 max_tokens=8096,
-                system=f"{system_prompt}\nYour specific role: {self.role}",
+                system=system_prompt,
                 messages=[{"role": "user", "content": prompt}],
             )
             usage = message.usage
@@ -183,3 +180,53 @@ class BaseAgent:
             return message.content[0].text
         except Exception as e:
             return f"[{self.name}] Claude API error: {e}"
+
+    @with_retry(max_attempts=3, backoff_base=2.0)
+    def _execute_gemini(self, prompt: str, system_prompt: str) -> str:
+        """Gemini API 직접 REST 호출 (google.genai SDK 불필요)."""
+        import json
+        import urllib.request
+        import urllib.error
+
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+        if not api_key:
+            return "[Gemini] GEMINI_API_KEY not set"
+
+        model_name = self.model if self.model else "gemini-2.0-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+
+        payload = {
+            "contents": [
+                {"role": "user", "parts": [{"text": system_prompt}]}
+            ],
+            "generationConfig": {
+                "temperature": 0.3,
+                "maxOutputTokens": 8192,
+            },
+        }
+        # Append user prompt
+        payload["contents"].append({"role": "user", "parts": [{"text": prompt}]})
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                # Gemini format: candidates[0].content.parts[0].text
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                logger.info("[%s] Gemini (%s) — %d chars returned", self.name, model_name, len(text))
+                return text
+        except urllib.error.HTTPError as e:
+            return f"[{self.name}] Gemini HTTP {e.code}: {e.read().decode('utf-8')}"
+        except Exception as e:
+            return f"[{self.name}] Gemini error: {e}"
+
+    def _get_claude_client(self):
+        if self._claude_client is None:
+            import anthropic
+            self._claude_client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
+        return self._claude_client
