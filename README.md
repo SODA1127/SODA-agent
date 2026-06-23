@@ -45,5 +45,30 @@ Skills are isolated directories containing:
    python cli.py run --skill code-review --goal "Review the app module's ViewModel"
    ```
 
+## 🧪 Running Tests
+
+```bash
+# Run all tests
+python tests/test_result.py
+python tests/test_evaluator.py
+python tests/test_planner.py
+python tests/test_harness.py
+python tests/test_config.py
+python tests/test_base.py
+python tests/test_skill_manager.py
+```
+
+### Test Coverage
+
+| Module | Tests | Description |
+|--------|-------|-------------|
+| `result.py` | 8 | `TypedResult.ok/fail`, `unwrap()`, `unwrap_or()`, `unwrap_or_raise()` |
+| `evaluator.py` | 6 | `EvaluationResult`, `_parse()` with valid/invalid/empty/junk input |
+| `planner.py` | 3 | `SprintContract` defaults, full construction, status changes |
+| `config.py` | 5 | `HarnessConfig` defaults, custom, valid/invalid backends, case sensitivity |
+| `base.py` | 5 | `BaseAgent`, `ContextWindowExceededError`, decorators |
+| `harness.py` | 4 | `SprintResult`, `HarnessState` enum, Harness initialization |
+| `skill_manager.py` | 6 | `SkillManager` discover, get, config/MD loading |
+
 ## 🤝 Contributing Skills
 Check the [Implementation Plan](./implementation_plan.md) for the skill definition standard.
