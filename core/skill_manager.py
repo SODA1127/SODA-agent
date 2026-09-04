@@ -24,8 +24,12 @@ class Skill:
     def _load_config(self) -> Dict:
         config_path = self.path / "config.yaml"
         if config_path.exists():
-            with open(config_path, "r") as f:
-                return yaml.safe_load(f) or {}
+            try:
+                with open(config_path, "r") as f:
+                    return yaml.safe_load(f) or {}
+            except yaml.YAMLError as e:
+                logger.warning("Failed to parse %s: %s", config_path, e)
+                return {}
         return {}
 
     def _load_skill_md(self) -> str:
@@ -66,6 +70,7 @@ class Skill:
                 + "\n".join(f"  - {e}" for e in errors)
             )
 
+
 class SkillManager:
     def __init__(self, skills_dir: str = "skills"):
         # Determine the project root based on this file's location (core/skill_manager.py)
@@ -82,13 +87,42 @@ class SkillManager:
             try:
                 skill.validate_or_raise()
             except SkillValidationError as e:
-                logger.warning("Skipping broken skill '%s': %s", skill_name, e)
+                logger.warning("Skipping invalid skill: %s", e)
                 continue
             self.skills[skill_name] = skill
-            logger.info("Loaded skill: %s", skill_name)
+
+    def load_all(self) -> Dict[str, Skill]:
+        """Discover and load all skills. Returns the skills dictionary."""
+        self.discover_skills()
+        return self.skills
 
     def get_skill(self, name: str) -> Optional[Skill]:
+        """Retrieve a skill by name."""
         return self.skills.get(name)
 
     def list_skills(self) -> List[str]:
-        return list(self.skills.keys())
+        """Return a sorted list of loaded skill names."""
+        return sorted(self.skills.keys())
+
+    def get_by_category(self, category: str) -> List[Skill]:
+        """Return all skills belonging to a given category."""
+        return [
+            s for s in self.skills.values()
+            if s.config.get("category") == category
+        ]
+
+    def get_by_backend(self, backend: str) -> List[Skill]:
+        """Return all skills using a given backend."""
+        return [
+            s for s in self.skills.values()
+            if s.config.get("backend") == backend
+        ]
+
+    def __len__(self) -> int:
+        return len(self.skills)
+
+    def __contains__(self, name: str) -> bool:
+        return name in self.skills
+
+    def __repr__(self) -> str:
+        return f"SkillManager(skills={self.list_skills()})"
