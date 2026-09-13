@@ -1,5 +1,14 @@
 __pycache__/
 *.pyc
 jobs/.env
+# ⚠️ jobs/.env 만 막으면 부족하다. .env.bak.20260913 같은 백업본에도
+#    API 키가 평문으로 그대로 들어 있다.
+jobs/.env.*
+.env
+.env.*
 *.log
 .DS_Store
+
+# 자동 개선 루틴이 롤백용으로 남기는 스냅샷 — 저장소에 들어갈 물건이 아니다.
+*.bak
+*.bak.*
