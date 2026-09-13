@@ -39,6 +39,38 @@ class Journal:
         )
         return self._append(now, entry)
 
+    def record(self, goal: str, contract, implementation: str, evaluation, success: bool) -> Path:
+        """하네스에서 호출하는 레거시 record() 호환 메서드."""
+        now = datetime.now()
+        state = "done" if success else "failed"
+        attempts = 0
+        score = None
+        issues: List[str] = []
+        feedback = ""
+        lessons: List[str] = []
+
+        if evaluation is not None:
+            score = evaluation.score
+            issues = evaluation.issues
+            feedback = evaluation.feedback
+
+        # Build lessons from contract steps if available
+        if contract is not None and hasattr(contract, 'steps'):
+            lessons = [f"Step: {s}" for s in contract.steps[:3]]  # top 3
+
+        entry = self._format_sprint_entry(
+            now=now,
+            goal=goal,
+            state=state,
+            attempts=attempts,
+            score=score,
+            issues=issues,
+            feedback=feedback,
+            lessons=lessons,
+            agent="Harness",
+        )
+        return self._append(now, entry)
+
     def write_lesson(self, title: str, context: str, lesson: str, action: str = "") -> Path:
         """수동으로 Lesson Learned 기록 (에이전트 또는 사용자가 직접 호출)."""
         now = datetime.now()
@@ -63,7 +95,7 @@ class Journal:
         path = self._today_path()
         return path if path.exists() else None
 
-    # ── Internal ────────────────────────────────────────────────────────────
+    # ── Internal ───────────────────────────────────────────────────────────
 
     def _append(self, now: datetime, entry: str) -> Path:
         path = self._today_path(now)
