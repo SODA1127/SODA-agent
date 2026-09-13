@@ -1,5 +1,6 @@
 import subprocess
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -24,7 +25,9 @@ class FeedbackLoop:
     EXCLUDE_DIRS = {".git", "venv", "__pycache__", "node_modules", ".tox"}
 
     def __init__(self, project_root: Optional[Path] = None):
-        self.root = project_root or Path(__file__).parent.parent
+        # ⚠️ Path() 로 감싼다. 문자열을 받으면 rglob 도 `/` 도 못 써서
+        #    센서가 통째로 TypeError 로 죽는다 — reviewer.py 가 같은 버그를 앓았다.
+        self.root = Path(project_root) if project_root else Path(__file__).parent.parent
 
     def run_sensors(self) -> SensorResult:
         """모든 센서를 실행하고 통합 결과 반환."""
@@ -68,8 +71,6 @@ class FeedbackLoop:
             )
         return SensorResult(passed=True, output="Python Syntax: OK")
 
-
-
     def _check_structure_drift(self) -> SensorResult:
         """임시/백업 파일 존재 감지 (구조 드리프트)."""
         violations: List[str] = []
@@ -93,8 +94,10 @@ class FeedbackLoop:
             return SensorResult(passed=True, output="Tests: skipped (no tests/ dir)")
 
         try:
+            # ⚠️ 시스템의 'python3' 대신 현재 실행 중인 인터프리터를 사용하여 
+            #    pytest 모듈 누락(버전 불일치) 문제를 방지합니다.
             result = subprocess.run(
-                ["python3", "-m", "pytest", str(tests_dir), "-v", "--tb=short", "-q"],
+                [sys.executable, "-m", "pytest", str(tests_dir), "-v", "--tb=short", "-q"],
                 capture_output=True,
                 text=True,
                 cwd=str(self.root),
@@ -119,8 +122,18 @@ class FeedbackLoop:
             return SensorResult(passed=True, output="DocDrift: AGENTS.md not found, skipped")
 
         text = agents_md.read_text(encoding="utf-8")
-        mentioned = re.findall(r"`([\w./]+\.\w+)`", text)
-        missing = [f for f in mentioned if not (self.root / f).exists()]
+
+        # ⚠️ 자리표시자(<, >)가 든 토큰은 오탐 방지를 위해 명시적으로 제외한다.
+        #    `skills/<category>/<name>/SKILL.md` 같은 패턴은 실제 파일이 아니다.
+        mentioned = []
+        for match in re.findall(r"`([\w./<>|-]+\.\w+)`", text):
+            if "<" in match or ">" in match or "{" in match or "|" in match:
+                continue
+            # 경로(/ 포함)만 본다. 맨이름은 어느 폴더 걸 말하는지 알 수 없어 오탐이 많다.
+            if "/" in match:
+                mentioned.append(match)
+
+        missing = [f for f in dict.fromkeys(mentioned) if not (self.root / f).exists()]
 
         if missing:
             return SensorResult(
