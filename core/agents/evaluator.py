@@ -1,9 +1,12 @@
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import List
 from .base import BaseAgent
 from .planner import SprintContract
 from .result import TypedResult
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -82,44 +85,25 @@ Does this implementation fully satisfy every success criterion?"""
         if m_score:
             score = min(100, max(0, int(m_score.group(1))))
 
-        # Parse ISSUES and FEEDBACK
+        # Parse ISSUES section
         issues: List[str] = []
-        feedback_lines: List[str] = []
-        section = None
+        m_issues = re.search(r"ISSUES:\s*\n(.*?)(?=\nFEEDBACK:|\Z)", text, re.DOTALL | re.IGNORECASE)
+        if m_issues:
+            issues_block = m_issues.group(1).strip()
+            if issues_block and issues_block.lower() != "none":
+                for line in issues_block.splitlines():
+                    line = line.strip()
+                    if line.startswith("-"):
+                        issues.append(line.lstrip("-").strip())
 
-        for line in text.splitlines():
-            stripped = line.strip()
-            if re.match(r"ISSUES:", stripped, re.IGNORECASE):
-                section = "issues"
-            elif re.match(r"FEEDBACK:", stripped, re.IGNORECASE):
-                section = "feedback"
-            elif section == "issues" and stripped.startswith("-"):
-                item = stripped.lstrip("- ").strip()
-                if item and item.lower() != "none":
-                    issues.append(item)
-            elif section == "feedback" and stripped:
-                feedback_lines.append(stripped)
+        # Parse FEEDBACK section
+        feedback = ""
+        m_feedback = re.search(r"FEEDBACK:\s*\n(.*)", text, re.DOTALL | re.IGNORECASE)
+        if m_feedback:
+            feedback = m_feedback.group(1).strip()
 
         try:
-            return EvaluationResult(
-                passed=passed,
-                score=score,
-                issues=issues,
-                feedback="\n".join(feedback_lines),
-            )
+            return EvaluationResult(passed=passed, score=score, issues=issues, feedback=feedback)
         except Exception as e:
-            logger.error("[Evaluator._parse] Exception during parsing: %s", e)
+            logger.error("Failed to construct EvaluationResult: %s", e)
             return EvaluationResult(passed=False, score=0, issues=[f"Parse error: {e}"], feedback="")
-
-    def poll_for_marker(self, marker_path: str, timeout_sec: int = 60, interval_sec: int = 2) -> bool:
-        """비동기 작업 완료를 나타내는 특정 마커 파일의 존재를 폴링하며 대기합니다."""
-        import time
-        from pathlib import Path
-
-        p = Path(marker_path)
-        start_time = time.time()
-        while time.time() - start_time < timeout_sec:
-            if p.exists():
-                return True
-            time.sleep(interval_sec)
-        return False
