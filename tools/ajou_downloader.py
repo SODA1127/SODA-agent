@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 BASE_DIR = Path.home() / "Downloads/ajou_lectures"
-DEFAULT_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_MODEL = "gemini-3.5-flash"
 
 def get_api_key() -> str:
     # 1. Try GEMINI_API_KEY from env
@@ -76,12 +76,33 @@ def parse_metadata(root: ET.Element) -> tuple[str, str, str]:
     title = title_el.text.strip() if title_el is not None and title_el.text else "lecture"
     media_el = root.find(".//main_media")
     filename = media_el.text.strip() if media_el is not None and media_el.text else "screen.mp4"
-    cdn_template = ""
+
+    cdn_url = ""
+    # 1순위: method=progressive target=all 템플릿
     for uri_el in root.findall(".//media_uri"):
         if uri_el.get("method") == "progressive" and uri_el.get("target") == "all":
-            cdn_template = (uri_el.text or "").strip()
+            cdn_url = (uri_el.text or "").strip().replace("[MEDIA_FILE]", filename)
             break
-    cdn_url = cdn_template.replace("[MEDIA_FILE]", filename) if cdn_template else ""
+
+    # 2순위: 속성 없는 직접 URL — commonscdn screen.mp4 우선
+    if not cdn_url:
+        uris = [
+            (uri_el.text or "").strip()
+            for uri_el in root.findall(".//media_uri")
+            if uri_el.text
+        ]
+        for u in uris:
+            if "commonscdn" in u and "screen.mp4" in u:
+                cdn_url = u
+                break
+        if not cdn_url:
+            for u in uris:
+                if "commonscdn" in u:
+                    cdn_url = u
+                    break
+        if not cdn_url and uris:
+            cdn_url = uris[0]
+
     return title, filename, cdn_url
 
 
