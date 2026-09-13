@@ -9,10 +9,49 @@ CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
 
 logger = logging.getLogger(__name__)
 
+# Rough per-character token weights. Korean syllables/jamo are dense
+# (~1.5 tokens each); ASCII/Latin text averages ~4 chars per token (~0.25).
+KOREAN_TOKEN_WEIGHT = 1.5
+OTHER_TOKEN_WEIGHT = 0.25
+
+TRUNCATION_NOTICE = "\n\n[WARNING: Prompt truncated by Context Window Guardrail]"
+MIN_PROMPT_CHARS = 100
+
 
 class ContextWindowExceededError(ValueError):
     """Raised when prompt + system prompt exceeds the allowed token budget."""
     pass
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimate the token count of ``text`` with a character-class heuristic.
+
+    Korean characters (완성형 음절 + 자모) count as ~1.5 tokens each, every
+    other character as ~0.25 tokens. The result is monotonic in the length of
+    the string, which lets :func:`_truncate_to_token_budget` binary-search a
+    prefix that fits a budget.
+    """
+    if not text:
+        return 0
+    korean = sum(1 for c in text if "가" <= c <= "힣" or "ᄀ" <= c <= "ᇿ")
+    other = len(text) - korean
+    return int(korean * KOREAN_TOKEN_WEIGHT + other * OTHER_TOKEN_WEIGHT)
+
+
+def _truncate_to_token_budget(text: str, budget: int) -> str:
+    """Return the longest prefix of ``text`` whose estimate fits ``budget``."""
+    if budget <= 0:
+        return ""
+    if estimate_tokens(text) <= budget:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(text[:mid]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo]
 
 
 def log_execution(func):
@@ -31,23 +70,29 @@ def check_context_window(max_tokens: int = 8192):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
-            # Korean chars count as ~1.5 tokens each; ASCII/Latin as ~0.25 tokens each.
-            def _count_tokens(text: str) -> int:
-                korean = sum(1 for c in text if "가" <= c <= "힣" or "ᄀ" <= c <= "ᇿ")
-                other = len(text) - korean
-                return int(korean * 1.5 + other * 0.25)
-            estimated_tokens = _count_tokens(prompt) + _count_tokens(system_prompt)
+            system_tokens = estimate_tokens(system_prompt)
+            estimated_tokens = estimate_tokens(prompt) + system_tokens
             if estimated_tokens > max_tokens:
                 logger.warning("[%s Guardrail] Estimated tokens (%d) exceeds context limit (%d).", self.name, estimated_tokens, max_tokens)
-                # Truncate prompt to fit within max_tokens (conservatively)
-                allowed_chars = (max_tokens - (len(system_prompt) // 3)) * 3
-                if allowed_chars > 100:
-                    prompt = prompt[:allowed_chars] + "\n\n[WARNING: Prompt truncated by Context Window Guardrail]"
-                    logger.warning("[%s Guardrail] Prompt truncated to %d characters.", self.name, allowed_chars)
-                else:
+                # Truncate with the same heuristic used for the estimate, so the
+                # post-truncation estimate is genuinely under the budget.
+                budget = max_tokens - system_tokens - estimate_tokens(TRUNCATION_NOTICE)
+                truncated = _truncate_to_token_budget(prompt, budget)
+                # Rounding in estimate_tokens() can leave the concatenated
+                # prompt a token over; shave characters until it fits.
+                while truncated and estimate_tokens(truncated + TRUNCATION_NOTICE) + system_tokens > max_tokens:
+                    truncated = truncated[:-1]
+                if len(truncated) <= MIN_PROMPT_CHARS:
                     raise ContextWindowExceededError(
-                        f"System prompt itself ({len(system_prompt)} chars) is too large for the context limit ({max_tokens} tokens)."
+                        f"System prompt itself ({len(system_prompt)} chars, ~{system_tokens} tokens) "
+                        f"is too large for the context limit ({max_tokens} tokens)."
                     )
+                prompt = truncated + TRUNCATION_NOTICE
+                final_tokens = estimate_tokens(prompt) + system_tokens
+                logger.warning(
+                    "[%s Guardrail] Prompt truncated to %d characters (~%d tokens total, limit %d).",
+                    self.name, len(truncated), final_tokens, max_tokens,
+                )
             return func(self, prompt, system_prompt, *args, **kwargs)
         return wrapper
     return decorator
