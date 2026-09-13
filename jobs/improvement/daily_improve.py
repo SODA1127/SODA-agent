@@ -31,7 +31,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 REPO_DIR = Path(__file__).parent.parent.parent
-WAIT_MINUTES = 30  # 사용자 답장 대기 시간
+WAIT_MINUTES = int(os.environ.get("SODA_WAIT_MINUTES", "30"))  # 사용자 답장 대기 시간 (환경변수로 오버라이드 가능)
 
 
 def _load_env():
@@ -93,7 +93,28 @@ def answer_callback(callback_query_id: str):
     _tg("answerCallbackQuery", callback_query_id=callback_query_id)
 
 def wait_for_button(timeout_sec: int = WAIT_MINUTES * 60) -> str | None:
-    """callback_query(버튼 탭)만 polling — openclaw message 이벤트와 충돌 없음."""
+    """버튼 탭을 기다린다. **SODA_WAIT_MINUTES=0 이면 텔레그램을 아예 안 건드린다.**
+
+    ⚠️ 예전 설명은 "callback_query 만 polling 하므로 openclaw 와 충돌 없음" 이었다.
+       **틀렸다.** 텔레그램은 봇 토큰 하나당 getUpdates 롱폴을 **하나만** 허용한다.
+       allowed_updates 는 받을 종류를 고르는 것이지 폴링 슬롯을 나누지 않는다.
+       그런데 이 스크립트와 openclaw 게이트웨이가 **같은 봇 토큰**을 쓴다
+       (해시 대조로 확인, 2026-09-13). 그래서 여기서 폴링하면:
+
+         1. 둘이 서로의 롱폴을 끊는다 (409 Conflict) — 그래서 버튼 탭이 한 번도
+            안 잡히고 늘 "⏰ 시간 초과 — 자동 실행" 으로 떨어졌다.
+         2. openclaw 텔레그램 채널이 재접속하며 세션 파일을 건드리는데, 크론은
+            긴 bash 호출 동안 프롬프트 잠금을 놓은 상태라 그걸 탈취로 읽는다:
+            EmbeddedAttemptSessionTakeoverError: session file changed while
+            embedded prompt lock was released  →  크론 3연속 실패.
+
+       즉 **openclaw 가 자기 연결을 끊는 스크립트를 자기가 실행하고 있었다.**
+       버튼을 되살리려면 SODA 전용 봇 토큰을 따로 파야 한다(같은 봇이면 안 된다).
+    """
+    if timeout_sec <= 0:
+        logger.info("[Telegram] 버튼 대기 꺼짐 (SODA_WAIT_MINUTES=0) — 1번 자동 실행")
+        return None
+
     # 현재 update_id 이후 것만 받기
     latest = _tg("getUpdates", offset=-1, limit=1)
     updates = latest.get("result", [])
@@ -128,12 +149,60 @@ def get_latest_update_id() -> int:
 
 # ── Claude CLI ────────────────────────────────────────────────────────────────
 
+def call_qwen38(system: str, user: str) -> str:
+    qwen_url = "http://127.0.0.1:8008/v1/chat/completions"
+    qwen_payload = {
+        "model": "mtplx-qwen38-27b-optimized-speed",
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "max_tokens": 4096,
+        "temperature": 0.7,
+        # ⚠️ 이 모델은 추론 모델이라 생성 토큰을 thinking 에 먼저 쓴다. 끄지 않으면
+        #    한도만 채우고 본문이 비거나, 프롬프트가 길 때 응답이 수십 분 걸린다
+        #    (2026-09-13 실행에서 한 호출이 34분). reviewer.py 와 같은 설정이다.
+        "reasoning_effort": "none",
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    qwen_body = json.dumps(qwen_payload).encode()
+    qwen_req = urllib.request.Request(
+        qwen_url,
+        data=qwen_body,
+        headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(qwen_req, timeout=LLM_TIMEOUT) as r:
+        qwen_resp = json.loads(r.read())
+        msg = qwen_resp["choices"][0]["message"]
+        # ⚠️ reasoning_content 로 폴백하지 않는다 — 사고 과정이 결과로 둔갑한다.
+        text = (msg.get("content") or "").strip()
+        if text:
+            logger.info("[Qwen 3.8] 로컬 모델 호출 성공 (mtplx-qwen38-27b-optimized-speed)")
+            return text.strip()
+    raise RuntimeError("Qwen 3.8 응답이 비어 있습니다.")
+
+
 def call_claude(system: str, user: str) -> str:
+    force_model = os.environ.get("SODA_FORCE_MODEL", "").lower()
+    if force_model in ("qwen", "qwen38", "qwen3.8", "3.8", "local"):
+        logger.info("[Model] SODA_FORCE_MODEL=%s 설정됨 -> Qwen 3.8 우선 호출", force_model)
+        try:
+            return call_qwen38(system, user)
+        except Exception as e:
+            # ⚠️ 예전엔 여기서 **일반 체인으로 내려갔다.** 즉 SODA_FORCE_MODEL=local
+            #    을 걸어 둬도 로컬이 한 번 실패하면 Claude CLI → Gemini(유료 키)로
+            #    조용히 넘어갔다. 요금을 끊으려고 건 설정이 요금을 내는 길이 된다.
+            #    강제는 강제다 — 실패하면 실패로 끝낸다.
+            logger.error("[Qwen 3.8 강제 호출 실패] %s — 유료 경로로 넘어가지 않는다.", e)
+            raise
     try:
         # stdin=subprocess.DEVNULL를 추가하여 Warning: no stdin data... 경고와 3초 대기를 회피합니다.
+        # env에서 만료된 ANTHROPIC_API_KEY를 제거하여 구독 OAuth 로그인 강제 적용
+        claude_env = os.environ.copy()
+        claude_env.pop("ANTHROPIC_API_KEY", None)
         result = subprocess.run(
             ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"],
-            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL
+            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=claude_env
         )
         if result.returncode == 0 and "session limit" not in result.stderr and "session limit" not in result.stdout:
             return result.stdout.strip()
@@ -177,34 +246,17 @@ def call_claude(system: str, user: str) -> str:
     except Exception as e:
         logger.warning("[Gemini 백업] 호출 실패: %s", e)
 
-    # LM Studio 로컬 폴백 (OpenAI-compatible, 비용 0)
+    # 3순위(마지막): Qwen 3.8 로컬 폴백 (MTPLX, 포트 8008, 비용 0, 고정확도)
+    #
+    # ⚠️ 예전엔 여기 뒤에 LM Studio(포트 1234, google/gemma-4-12b) 4순위가 더 있었다.
+    #    뺐다 — 12B 모델이 만든 코드가 조용히 커밋되는 게 "구현 실패"보다 나쁘다.
+    #    Qwen 3.8 이 못 하면 그냥 실패로 끝내고 다음 실행에 재시도한다.
     try:
-        lm_url = "http://127.0.0.1:1234/v1/chat/completions"
-        lm_payload = {
-            "model": "google/gemma-4-12b",
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user}
-            ],
-            "max_tokens": 2048,
-            "temperature": 0.7
-        }
-        lm_body = json.dumps(lm_payload).encode()
-        lm_req = urllib.request.Request(
-            lm_url,
-            data=lm_body,
-            headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(lm_req, timeout=300) as r:
-            lm_resp = json.loads(r.read())
-            text = lm_resp["choices"][0]["message"]["content"]
-            if text:
-                logger.info("[LM Studio] 로컬 모델 호출 성공 (google/gemma-4-12b)")
-                return text.strip()
+        return call_qwen38(system, user)
     except Exception as e:
-        logger.warning("[LM Studio] 호출 실패: %s", e)
+        logger.warning("[Qwen 3.8] 호출 실패: %s", e)
 
-    raise RuntimeError("Claude CLI, Gemini 백업, LM Studio 로컬 모델 모두 실패했습니다.")
+    raise RuntimeError("Claude CLI, Gemini 백업, Qwen 3.8 모두 실패했습니다.")
 
 
 # ── Codebase snapshot ─────────────────────────────────────────────────────────
@@ -299,9 +351,45 @@ def analyze_improvements(snapshot: str) -> list[dict]:
     return []
 
 
+# 모델에게 통째로 다시 쓰라고 할 수 있는 최대 크기. 넘으면 건너뛴다.
+MAX_REWRITE_BYTES = 60_000
+
+# 로컬 모델 한 번 호출에 허용할 시간(초). 크론의 상한이 1200초라 그보다 짧아야
+# 크론이 스크립트를 통째로 끊는 대신 스크립트가 스스로 정리하고 끝낼 수 있다.
+LLM_TIMEOUT = int(os.environ.get("SODA_LLM_TIMEOUT", "420"))
+
+
+def _toplevel_names(source: str) -> set:
+    """파일의 최상위 def/class 이름. 잘려 나간 정의를 잡는 데 쓴다."""
+    import ast as _ast
+    try:
+        tree = _ast.parse(source)
+    except SyntaxError:
+        return set()
+    return {
+        n.name for n in tree.body
+        if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef))
+    }
+
+
 def implement_improvement(item: dict, snapshot: str) -> bool:
     target = REPO_DIR / item["file"]
-    existing = f"\nExisting:\n```\n{target.read_text()[:3000]}\n```" if target.exists() else ""
+
+    # ⚠️ 예전엔 `target.read_text()[:3000]` 이었다. **파일의 앞 3000바이트만**
+    #    보여 주면서 "완전한 파일 전체를 출력하라" 고 시켰다. 모델은 시키는 대로
+    #    '완전한' 파일을 냈고 나머지는 통째로 사라졌다. core/agents/base.py 는
+    #    11,188바이트라 26%만 보고 다시 쓴 결과 메서드 8개(_execute_claude ·
+    #    _execute_gemini · _execute_lm_studio · with_retry · execute …)가
+    #    날아갔다(2026-09-13). **잘린 파일도 문법은 멀쩡해서 문법 센서가 못 잡는다.**
+    #    자르지 않고 통째로 주고, 너무 크면 아예 손대지 않는다.
+    prior = target.read_text(encoding="utf-8") if target.exists() else ""
+    if len(prior.encode()) > MAX_REWRITE_BYTES:
+        logger.error(
+            "%s 는 %d바이트라 통째 재작성 대상이 아니다 (상한 %d). 건너뛴다.",
+            item["file"], len(prior.encode()), MAX_REWRITE_BYTES,
+        )
+        return False
+    existing = f"\nExisting (THE COMPLETE FILE — reproduce ALL of it):\n```\n{prior}\n```" if prior else ""
 
     system = "Output ONLY the complete new file content. No explanation, no markdown fences."
     prompt = (f"Implement: {item['title']}\nFile: {item['file']}\n"
@@ -315,6 +403,15 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
     try:
         if target.suffix == ".py":
             compile(content, str(target), "exec")
+            # ⚠️ 문법 검사만으로는 부족하다. 잘려 나간 파일도 문법은 멀쩡하다.
+            #    있던 최상위 def/class 가 사라졌으면 재작성이 아니라 **삭제**다.
+            lost = _toplevel_names(prior) - _toplevel_names(content)
+            if lost:
+                logger.error(
+                    "생성물이 기존 정의를 잃었다 — 거부한다: %s",
+                    ", ".join(sorted(lost)),
+                )
+                return False
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return True
@@ -408,12 +505,12 @@ def main():
         chosen = easy[0] if easy else items[0]
         send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
 
-    # 5. 구현 & Gemma 코드리뷰 재귀적 개선 루프 (Ralph-Loop)
-    logger.info("⚙️ 구현 중 (Gemma 자동 코드리뷰 루프 포함): %s", chosen['title'])
+    # 5. 구현 & Qwen 3.8 코드리뷰 재귀적 개선 루프 (Ralph-Loop)
+    logger.info("⚙️ 구현 중 (Qwen 3.8 자동 코드리뷰 루프 포함): %s", chosen['title'])
     sys.path.insert(0, str(REPO_DIR))
     try:
-        from core.reviewer import GemmaReviewer
-        reviewer = GemmaReviewer(REPO_DIR)
+        from core.reviewer import Qwen38Reviewer
+        reviewer = Qwen38Reviewer(REPO_DIR)
         success = reviewer.recursive_improve(chosen, snapshot, implement_improvement)
     except Exception as e:
         logger.warning("⚠️ [Ralph-Loop] 로더 오류 (%s). 기본 단일 구현으로 진행합니다.", e)
@@ -437,5 +534,28 @@ def main():
     logger.info("완료: %s — %s", chosen['title'], status)
 
 
+def _install_signal_handlers():
+    """SIGTERM/SIGINT 을 SystemExit 으로 바꾼다.
+
+    ⚠️ 파이썬 기본 동작은 SIGTERM 을 받으면 **finally 를 안 태우고** 죽는다.
+       크론(openclaw)은 시간이 넘으면 이 스크립트를 그렇게 끊는데, 그러면
+       reviewer 의 롤백 finally 가 안 돌아 **검토도 승인도 안 된 변경이 저장소에
+       그대로 남는다.** 2026-09-13 에 그 상태로 8줄이 남는 걸 확인했다.
+       SystemExit 으로 바꾸면 스택이 풀리면서 롤백이 돈다.
+    """
+    import signal
+
+    def _bye(signum, _frame):
+        logger.warning("신호 %s 수신 — 정리하고 끝낸다.", signum)
+        raise SystemExit(143 if signum == signal.SIGTERM else 130)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _bye)
+        except (ValueError, OSError):
+            pass
+
+
 if __name__ == "__main__":
+    _install_signal_handlers()
     main()
