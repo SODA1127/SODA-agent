@@ -38,26 +38,29 @@ def main():
             if not skill:
                 print(f"Error: Skill '{args.skill}' not found.")
                 sys.exit(1)
-            
+
             harness = Harness(skill)
             results = harness.run_sprint(args.goal)
-            
-            print("\n" + "="*50)
+
+            # unwrap() to get SprintResult from TypedResult[SprintResult]
+            sprint = results.unwrap()
+
+            print("\n" + "=" * 50)
             print("SODA-AGENT RESULTS")
-            print("="*50)
-            print(f"\n[GOAL]\n{results.goal}")
+            print("=" * 50)
+            print(f"\n[GOAL]\n{sprint.goal}")
             print(f"\n[PLAN/CONTRACT Steps]")
-            if results.contract:
-                for idx, step in enumerate(results.contract.steps, 1):
+            if sprint.contract:
+                for idx, step in enumerate(sprint.contract.steps, 1):
                     print(f"{idx}. {step}")
             else:
                 print("No plan contract generated.")
-            print(f"\n[IMPLEMENTATION]\n{results.implementation}")
+            print(f"\n[IMPLEMENTATION]\n{sprint.implementation}")
             print(f"\n[EVALUATION]")
-            if results.evaluation:
-                print(f"Success: {results.evaluation.passed}")
-                print(f"Score: {results.evaluation.score}")
-                print(f"Feedback: {results.evaluation.feedback}")
+            if sprint.evaluation:
+                print(f"Success: {sprint.evaluation.passed}")
+                print(f"Score: {sprint.evaluation.score}")
+                print(f"Feedback: {sprint.evaluation.feedback}")
             else:
                 print("No evaluation performed.")
 
@@ -68,29 +71,29 @@ def main():
         print("\n\n👋 Operation cancelled by user.")
         sys.exit(0)
     except ValidationError as e:
-        print("\n" + "="*50)
+        print("\n" + "=" * 50)
         print("SODA-AGENT CONFIGURATION VALIDATION ERROR")
-        print("="*50)
+        print("=" * 50)
         print(e)
-        print("="*50)
+        print("=" * 50)
         sys.exit(1)
     except ContextWindowExceededError as e:
-        print("\n" + "="*50)
+        print("\n" + "=" * 50)
         print("SODA-AGENT CONTEXT WINDOW EXCEEDED")
-        print("="*50)
+        print("=" * 50)
         print(f"Detail: {e}")
-        print("="*50)
+        print("=" * 50)
         sys.exit(1)
     except Exception as e:
         import traceback
-        print("\n" + "="*50)
+        print("\n" + "=" * 50)
         print("SODA-AGENT RUNTIME ERROR")
-        print("="*50)
+        print("=" * 50)
         print(f"Error Type: {type(e).__name__}")
         print(f"Detail: {str(e)}")
         print("\nTraceback:")
         traceback.print_exc()
-        print("="*50)
+        print("=" * 50)
         sys.exit(1)
 
 
