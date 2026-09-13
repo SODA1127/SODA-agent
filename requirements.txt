@@ -1,0 +1,7 @@
+# SODA-agent 실행 · 테스트에 필요한 것
+# ⚠️ 이 파일이 없어서 `python3 -m pytest` 가 ModuleNotFoundError 로 죽었고,
+#    자동 개선 루틴이 그걸 "Test suite failed" 로 읽어 **고친 코드를 계속 반려**했다.
+pydantic>=2
+pyyaml
+requests
+pytest
