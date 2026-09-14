@@ -14,18 +14,38 @@ REVIEW_FEEDBACK_LIMIT = 3000
 class Qwen38Reviewer:
     """Qwen 3.8-backed automatic code reviewer and self-healing engine (Ralph-Loop)."""
 
+    # 리뷰 한 번에 허용할 시간(초).
+    #
+    # ⚠️ 예전 기본값은 900 이었다. 타임아웃이 **없던** 건 아니고 예산이 안 맞았다 —
+    #    recursive_improve 는 max_attempts=3 이라 리뷰를 최대 세 번 부른다.
+    #    900 × 3 = 2700초인데 이걸 돌리는 크론의 상한은 1200초다. 로컬 모델이
+    #    느려지면 **크론이 루프 중간에 스크립트를 끊는다.** 그 시점엔 구현은
+    #    끝났고 리뷰는 안 끝난 상태라, 검토도 승인도 안 된 변경이 작업트리에
+    #    남는다(2026-09-13 에 실제로 그 상태를 봤다).
+    #
+    #    300 × 3 = 900초로 낮춰 리뷰만으로는 상한을 넘지 않게 했다.
+    #
+    # ⚠️ 다만 이것만으로 예산이 지켜지지는 **않는다.** 한 번의 시도는
+    #    구현(SODA_LLM_TIMEOUT, 기본 420) + 리뷰(300) 이고 그게 최대 3회라
+    #    최악의 경우는 여전히 1200초를 넘는다. 근본적으로는 루프 전체에 남은
+    #    시간을 재는 예산이 있어야 한다. 지금은 _install_signal_handlers 의
+    #    SIGTERM → SystemExit → 롤백이 마지막 안전망 역할을 한다.
+    DEFAULT_REVIEW_TIMEOUT = int(os.environ.get("SODA_REVIEW_TIMEOUT", "300"))
+
     def __init__(
         self,
         repo_dir: Path,
         model: str = "mtplx-qwen38-27b-optimized-speed",
         api_url: str = "http://127.0.0.1:8008/v1/chat/completions",
-        review_timeout: int = 900,
+        review_timeout: int | None = None,
     ):
         # ⚠️ 문자열로 넘어와도 Path 로 맞춘다. 안 그러면 폴백의 rglob 이 터진다
         self.repo_dir = Path(repo_dir)
         self.model = model
         self.api_url = api_url
-        self.review_timeout = review_timeout
+        self.review_timeout = (
+            review_timeout if review_timeout is not None else self.DEFAULT_REVIEW_TIMEOUT
+        )
 
     def _feedback_fallback(self) -> str:
         """FeedbackLoop 센서로 프로그래매틱 검사 — Qwen 3.8 불가 시 폴백."""

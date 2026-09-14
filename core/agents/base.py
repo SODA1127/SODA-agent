@@ -180,36 +180,58 @@ class BaseAgent:
     @prune_chars(max_chars=24000)
     @check_context_window(max_tokens=8192)
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
-        if self.backend == "claude":
-            return self._execute_claude(prompt, system_prompt)
-        if self.backend == "gemini":
-            return self._execute_gemini(prompt, system_prompt)
-        return self._execute_lm_studio(prompt, system_prompt)
+        # ⚠️ 백엔드는 네트워크 예외를 **일부러 위로 던진다** — 안 그러면
+        #    @with_retry 가 잡을 게 없어 재시도가 돌지 않는다. 재시도까지 전부
+        #    실패한 뒤에야 여기서 문자열로 바꾼다. 호출부 계약은 그대로다:
+        #    execute() 는 예외를 던지지 않고 항상 문자열을 준다.
+        try:
+            if self.backend == "claude":
+                return self._execute_claude(prompt, system_prompt)
+            if self.backend == "gemini":
+                return self._execute_gemini(prompt, system_prompt)
+            return self._execute_lm_studio(prompt, system_prompt)
+        except requests.exceptions.RequestException as e:
+            logger.error("[%s] %s 백엔드 호출이 재시도까지 모두 실패했다: %s",
+                         self.name, self.backend, e)
+            return f"[{self.name}] {self.backend} error: {e}"
 
     # ── Backend implementations ─────────────────────────────────────────────
 
     @with_retry(max_attempts=3, backoff_base=2.0, retriable=(requests.exceptions.RequestException,))
     def _execute_lm_studio(self, prompt: str, system_prompt: str) -> str:
         logger.info("[%s] LM Studio (%s)...", self.name, self.model)
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.3,
+        }
+        # ⚠️ 이 호출은 **일부러 try 로 감싸지 않는다.** 예전엔 전체가
+        #    `except Exception: return f"...error: {e}"` 안에 들어 있었는데,
+        #    그러면 위의 @with_retry 가 잡으려던 RequestException 을 안쪽에서
+        #    먼저 삼켜 버려 **재시도가 단 한 번도 돌지 않았다.** 연결 실패 한
+        #    번에 그냥 에러 문자열이 나가고 끝났다는 뜻이다.
+        #    네트워크 예외는 데코레이터까지 올려 보내고, 전부 실패했을 때만
+        #    아래에서 문자열로 바꾼다.
         try:
-            payload = {
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-            }
             response = requests.post(
                 f"{self.api_base}/chat/completions", json=payload, timeout=180
             )
             response.raise_for_status()
             data = response.json()
+        except requests.exceptions.RequestException:
+            raise
+        except Exception as e:
+            return f"[{self.name}] LM Studio error: {e}"
+
+        try:
             usage = data.get("usage", {})
             logger.info("[%s] Tokens: %d in, %d out", self.name, usage.get('prompt_tokens', 0), usage.get('completion_tokens', 0))
             return data["choices"][0]["message"]["content"]
-        except Exception as e:
-            return f"[{self.name}] LM Studio error: {e}"
+        except (KeyError, IndexError, TypeError) as e:
+            return f"[{self.name}] LM Studio malformed response: {e}"
 
     @with_retry(max_attempts=3, backoff_base=2.0)
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:

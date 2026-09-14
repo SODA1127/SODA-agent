@@ -30,8 +30,19 @@ SODA-agent 자동 일일 개선 스크립트
 """
 from __future__ import annotations
 
-import ssl
-ssl._create_default_https_context = ssl._create_unverified_context
+# ⚠️ 예전에 여기 이 두 줄이 있었다 (2026-09-14 제거):
+#
+#     import ssl
+#     ssl._create_default_https_context = ssl._create_unverified_context
+#
+#   **프로세스 전체의 TLS 인증서 검증을 껐다.** 이 스크립트는 텔레그램 봇
+#   토큰과 Gemini API 키를 실어 HTTPS 를 타므로, 중간자가 인증서를 위조해도
+#   그대로 넘겨주는 상태였다. 그것도 이 모듈을 import 하는 모든 코드에 걸린다.
+#
+#   붙은 이유는 아마 로컬 인증서 문제였을 텐데, 지금은 certifi 로 잘 검증된다
+#   (api.telegram.org · generativelanguage.googleapis.com 실측 확인).
+#   다시 인증서 오류가 나면 검증을 끄지 말고 certifi 를 갱신할 것:
+#       python3 -m pip install --upgrade certifi
 
 import logging
 import os

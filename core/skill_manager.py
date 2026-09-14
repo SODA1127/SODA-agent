@@ -33,11 +33,23 @@ class Skill:
         return {}
 
     def _load_skill_md(self) -> str:
+        # ⚠️ 옆의 _load_config 는 실패를 잡아 경고만 남기는데 여기는 맨몸이었다.
+        #    exists() 를 통과해도 읽기는 실패할 수 있다 — 권한 없음, 깨진 심볼릭
+        #    링크, UTF-8 이 아닌 바이트. 그러면 스킬 하나 때문에 Skill 생성 자체가
+        #    터져 **나머지 멀쩡한 스킬까지 같이 죽는다.**
+        #    읽기 실패는 "SKILL.md 가 비어 있다" 와 같게 다룬다 — validate() 가
+        #    그 경우를 이미 오류로 잡아 준다.
+        #
+        #    인코딩도 못 박는다. 기본값은 로케일을 타서 같은 파일이 환경에 따라
+        #    다르게 읽힌다.
         skill_md_path = self.path / "SKILL.md"
-        if skill_md_path.exists():
-            with open(skill_md_path, "r") as f:
-                return f.read()
-        return ""
+        if not skill_md_path.exists():
+            return ""
+        try:
+            return skill_md_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            logger.warning("Failed to read %s: %s", skill_md_path, e)
+            return ""
 
     def validate(self) -> List[str]:
         """Validate skill config and SKILL.md. Returns a list of error messages."""
