@@ -69,7 +69,7 @@ def log_execution(func):
 
 
 def check_context_window(max_tokens: int = 8192):
-    """Guardrail decorator to prevent running out of context windowwindow."""
+    """Guardrail decorator to prevent running out of context window."""
     def decorator(func):
         @functools.wraps(func)
         def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
