@@ -94,13 +94,32 @@ def _tg(method: str, json_body: dict = None, **params) -> dict:
         logger.warning("[Telegram/%s] 실패: %s", method, e)
         return {}
 
-def send_telegram(text: str):
+def send_telegram(text: str, markdown: bool = True):
+    """텔레그램으로 보낸다.
+
+    ⚠️ `markdown=False` 를 쓸 자리가 따로 있다. 모델이 만든 문장을 그대로 실어
+       보낼 때다. 2026-09-14 에 후보 목록을 Markdown 으로 보내다 400 Bad Request
+       로 통째로 날아갔다 — 항목 이름에 `Skill._load_skill_md` 처럼 밑줄이 들어
+       있으면 텔레그램이 italic 시작으로 읽고 짝이 안 맞아 파싱이 깨진다.
+       **본문을 우리가 안 만든 메시지는 서식을 포기하고 확실히 배달한다.**
+       그리고 Markdown(v1) 에는 `**bold**` 가 없다. `*bold*` 다.
+    """
     if not TELEGRAM_BOT_TOKEN:
         logger.warning("[Telegram] 토큰 없음")
         return
-    result = _tg("sendMessage", chat_id=TELEGRAM_CHAT_ID, text=text, parse_mode="Markdown")
+    params = {"chat_id": TELEGRAM_CHAT_ID, "text": text}
+    if markdown:
+        params["parse_mode"] = "Markdown"
+    result = _tg("sendMessage", **params)
     if result.get("ok"):
         logger.info("[Telegram] 전송 완료")
+        return
+    if markdown:
+        # 서식 때문에 거절당했을 수 있다. 평문으로 한 번 더 — 알림이 사라지는
+        # 것보다 못생긴 알림이 낫다.
+        logger.warning("[Telegram] Markdown 전송 실패 — 평문으로 재시도한다.")
+        if _tg("sendMessage", chat_id=TELEGRAM_CHAT_ID, text=text).get("ok"):
+            logger.info("[Telegram] 평문 전송 완료")
 
 def send_with_buttons(text: str, items: list[dict]) -> int:
     """인라인 키보드 버튼으로 후보 목록 전송. callback_query는 openclaw가 가로채지 않음."""
@@ -344,38 +363,75 @@ def snapshot_codebase() -> str:
 
 # ── Analysis & Implementation ─────────────────────────────────────────────────
 
-def _parse_json_items(response: str) -> list[dict]:
+def _parse_json_items(response: str):
+    """JSON 배열을 꺼낸다.
+
+    ⚠️ **빈 배열과 파싱 실패를 구분한다.** 둘 다 `[]` 로 돌려주면 "고칠 게 없다"
+       와 "모델이 헛소리를 했다" 가 같은 신호가 되어, 재시도해야 할 때 조용히
+       넘어가거나 재시도 안 해도 될 때 세 번 더 부른다.
+       파싱 실패는 None, 정상적인 빈 목록은 [].
+    """
     start, end = response.find("["), response.rfind("]") + 1
     if start == -1 or end == 0:
-        return []
+        return None
     try:
         items = json.loads(response[start:end])
-        if isinstance(items, list) and items and isinstance(items[0], dict):
-            return items
     except json.JSONDecodeError:
-        pass
-    return []
+        return None
+    if not isinstance(items, list):
+        return None
+    if not items:
+        return []
+    if not all(isinstance(it, dict) and it.get("title") and it.get("file") for it in items):
+        return None
+    return items
+
+
+# 값어치 순서. 자동 모드가 items[0] 을 집으므로 정렬 순서가 곧 우선순위다.
+_IMPACT_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
 def analyze_improvements(snapshot: str) -> list[dict]:
+    """정말 할 만한 개선만 고른다. 없으면 빈 목록.
+
+    ⚠️ 예전 프롬프트는 "Suggest 5 concrete improvements" 였다. **개수를 못
+       박으면 모델은 없는 것도 만들어 낸다.** 2026-09-14 에 그렇게 나온 게
+       `Optimize estimate_tokens performance` 로, 실측 결과 호출당 1마이크로초
+       (약 2%) 빨라지는 변경이었다. 고칠 값어치가 없으면 없다고 말할 수 있어야
+       한다 — 그래서 0~5개를 허용하고 빈 배열을 정답으로 인정한다.
+    """
     system = (
         "You are a senior software architect reviewing SODA-agent (Python agent framework). "
-        "Suggest 5 concrete, small improvements. Each must be implementable in under 50 lines. "
+        "List ONLY improvements you would defend in a code review as worth a maintainer's time. "
+        "Return between 0 and 5 of them. Fewer good items beats padding the list. "
+        "If the codebase has nothing worth changing today, return an empty array [] — "
+        "that is a valid and expected answer, not a failure. "
+        "Each item must be implementable in under 50 lines. "
+        "REJECT these: micro-optimizations with no measurable effect (e.g. swapping a "
+        "generator expression for a loop), cosmetic rewording, renaming that changes nothing, "
+        "and speculative abstraction for needs that do not exist yet. "
+        "PREFER: real bugs, missing timeouts or error handling on I/O, resource leaks, "
+        "silent failure paths, and correctness gaps. "
         "IMPORTANT: Your ENTIRE response must be ONLY a raw JSON array. "
         "No explanation, no markdown fences, no prose before or after. "
         "Start your response with [ and end with ]. "
-        'Example: [{"id":1,"title":"...","file":"path/to/file.py","description":"what to change","difficulty":"easy|medium"}]'
+        'Item shape: {"id":1,"title":"...","file":"path/to/file.py",'
+        '"description":"what to change","difficulty":"easy|medium",'
+        '"impact":"high|medium|low","why":"the concrete harm this prevents"}'
     )
     user_prompt = f"SODA-agent codebase:\n\n{snapshot}"
 
     for attempt in range(3):
         response = call_claude(system, user_prompt)
         items = _parse_json_items(response)
-        if items:
+        if items is not None:
+            items.sort(key=lambda it: _IMPACT_RANK.get(str(it.get("impact", "")).lower(), 1))
             return items
         logger.warning("JSON 파싱 실패 (시도 %d/3), 재시도...", attempt + 1)
 
-    return []
+    # ⚠️ 여기서 [] 를 돌려주면 안 된다. 이제 빈 목록은 "고칠 게 없다" 는 뜻이라
+    #    모델이 세 번 헛소리한 걸 "오늘은 깨끗하다" 로 보고하게 된다.
+    raise RuntimeError("개선 항목 JSON 을 세 번 모두 파싱하지 못했다.")
 
 
 # 모델에게 통째로 다시 쓰라고 할 수 있는 최대 크기. 넘으면 건너뛴다.
@@ -468,10 +524,13 @@ def write_journal(items: list[dict], chosen: dict, success: bool):
     sys.path.insert(0, str(REPO_DIR))
     from core.journal import Journal
     j = Journal(REPO_DIR)
-    j.write_note(
-        "일일 개선 분석 — " + ", ".join(f"[{i['difficulty']}] {i['title']}" for i in items),
-        tag="🔍"
-    )
+    if items:
+        summary = ", ".join(
+            f"[{i.get('impact', i.get('difficulty', '?'))}] {i['title']}" for i in items
+        )
+    else:
+        summary = "손댈 만한 개선 없음 — 변경 없이 종료"
+    j.write_note("일일 개선 분석 — " + summary, tag="🔍")
     if chosen:
         j.write_lesson(
             title=chosen["title"],
@@ -502,11 +561,12 @@ def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
 
     status = "✅ 완료" if (success and pushed) else "⚠️ 실패"
     send_telegram(
-        f"🏁 *구현 {status}* ({today})\n\n"
-        f"*항목:* `{chosen['title']}`\n"
-        f"*파일:* `{chosen['file']}`\n"
-        f"*상태:* {status}" +
-        ("\n\ngit push 완료 ✓" if pushed else "")
+        f"🏁 구현 {status} ({today})\n\n"
+        f"항목: {chosen['title']}\n"
+        f"파일: {chosen['file']}\n"
+        f"상태: {status}" +
+        ("\n\ngit push 완료 ✓" if pushed else ""),
+        markdown=False,
     )
     logger.info("완료: %s — %s", chosen["title"], status)
     return success and pushed
@@ -524,12 +584,26 @@ def run_proposal() -> int:
     try:
         items = analyze_improvements(snapshot)
     except Exception as e:
-        send_telegram(f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n`{str(e)[:200]}`")
+        send_telegram(f"⚠️ SODA-agent 개선 분석 실패 ({today})\n{str(e)[:200]}", markdown=False)
         return 1
 
     if not items:
-        send_telegram(f"⚠️ SODA-agent 개선 항목을 파싱하지 못했습니다 ({today})")
-        return 1
+        # ⚠️ 실패가 아니다. 고칠 값어치가 있는 게 안 보인다는 **판정**이다.
+        #    이걸 경고로 쏘면 "매일 뭐라도 고쳐야 한다" 는 압박이 되살아난다.
+        logger.info("오늘은 손댈 만한 개선이 안 보인다 — 아무것도 하지 않는다.")
+        PENDING_PATH.unlink(missing_ok=True)
+        try:
+            write_journal([], {}, False)
+        except Exception as e:
+            logger.warning("일지 기록 실패: %s", e)
+        send_telegram(
+            f"🧹 SODA-agent 개선 후보 ({today})\n\n"
+            f"오늘은 손댈 만한 게 없어 보입니다.\n"
+            f"자잘한 거야 늘 있지만, 유지보수 시간을 쓸 값어치가 있는 항목은 못 찾았습니다.\n\n"
+            f"변경 없음.",
+            markdown=False,
+        )
+        return 0
 
     PENDING_PATH.write_text(
         json.dumps(
@@ -550,18 +624,22 @@ def run_proposal() -> int:
         logger.warning("SODA_AUTO_IMPLEMENT=1 — 승인 없이 자동 구현으로 진행한다.")
         easy = [i for i in items if i.get("difficulty") == "easy"]
         chosen = easy[0] if easy else items[0]
-        send_telegram(f"⏰ *자동 실행 모드*\n`{chosen['title']}`")
+        send_telegram(f"⏰ 자동 실행 모드\n{chosen['title']}", markdown=False)
         return 0 if _carry_out(chosen, items, snapshot) else 1
 
-    items_text = "\n".join(
-        f"  {i+1}. `[{it.get('difficulty','?')}]` {it['title']}\n       `{it.get('file','?')}`"
+    items_text = "\n\n".join(
+        f"{i+1}. [{it.get('impact','?')}/{it.get('difficulty','?')}] {it['title']}\n"
+        f"   {it.get('file','?')}"
+        + (f"\n   왜: {it['why']}" if it.get("why") else "")
         for i, it in enumerate(items)
     )
     # ⚠️ 보내기만 한다. getUpdates 폴링은 openclaw 와 봇 토큰이 같아 409 가 난다.
+    # ⚠️ 서식 없이 보낸다 — 항목 이름의 밑줄이 Markdown 파싱을 깨뜨린다.
     send_telegram(
-        f"🤖 *SODA-agent 개선 후보* ({today})\n\n{items_text}\n\n"
-        f"*아직 아무것도 바꾸지 않았습니다.*\n"
-        f"구현할 번호를 클로봇에게 말해주세요."
+        f"🤖 SODA-agent 개선 후보 ({today})\n\n{items_text}\n\n"
+        f"아직 아무것도 바꾸지 않았습니다.\n"
+        f"구현할 번호를 클로봇에게 말해주세요.",
+        markdown=False,
     )
     logger.info("후보 전송 완료 — 승인 대기. 코드는 변경하지 않았다.")
     return 0
@@ -581,7 +659,7 @@ def run_implement(number: int) -> int:
 
     chosen = items[number - 1]
     logger.info("%d번 선택: %s (%s)", number, chosen["title"], data.get("date", "?"))
-    send_telegram(f"✅ *{number}번 선택*\n`{chosen['title']}`\n\n구현 시작합니다...")
+    send_telegram(f"✅ {number}번 선택\n{chosen['title']}\n\n구현 시작합니다...", markdown=False)
 
     # ⚠️ 스냅샷은 저장해 둔 걸 쓰지 않고 **지금 다시 뜬다.** 제안과 구현 사이에
     #    코드가 바뀌었을 수 있고, 낡은 스냅샷으로 통째 재작성하면 그 사이 변경이
@@ -603,7 +681,10 @@ def main() -> int:
         data = json.loads(PENDING_PATH.read_text(encoding="utf-8"))
         print(f"({data.get('date','?')} 분석)")
         for i, it in enumerate(data.get("items", []), 1):
-            print(f"{i}. [{it.get('difficulty','?')}] {it['title']}  — {it.get('file','?')}")
+            print(f"{i}. [{it.get('impact','?')}/{it.get('difficulty','?')}] {it['title']}"
+                  f"  — {it.get('file','?')}")
+            if it.get("why"):
+                print(f"     왜: {it['why']}")
         return 0
     return run_proposal()
 
