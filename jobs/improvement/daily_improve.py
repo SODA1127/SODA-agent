@@ -1,11 +1,32 @@
 #!/usr/bin/env python3
 """
 SODA-agent 자동 일일 개선 스크립트
-매일 09:00 실행:
-  1. 코드베이스 분석 → 후보 5개 텔레그램 전송
-  2. 30분 대기 — 사용자가 번호로 답장하면 해당 항목 구현
-  3. 답장 없으면 자동으로 1번(easy) 구현
-  4. 완료 후 텔레그램 결과 전송 + 커밋/푸시
+
+두 단계로 나뉜다. **분석은 자동, 구현은 승인받고.**
+
+  제안 (크론, 매일 09:05)   python3 daily_improve.py
+      코드베이스 분석 → 후보 5개를 jobs/improvement/pending.json 에 저장하고
+      텔레그램으로 목록만 보낸다. **여기서 끝. 코드는 손대지 않는다.**
+
+  구현 (사람이 고른 뒤)      python3 daily_improve.py --implement N
+      pending.json 의 N 번 항목을 구현 → Qwen 리뷰 → 커밋 → 푸시.
+
+⚠️ 왜 쪼갰나 (2026-09-14)
+   예전엔 한 번에 분석하고 곧바로 구현·푸시까지 갔다. 선택 대기는
+   `SODA_WAIT_MINUTES=0` 이라 **0초**였고, 버튼은 봇 토큰을 openclaw 와 공유해
+   409 로 애초에 동작하지 않았다(아래 wait_for_button 주석 참고). 결국 지미는
+   후보 목록을 받자마자 이미 구현·푸시가 끝나 있는 걸 보게 됐다.
+
+   그날 자동으로 고른 항목이 `Optimize estimate_tokens performance` 였는데,
+   실측해 보니 호출당 1마이크로초(약 2%) 빨라지는 무의미한 변경이었고,
+   덤으로 상관없는 함수의 독스트링을 `context windowwindow` 로 망가뜨린 채
+   origin/main 까지 푸시됐다. 검토 없는 자동 푸시는 이득보다 손해가 크다.
+
+   버튼을 되살리려면 SODA 전용 봇 토큰이 필요한데(토큰 공유가 409 의 원인),
+   그건 사람이 BotFather 로 만들어야 한다. 그래서 폴링을 아예 버리고
+   **보내기 전용**으로 바꿨다 — sendMessage 는 충돌하지 않는다.
+
+   옛 동작(분석 즉시 자동 구현)이 필요하면 SODA_AUTO_IMPLEMENT=1.
 """
 from __future__ import annotations
 
@@ -32,6 +53,12 @@ logger = logging.getLogger(__name__)
 
 REPO_DIR = Path(__file__).parent.parent.parent
 WAIT_MINUTES = int(os.environ.get("SODA_WAIT_MINUTES", "30"))  # 사용자 답장 대기 시간 (환경변수로 오버라이드 가능)
+
+# 제안 단계가 남기고 구현 단계가 읽는 후보 목록.
+PENDING_PATH = Path(__file__).parent / "pending.json"
+
+# 1 이면 옛 동작으로 돌아간다 — 분석 직후 승인 없이 구현·푸시.
+AUTO_IMPLEMENT = os.environ.get("SODA_AUTO_IMPLEMENT", "0").strip() in ("1", "true", "yes")
 
 
 def _load_env():
@@ -456,57 +483,11 @@ def write_journal(items: list[dict], chosen: dict, success: bool):
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main():
+def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
+    """고른 항목 하나를 구현 → 리뷰 → 커밋/푸시 → 일지 → 알림."""
     today = datetime.now().strftime("%m/%d")
-    logger.info("SODA-agent 자동 개선 시작")
 
-    # 1. 스냅샷
-    logger.info("📊 코드베이스 분석 중...")
-    snapshot = snapshot_codebase()
-
-    # 2. 개선 항목 도출
-    logger.info("🤔 개선 항목 분석 중...")
-    try:
-        items = analyze_improvements(snapshot)
-    except Exception as e:
-        send_telegram(f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n`{str(e)[:200]}`")
-        return
-
-    if not items:
-        send_telegram(f"⚠️ SODA-agent 개선 항목을 파싱하지 못했습니다 ({today})")
-        return
-
-    # 3. 후보 목록 인라인 버튼으로 전송
-    items_text = "\n".join(
-        f"  {i+1}. `[{it['difficulty']}]` {it['title']}" for i, it in enumerate(items)
-    )
-    send_with_buttons(
-        f"🤖 *SODA-agent 일일 개선* ({today})\n\n"
-        f"*개선 후보 목록:*\n{items_text}\n\n"
-        f"아래 버튼을 탭하면 해당 항목을 구현합니다.\n"
-        f"_{WAIT_MINUTES}분 내 선택 없으면 1번 자동 실행_",
-        items
-    )
-
-    # 4. 버튼 탭 대기 (callback_query — openclaw와 충돌 없음)
-    reply = wait_for_button(timeout_sec=WAIT_MINUTES * 60)
-
-    if reply and reply.isdigit():
-        idx = int(reply) - 1
-        if 0 <= idx < len(items):
-            chosen = items[idx]
-            send_telegram(f"✅ *{idx+1}번 선택*\n`{chosen['title']}`\n\n구현 시작합니다...")
-        else:
-            chosen = items[0]
-            send_telegram(f"⚠️ 범위 초과. 1번으로 진행합니다.")
-    else:
-        logger.info("선택 없음 — 자동으로 easy 1번 선택")
-        easy = [i for i in items if i.get("difficulty") == "easy"]
-        chosen = easy[0] if easy else items[0]
-        send_telegram(f"⏰ *시간 초과 — 자동 실행*\n`{chosen['title']}`")
-
-    # 5. 구현 & Qwen 3.8 코드리뷰 재귀적 개선 루프 (Ralph-Loop)
-    logger.info("⚙️ 구현 중 (Qwen 3.8 자동 코드리뷰 루프 포함): %s", chosen['title'])
+    logger.info("⚙️ 구현 중 (Qwen 3.8 자동 코드리뷰 루프 포함): %s", chosen["title"])
     sys.path.insert(0, str(REPO_DIR))
     try:
         from core.reviewer import Qwen38Reviewer
@@ -516,13 +497,9 @@ def main():
         logger.warning("⚠️ [Ralph-Loop] 로더 오류 (%s). 기본 단일 구현으로 진행합니다.", e)
         success = implement_improvement(chosen, snapshot)
 
-    # 6. 커밋/푸시
     pushed = git_commit_push(chosen["title"], chosen["file"]) if success else False
-
-    # 7. 일지
     write_journal(items, chosen, success and pushed)
 
-    # 8. 완료 알림
     status = "✅ 완료" if (success and pushed) else "⚠️ 실패"
     send_telegram(
         f"🏁 *구현 {status}* ({today})\n\n"
@@ -531,7 +508,104 @@ def main():
         f"*상태:* {status}" +
         ("\n\ngit push 완료 ✓" if pushed else "")
     )
-    logger.info("완료: %s — %s", chosen['title'], status)
+    logger.info("완료: %s — %s", chosen["title"], status)
+    return success and pushed
+
+
+def run_proposal() -> int:
+    """분석만 하고 후보를 남긴다. 코드는 건드리지 않는다."""
+    today = datetime.now().strftime("%m/%d")
+    logger.info("SODA-agent 개선 후보 분석 시작")
+
+    logger.info("📊 코드베이스 분석 중...")
+    snapshot = snapshot_codebase()
+
+    logger.info("🤔 개선 항목 분석 중...")
+    try:
+        items = analyze_improvements(snapshot)
+    except Exception as e:
+        send_telegram(f"⚠️ *SODA-agent 개선 분석 실패* ({today})\n`{str(e)[:200]}`")
+        return 1
+
+    if not items:
+        send_telegram(f"⚠️ SODA-agent 개선 항목을 파싱하지 못했습니다 ({today})")
+        return 1
+
+    PENDING_PATH.write_text(
+        json.dumps(
+            {"date": datetime.now().strftime("%Y-%m-%d"), "items": items},
+            ensure_ascii=False, indent=2,
+        ),
+        encoding="utf-8",
+    )
+    logger.info("후보 %d개를 %s 에 저장했다.", len(items), PENDING_PATH)
+
+    # 분석 자체도 기록해 둔다. 아무것도 안 골라도 무엇이 보였는지는 남는다.
+    try:
+        write_journal(items, {}, False)
+    except Exception as e:
+        logger.warning("일지 기록 실패: %s", e)
+
+    if AUTO_IMPLEMENT:
+        logger.warning("SODA_AUTO_IMPLEMENT=1 — 승인 없이 자동 구현으로 진행한다.")
+        easy = [i for i in items if i.get("difficulty") == "easy"]
+        chosen = easy[0] if easy else items[0]
+        send_telegram(f"⏰ *자동 실행 모드*\n`{chosen['title']}`")
+        return 0 if _carry_out(chosen, items, snapshot) else 1
+
+    items_text = "\n".join(
+        f"  {i+1}. `[{it.get('difficulty','?')}]` {it['title']}\n       `{it.get('file','?')}`"
+        for i, it in enumerate(items)
+    )
+    # ⚠️ 보내기만 한다. getUpdates 폴링은 openclaw 와 봇 토큰이 같아 409 가 난다.
+    send_telegram(
+        f"🤖 *SODA-agent 개선 후보* ({today})\n\n{items_text}\n\n"
+        f"*아직 아무것도 바꾸지 않았습니다.*\n"
+        f"구현할 번호를 클로봇에게 말해주세요."
+    )
+    logger.info("후보 전송 완료 — 승인 대기. 코드는 변경하지 않았다.")
+    return 0
+
+
+def run_implement(number: int) -> int:
+    """pending.json 의 N 번 항목을 구현한다."""
+    if not PENDING_PATH.exists():
+        logger.error("%s 가 없다. 먼저 분석을 돌려라.", PENDING_PATH)
+        return 1
+
+    data = json.loads(PENDING_PATH.read_text(encoding="utf-8"))
+    items = data.get("items", [])
+    if not 1 <= number <= len(items):
+        logger.error("%d 번은 범위 밖이다 (후보 %d개).", number, len(items))
+        return 1
+
+    chosen = items[number - 1]
+    logger.info("%d번 선택: %s (%s)", number, chosen["title"], data.get("date", "?"))
+    send_telegram(f"✅ *{number}번 선택*\n`{chosen['title']}`\n\n구현 시작합니다...")
+
+    # ⚠️ 스냅샷은 저장해 둔 걸 쓰지 않고 **지금 다시 뜬다.** 제안과 구현 사이에
+    #    코드가 바뀌었을 수 있고, 낡은 스냅샷으로 통째 재작성하면 그 사이 변경이
+    #    조용히 지워진다.
+    return 0 if _carry_out(chosen, items, snapshot_codebase()) else 1
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args and args[0] == "--implement":
+        if len(args) < 2 or not args[1].isdigit():
+            logger.error("사용법: daily_improve.py --implement <번호>")
+            return 2
+        return run_implement(int(args[1]))
+    if args and args[0] in ("--list", "-l"):
+        if not PENDING_PATH.exists():
+            print("대기 중인 후보 없음")
+            return 1
+        data = json.loads(PENDING_PATH.read_text(encoding="utf-8"))
+        print(f"({data.get('date','?')} 분석)")
+        for i, it in enumerate(data.get("items", []), 1):
+            print(f"{i}. [{it.get('difficulty','?')}] {it['title']}  — {it.get('file','?')}")
+        return 0
+    return run_proposal()
 
 
 def _install_signal_handlers():
@@ -558,4 +632,4 @@ def _install_signal_handlers():
 
 if __name__ == "__main__":
     _install_signal_handlers()
-    main()
+    sys.exit(main())
