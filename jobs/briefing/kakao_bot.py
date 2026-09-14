@@ -17,12 +17,23 @@ TOKEN_FILE = os.path.expanduser("~/.kakao_tokens.json")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "7318576351")
 
-# SSL 컨텍스트 (자체 서명 인증서 우회)
 def _ssl_ctx():
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    """인증서를 제대로 검증하는 기본 컨텍스트.
+
+    ⚠️ 예전엔 여기서 `check_hostname = False` + `verify_mode = CERT_NONE` 을
+       걸어 뒀다. 주석은 "자체 서명 인증서 우회" 였는데, **이 파일은 자체 서명
+       인증서를 쓰는 곳에 접속하지 않는다.** 상대는 kauth.kakao.com ·
+       kapi.kakao.com · api.telegram.org 셋 다 공개 서비스다.
+
+       그 상태로 이 모듈은 **카카오 OAuth 토큰과 텔레그램 봇 토큰을 실어
+       보냈다.** 검증이 꺼져 있으면 중간자가 아무 인증서나 내밀어도 연결이
+       맺어지므로, 자격증명을 그대로 건네주게 된다. 검증을 켠 채로 세 호스트
+       모두 정상 통신되는 걸 확인하고 되돌렸다 (2026-09-14).
+
+       인증서 오류가 나면 검증을 끄지 말고 certifi 를 갱신할 것:
+           python3 -m pip install --upgrade certifi
+    """
+    return ssl.create_default_context()
 
 def _urlopen(req, **kwargs):
     return urllib.request.urlopen(req, context=_ssl_ctx(), **kwargs)

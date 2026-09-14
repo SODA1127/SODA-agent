@@ -5,8 +5,18 @@ import re
 import html
 import sys
 import time
-import ssl
-ssl._create_default_https_context = ssl._create_unverified_context
+
+# ⚠️ 예전에 여기 이 두 줄이 있었다 (2026-09-14 제거):
+#
+#     import ssl
+#     ssl._create_default_https_context = ssl._create_unverified_context
+#
+#   프로세스 전체의 TLS 인증서 검증을 껐다. 이 파일이 때리는 곳은
+#   finance.naver.com · m.stock.naver.com · n.news.naver.com 셋 다 공개
+#   서비스라 인증서가 멀쩡하다 (검증 켠 채로 HTTP 200 실측 확인).
+#   다시 인증서 오류가 나면 검증을 끄지 말고 certifi 를 갱신할 것:
+#       python3 -m pip install --upgrade certifi
+
 
 def get_news_robust():
     try:
