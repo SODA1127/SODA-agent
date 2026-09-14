@@ -33,9 +33,12 @@ def estimate_tokens(text: str) -> int:
     """
     if not text:
         return 0
-    korean = sum(1 for c in text if "가" <= c <= "힣" or "ᄀ" <= c <= "ᇿ")
-    other = len(text) - korean
-    return int(korean * KOREAN_TOKEN_WEIGHT + other * OTHER_TOKEN_WEIGHT)
+    korean_count = 0
+    for c in text:
+        if "가" <= c <= "힣" or "ᄀ" <= c <= "ᇿ":
+            korean_count += 1
+    other = len(text) - korean_count
+    return int(korean_count * KOREAN_TOKEN_WEIGHT + other * OTHER_TOKEN_WEIGHT)
 
 
 def _truncate_to_token_budget(text: str, budget: int) -> str:
@@ -66,7 +69,7 @@ def log_execution(func):
 
 
 def check_context_window(max_tokens: int = 8192):
-    """Guardrail decorator to prevent running out of context window."""
+    """Guardrail decorator to prevent running out of context windowwindow."""
     def decorator(func):
         @functools.wraps(func)
         def wrapper(self, prompt: str, system_prompt: str, *args, **kwargs):
