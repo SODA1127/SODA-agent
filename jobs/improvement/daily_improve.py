@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import os
+import ssl
 import sys
 import subprocess
 import json
@@ -87,6 +88,33 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 
+# ── TLS ──────────────────────────────────────────────────────────────────────
+
+def _ssl_context() -> ssl.SSLContext:
+    """인증서를 검증하는 컨텍스트. CA 번들을 환경에 맡기지 않는다.
+
+    ⚠️ 왜 명시하나 (2026-09-15)
+       전역 검증 우회(`_create_default_https_context = _create_unverified_context`)를
+       걷어낸 뒤, 크론 실행에서 self-signed 인증서 오류가 보고됐다. 파이썬이
+       어떤 CA 번들을 잡는지는 **인터프리터와 설치 방식에 따라 달라서**, 내
+       셸에서 되는 게 크론에서 된다는 보장이 없다. certifi 가 있으면 그걸
+       못 박아 환경 차이를 없앤다.
+
+       ⚠️ 검증을 끄는 방향으로는 절대 되돌리지 말 것. 이 스크립트는 텔레그램
+          봇 토큰과 Gemini API 키를 실어 보낸다. 인증서 오류가 나면
+          `python3 -m pip install --upgrade certifi` 가 답이다.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        logger.warning("certifi 가 없다 — 시스템 기본 CA 번들로 검증한다.")
+        return ssl.create_default_context()
+
+
+_SSL_CTX = _ssl_context()
+
+
 # ── Telegram ─────────────────────────────────────────────────────────────────
 
 def _tg(method: str, json_body: dict = None, **params) -> dict:
@@ -99,7 +127,7 @@ def _tg(method: str, json_body: dict = None, **params) -> dict:
         body = urllib.parse.urlencode(params).encode()
         req = urllib.request.Request(url, data=body)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=15, context=_SSL_CTX) as r:
             return json.loads(r.read())
     except Exception as e:
         logger.warning("[Telegram/%s] 실패: %s", method, e)
@@ -294,7 +322,7 @@ def call_claude(system: str, user: str) -> str:
                 data=gemini_payload,
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(gemini_req, timeout=60) as r:
+            with urllib.request.urlopen(gemini_req, timeout=60, context=_SSL_CTX) as r:
                 gemini_resp = json.loads(r.read())
                 text = gemini_resp["candidates"][0]["content"]["parts"][0]["text"]
                 if text:

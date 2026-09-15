@@ -1,3 +1,3 @@
-from .timeout import execution_timeout, with_timeout, ToolTimeoutError
+from .timeout import Deadline, execution_timeout, with_timeout, ToolTimeoutError
 
-__all__ = ["execution_timeout", "with_timeout", "ToolTimeoutError"]
+__all__ = ["Deadline", "execution_timeout", "with_timeout", "ToolTimeoutError"]
