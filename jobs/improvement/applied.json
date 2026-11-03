@@ -1,0 +1,55 @@
+{
+  "_comment": [
+    "처리 완료 원장. 분석 프롬프트에 '다시 제안 금지' 목록으로 실린다.",
+    "아래 시드 항목은 2026-11-03 에 트리를 직접 대조해 확인한 것들이다.",
+    "루프가 9/14~10/26 사이 이것들을 반복 제안한 원인은 snapshot_codebase 의",
+    "2000바이트 절단이었다 (base.py 의 timeout=180 은 9204바이트 지점).",
+    "항목 추가: python3 daily_improve.py --reject <번호> [이유]"
+  ],
+  "applied": [
+    {
+      "date": "2026-09-15",
+      "title": "Add timeout to HTTP requests in BaseAgent",
+      "file": "core/agents/base.py",
+      "note": "이미 적용됨 — requests.post 에 timeout=180, urllib urlopen 에도 timeout=180. 커밋 b76c46b. 9/14~10/26 사이 약 16회 중복 제안된 항목이다. 다시 제안 금지."
+    },
+    {
+      "date": "2026-09-15",
+      "title": "Add timeout to Qwen38Reviewer / reviewer HTTP request",
+      "file": "core/reviewer.py",
+      "note": "이미 적용됨 — requests.post(timeout=self.review_timeout), 기본 300초(SODA_REVIEW_TIMEOUT). 다시 제안 금지."
+    },
+    {
+      "date": "2026-09-15",
+      "title": "Add timeout to urllib calls in daily_improve",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "이미 적용됨 — urlopen 에 timeout=LLM_TIMEOUT(기본 420초). 다시 제안 금지."
+    },
+    {
+      "date": "2026-10-26",
+      "title": "Fix silent failure in Qwen38Reviewer._feedback_fallback",
+      "file": "core/reviewer.py",
+      "note": "이미 적용됨 — sys.path.insert 와 FeedbackLoop 호출이 try/except 로 감싸져 있다. 추가로, 제안이 요구한 'APPROVED 폴백 리턴' 은 의도적으로 거부된 설계다 (리뷰가 안 됐는데 통과되는 게 더 위험). 다시 제안 금지."
+    },
+    {
+      "date": "2026-10-18",
+      "title": "Fix estimate_tokens for Hangul Jamo",
+      "file": "core/agents/base.py",
+      "note": "이미 적용됨 — estimate_tokens 가 완성형(가-힣) 과 자모(ᄀ-ᇿ) 를 모두 센다. 다시 제안 금지."
+    }
+  ],
+  "rejected": [
+    {
+      "date": "2026-09-14",
+      "title": "Optimize estimate_tokens performance",
+      "file": "core/agents/base.py",
+      "note": "사람이 반려 — 실측 결과 호출당 1마이크로초(약 2%) 개선. 유지보수 시간을 쓸 값어치가 없다. 성능 관련 재제안은 실측 수치를 제시할 수 있을 때만."
+    },
+    {
+      "date": "2026-11-03",
+      "title": "Remove the sys.path mutation in _feedback_fallback",
+      "file": "core/reviewer.py",
+      "note": "사람이 보류 — 실제로 아직 남아 있는 유일한 반복 제안 항목이지만(약 10회 제안), 동작하는 코드이고 위험도가 낮다. 더 값어치 있는 항목이 없을 때만 다시 올릴 것."
+    }
+  ]
+}

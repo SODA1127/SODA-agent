@@ -11,6 +11,21 @@ logger = logging.getLogger(__name__)
 # 다음 시도 프롬프트에 실을 리뷰 본문의 최대 길이.
 REVIEW_FEEDBACK_LIMIT = 3000
 
+# ── 리뷰 백엔드 (2026-11-03) ─────────────────────────────────────────────────
+#
+# 기본값이 "claude" 다. 즉 머지 게이트는 이제 구독 OAuth 의 Opus 5.5 가 본다.
+#
+# ⚠️ 왜 바꿨나: 리뷰가 로컬 :8008 에만 매달려 있었다. 그 서버는 19.8GB 를
+#    물고 있어서 수시로 내려가고, plist 는 `.disabled` 상태다. 서버가 없으면
+#    review_code 가 _feedback_fallback 으로 떨어지고, 그건 fail-closed 설계라
+#    "[Review 불가]" → 승인 거부 → **구현이 멀쩡해도 커밋이 안 된다.**
+#    실제로 개선 루틴은 이 조합으로 9/15 이후 단 한 건도 적용하지 못했다.
+#
+# 리뷰는 판단 공정이라 분석과 같은 등급의 모델을 쓴다. 로컬로 되돌리려면
+# SODA_REVIEW_BACKEND=local.
+REVIEW_BACKEND = os.environ.get("SODA_REVIEW_BACKEND", "claude").strip().lower()
+REVIEW_MODEL = os.environ.get("SODA_REVIEW_MODEL", "claude-opus-5-5").strip()
+
 class Qwen38Reviewer:
     """Qwen 3.8-backed automatic code reviewer and self-healing engine (Ralph-Loop)."""
 
@@ -79,12 +94,43 @@ class Qwen38Reviewer:
             return ''
         return result.stdout.strip()
 
+    def _review_via_claude(self, system_prompt: str, diff_text: str) -> str:
+        """구독 OAuth `claude` CLI 로 리뷰를 받는다. 실패하면 raise.
+
+        ⚠️ env 에서 ANTHROPIC_API_KEY 를 지운다 — 남아 있으면 종량 과금 키로
+           붙는다. daily_improve.call_claude_cli 와 같은 이유, 같은 처리다.
+        """
+        env = os.environ.copy()
+        env.pop("ANTHROPIC_API_KEY", None)
+        result = subprocess.run(
+            [
+                "claude", "-p",
+                f"{system_prompt}\n\nHere is the git diff:\n\n{diff_text}",
+                "--output-format", "text", "--model", REVIEW_MODEL,
+            ],
+            capture_output=True, text=True,
+            timeout=self.review_timeout, stdin=subprocess.DEVNULL, env=env,
+        )
+        blob = (result.stdout or "") + (result.stderr or "")
+        if "session limit" in blob:
+            raise RuntimeError("구독 세션 한도 도달")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"claude CLI 실패 (code={result.returncode}): "
+                f"{(result.stderr or '').strip()[:300]}"
+            )
+        text = (result.stdout or "").strip()
+        if not text:
+            raise RuntimeError("claude CLI 리뷰 본문이 비었다")
+        logger.info("[Reviewer] Claude 리뷰 성공 (model=%s)", REVIEW_MODEL)
+        return text
+
     def review_code(self, diff_text: str) -> str:
-        """Calls the local Qwen 3.8 model (MTPLX, port 8008) to review the code changes."""
+        """코드 변경을 리뷰한다. 기본 백엔드는 구독 OAuth Claude, 대안은 로컬 Qwen."""
         if not diff_text:
             return "APPROVED"
-            
-        system_prompt = """You are a senior Python code reviewer (Qwen 3.8) acting as a MERGE GATE.
+
+        system_prompt = """You are a senior Python code reviewer acting as a MERGE GATE.
 Analyze the following git diff of SODA-agent changes.
 
 Your job is NOT to list every possible improvement. It is to decide one thing:
@@ -117,6 +163,18 @@ BLOCKER
 - Suggested Fix:
 
 When in doubt, approve. A merely imperfect change that works is APPROVED."""
+
+        if REVIEW_BACKEND == "claude":
+            try:
+                return self._review_via_claude(system_prompt, diff_text)
+            except Exception as e:
+                # ⚠️ 여기서 로컬로 **조용히** 내려가지 않는다. 로컬은 보통 꺼져
+                #    있고, 꺼진 걸 또 때리면 300초를 더 태우고 결국
+                #    _feedback_fallback 으로 떨어진다. 바로 센서 폴백으로 간다.
+                logger.warning(
+                    "[Reviewer] Claude 리뷰 실패: %s. FeedbackLoop 폴백으로 전환.", e
+                )
+                return self._feedback_fallback()
 
         payload = {
             "model": self.model,

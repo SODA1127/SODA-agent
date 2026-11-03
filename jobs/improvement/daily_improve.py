@@ -72,6 +72,32 @@ PENDING_PATH = Path(__file__).parent / "pending.json"
 # 1 이면 옛 동작으로 돌아간다 — 분석 직후 승인 없이 구현·푸시.
 AUTO_IMPLEMENT = os.environ.get("SODA_AUTO_IMPLEMENT", "0").strip() in ("1", "true", "yes")
 
+# 이미 적용했거나 사람이 반려한 항목의 원장(ledger). 분석 프롬프트에 그대로 실린다.
+LEDGER_PATH = Path(__file__).parent / "applied.json"
+
+# ── 역할별 모델 (2026-11-03) ──────────────────────────────────────────────────
+#
+# 분석과 코딩을 **다른 모델**에 맡긴다. 둘 다 Claude Code 구독 OAuth 를 쓰는
+# `claude` CLI 경로다 (ANTHROPIC_API_KEY 를 지워서 종량 과금을 막는다).
+#
+#   분석(ANALYSIS) = Opus 5.5
+#     "뭘 고칠 값어치가 있나" 는 판단 문제다. 여기서 틀리면 뒤 공정 전체가
+#     헛수고가 된다 — 실제로 27B 로컬 모델은 이미 고쳐진 타임아웃을 16번
+#     다시 제안했다. 가장 좋은 모델을 여기 쓴다.
+#
+#   코딩(CODING) = Sonnet 5.5
+#     파일 통째 재작성이라 출력 토큰이 크고, 센서·리뷰·AST 검증이 뒤를
+#     받친다. 품질 대비 속도/비용이 맞는 자리다.
+ANALYSIS_MODEL = os.environ.get("SODA_ANALYSIS_MODEL", "claude-opus-5-5").strip()
+CODING_MODEL   = os.environ.get("SODA_CODING_MODEL", "claude-sonnet-5-5").strip()
+
+# 로그 표시용. 실제 리뷰 모델은 core/reviewer.py 의 REVIEW_MODEL 이 정한다.
+REVIEW_MODEL_LABEL = (
+    os.environ.get("SODA_REVIEW_MODEL", "claude-opus-5-5").strip()
+    if os.environ.get("SODA_REVIEW_BACKEND", "claude").strip().lower() == "claude"
+    else "qwen38-local"
+)
+
 
 def _load_env():
     env_path = Path(__file__).parent.parent / ".env"
@@ -267,7 +293,52 @@ def call_qwen38(system: str, user: str) -> str:
     raise RuntimeError("Qwen 3.8 응답이 비어 있습니다.")
 
 
-def call_claude(system: str, user: str) -> str:
+def call_claude_cli(system: str, user: str, model: str | None) -> str:
+    """구독 OAuth 로 `claude` CLI 를 한 번 호출한다. 실패하면 raise.
+
+    ⚠️ env 에서 ANTHROPIC_API_KEY 를 **지운다.** 남아 있으면 CLI 가 종량 과금
+       API 키로 붙어서, 구독 한도로 돌리려던 호출이 청구서가 된다.
+
+    ⚠️ timeout 은 LLM_TIMEOUT(기본 420초)을 쓴다. 예전엔 120초 고정이었는데,
+       스냅샷을 자르지 않고 통째로 주기 시작하면서 입력이 커졌다 — Opus 가
+       90KB 를 읽고 판단하는 데 120초는 모자란다.
+    """
+    claude_env = os.environ.copy()
+    claude_env.pop("ANTHROPIC_API_KEY", None)
+
+    cmd = ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+
+    # stdin=DEVNULL 로 "Warning: no stdin data..." 경고와 3초 대기를 피한다.
+    result = subprocess.run(
+        cmd, capture_output=True, text=True,
+        timeout=LLM_TIMEOUT, stdin=subprocess.DEVNULL, env=claude_env,
+    )
+    blob = (result.stdout or "") + (result.stderr or "")
+    if "session limit" in blob:
+        raise RuntimeError(f"구독 세션 한도 도달 (model={model or 'default'})")
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"claude CLI 실패 (code={result.returncode}, model={model or 'default'}): "
+            f"{(result.stderr or '').strip()[:300]}"
+        )
+    text = (result.stdout or "").strip()
+    if not text:
+        raise RuntimeError(f"claude CLI 응답이 비어 있다 (model={model or 'default'})")
+    logger.info("[Claude CLI] 호출 성공 (model=%s)", model or "default")
+    return text
+
+
+def call_claude(system: str, user: str, model: str | None = None) -> str:
+    """역할에 맞는 모델로 호출한다. `model` 을 안 주면 분석 모델을 쓴다.
+
+    ⚠️ 2026-11-03 이전까지 기본 경로는 **로컬 Qwen 3.8 강제**였다
+       (`jobs/.env` 의 SODA_FORCE_MODEL=local). 구독 한도를 아끼려는 설정이었지만
+       대가가 컸다 — 27B 모델이 이미 고쳐진 항목을 반복 제안하고, :8008 서버가
+       꺼지면 루틴이 8일을 조용히 공회전했다. 이제 기본은 구독 OAuth 고,
+       로컬은 SODA_FORCE_MODEL 을 **명시해야만** 쓴다.
+    """
     force_model = os.environ.get("SODA_FORCE_MODEL", "").lower()
     if force_model in ("qwen", "qwen38", "qwen3.8", "3.8", "local"):
         logger.info("[Model] SODA_FORCE_MODEL=%s 설정됨 -> Qwen 3.8 우선 호출", force_model)
@@ -280,20 +351,18 @@ def call_claude(system: str, user: str) -> str:
             #    강제는 강제다 — 실패하면 실패로 끝낸다.
             logger.error("[Qwen 3.8 강제 호출 실패] %s — 유료 경로로 넘어가지 않는다.", e)
             raise
+
+    wanted = model or ANALYSIS_MODEL
     try:
-        # stdin=subprocess.DEVNULL를 추가하여 Warning: no stdin data... 경고와 3초 대기를 회피합니다.
-        # env에서 만료된 ANTHROPIC_API_KEY를 제거하여 구독 OAuth 로그인 강제 적용
-        claude_env = os.environ.copy()
-        claude_env.pop("ANTHROPIC_API_KEY", None)
-        result = subprocess.run(
-            ["claude", "-p", f"{system}\n\n{user}", "--output-format", "text"],
-            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=claude_env
-        )
-        if result.returncode == 0 and "session limit" not in result.stderr and "session limit" not in result.stdout:
-            return result.stdout.strip()
-        logger.warning("[Claude CLI] 실패 또는 세션 한도 도달 (code=%d). Gemini 백업 모델로 대체 시도합니다...", result.returncode)
+        return call_claude_cli(system, user, wanted)
     except Exception as e:
-        logger.warning("[Claude CLI] 에러 발생 (%s). Gemini 백업 모델로 대체 시도합니다...", e)
+        logger.warning("[Claude CLI] %s 실패: %s", wanted, e)
+
+    # 지정 모델만 막힌 경우(모델명 변경·접근 불가)를 구독 전체 장애와 구분한다.
+    try:
+        return call_claude_cli(system, user, None)
+    except Exception as e:
+        logger.warning("[Claude CLI] 기본 모델도 실패 (%s). Gemini 백업 시도...", e)
 
     # Gemini 백업 호출 (urllib 직접 호출 — pydantic/SDK 의존성 없음)
     try:
@@ -346,6 +415,72 @@ def call_claude(system: str, user: str) -> str:
 
 # ── Codebase snapshot ─────────────────────────────────────────────────────────
 
+# 스냅샷에 실을 파일 하나당 최대 바이트.
+#
+# 핵심 파일 중 가장 큰 게 이 파일 자신(jobs/improvement/daily_improve.py, ~46KB)
+# 이다. 전체 스냅샷은 ~115KB(약 3만 토큰)로 Opus 입력에 넉넉히 들어간다.
+# 여유를 둔 이유: 한도에 턱걸이로 맞춰 두면 파일이 조금 자라는 순간 다시
+# **조용히 잘리기 시작한다.** 그게 애초에 16회 중복 제안을 만든 실패 양상이다.
+# 그래도 넘치는 파일이 생기면 자른 사실을 본문에 명시한다 (아래 주석 참고).
+MAX_SNAPSHOT_FILE_BYTES = int(os.environ.get("SODA_SNAPSHOT_FILE_BYTES", "80000"))
+
+
+# ── 처리 완료 원장 (ledger) ───────────────────────────────────────────────────
+#
+# 모델은 매일 백지에서 시작한다. 자기가 어제 뭘 제안했고 그게 적용됐는지
+# 반려됐는지 알 방법이 없으면, 같은 결론에 영원히 다시 도달한다.
+# 스냅샷 절단(위)이 1차 원인이었고, 기억 없음이 2차 원인이다. 둘 다 막는다.
+
+def load_ledger() -> dict:
+    if not LEDGER_PATH.exists():
+        return {"applied": [], "rejected": []}
+    try:
+        data = json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        logger.warning("원장 읽기 실패 (%s) — 빈 원장으로 진행한다.", e)
+        return {"applied": [], "rejected": []}
+    data.setdefault("applied", [])
+    data.setdefault("rejected", [])
+    return data
+
+
+def ledger_text() -> str:
+    """분석 프롬프트에 실을 사람이 읽을 수 있는 원장 요약."""
+    data = load_ledger()
+    lines = []
+    for entry in data.get("applied", []):
+        lines.append(
+            f"- [DONE {entry.get('date','?')}] {entry.get('title','?')} "
+            f"({entry.get('file','?')}) — {entry.get('note','적용 완료')}"
+        )
+    for entry in data.get("rejected", []):
+        lines.append(
+            f"- [REJECTED {entry.get('date','?')}] {entry.get('title','?')} "
+            f"({entry.get('file','?')}) — {entry.get('note','반려')}"
+        )
+    if not lines:
+        return "(아직 없음)"
+    return "\n".join(lines)
+
+
+def ledger_record(item: dict, note: str, bucket: str = "applied") -> None:
+    """적용/반려를 원장에 남긴다. 실패해도 본 작업을 막지 않는다."""
+    try:
+        data = load_ledger()
+        data.setdefault(bucket, []).append({
+            "date": datetime.now().strftime("%Y-%m-%d"),
+            "title": item.get("title", "?"),
+            "file": item.get("file", "?"),
+            "note": note,
+        })
+        LEDGER_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        logger.info("원장에 기록: [%s] %s", bucket, item.get("title", "?"))
+    except Exception as e:
+        logger.warning("원장 기록 실패 (%s) — 무시하고 계속한다.", e)
+
+
 _CORE_FILES = [
     "core/agents/base.py",
     "core/agents/result.py",
@@ -366,8 +501,15 @@ def snapshot_codebase() -> str:
     files = sorted(f for f in result.stdout.splitlines()
                    if not any(x in f for x in [".git", "__pycache__", "venv", "node_modules"]))
 
-    log = subprocess.run(["git", "log", "--oneline", "-10"],
-                         capture_output=True, text=True, cwd=str(REPO_DIR)).stdout
+    # ⚠️ 예전엔 `-10` 이었다. 이 저장소는 매일 `docs(journal): 자동 일지` 를
+    #    커밋하므로 최근 10개가 **전부 일지**였다 — 즉 "무엇이 이미 고쳐졌나"
+    #    라는 신호가 스냅샷에서 완전히 사라졌다. 일지 커밋을 걷어내고 본다.
+    raw_log = subprocess.run(
+        ["git", "log", "--oneline", "-200"],
+        capture_output=True, text=True, cwd=str(REPO_DIR),
+    ).stdout
+    real = [ln for ln in raw_log.splitlines() if "docs(journal)" not in ln]
+    log = "\n".join(real[:25]) or raw_log
 
     today = datetime.now().strftime("%Y-%m-%d")
     journal_path = REPO_DIR / "docs" / "journal" / f"{today}.md"
@@ -382,17 +524,41 @@ def snapshot_codebase() -> str:
         for path in sorted(conventions_dir.glob("*.md")):
             conventions.append(f"### {path.name}\n{path.read_text()[:1200]}")
 
-    # Include contents of core files for richer LLM context
+    # 핵심 파일 본문.
+    #
+    # ⚠️⚠️ 예전엔 `[:2000]` 이었다. **이게 "이미 고친 걸 또 제안" 하던 진짜
+    #      원인이다.** core/agents/base.py 는 12,719바이트인데 앞 2,000바이트만
+    #      보여 줬다. 그 파일의 `timeout=180` 은 9,204바이트 지점에 있어서
+    #      모델 눈에 한 번도 보인 적이 없다 — 그래서 `import requests` 만 보고
+    #      "타임아웃이 없다" 고 결론 내리고 **16번** 같은 제안을 올렸다
+    #      (2026-09-14 ~ 10-26). core/reviewer.py 의 `_feedback_fallback` 도
+    #      2,248바이트 지점이라 똑같이 잘려서, 이미 있는 try/except 를
+    #      "추가하라" 고 제안했다.
+    #
+    #      교훈: **조용히 자르면 모델은 잘린 걸 모른다.** 없는 것과
+    #      안 보여 준 것을 구분할 방법이 없다. 그래서 (1) 한도를 파일이 다
+    #      들어갈 만큼 올리고, (2) 그래도 넘치면 자른 사실을 본문에 써서
+    #      "이 아래는 못 봤다" 고 알려 준다.
     core_snippets = []
     for rel in _CORE_FILES:
         path = REPO_DIR / rel
-        if path.exists():
-            content = path.read_text(encoding="utf-8")[:2000]
-            core_snippets.append(f"### {rel}\n```python\n{content}\n```")
+        if not path.exists():
+            continue
+        content = path.read_text(encoding="utf-8")
+        note = ""
+        if len(content.encode()) > MAX_SNAPSHOT_FILE_BYTES:
+            content = content[:MAX_SNAPSHOT_FILE_BYTES]
+            note = (
+                f"\n# ⚠️ TRUNCATED at {MAX_SNAPSHOT_FILE_BYTES} bytes — "
+                f"the rest of {rel} is NOT shown. Do NOT claim anything is "
+                f"missing from this file based on this excerpt."
+            )
+        core_snippets.append(f"### {rel}\n```python\n{content}{note}\n```")
 
     return "\n".join([
         "## 파일 목록\n" + "\n".join(files),
-        f"\n## 최근 커밋\n{log}",
+        f"\n## 최근 커밋 (일지 커밋 제외)\n{log}",
+        f"\n## 이미 처리된 항목 (다시 제안 금지)\n{ledger_text()}",
         f"\n## 핵심 파일 내용\n" + "\n\n".join(core_snippets) if core_snippets else "",
         f"\n## 오늘 일지\n{journal}" if journal else "",
         f"\n## AGENTS.md\n{agents}" if agents else "",
@@ -451,6 +617,15 @@ def analyze_improvements(snapshot: str) -> list[dict]:
         "and speculative abstraction for needs that do not exist yet. "
         "PREFER: real bugs, missing timeouts or error handling on I/O, resource leaks, "
         "silent failure paths, and correctness gaps. "
+        # ⚠️ 아래 두 규칙이 '이미 고친 것 재제안' 재발 방지선이다. 스냅샷 절단
+        #    수정만으로 대부분 사라지지만, 모델이 기억이 없다는 사실은 그대로다.
+        "HARD RULE — do not re-propose finished work: the snapshot contains a section "
+        "'이미 처리된 항목 (다시 제안 금지)'. Anything listed there is already applied or "
+        "was deliberately rejected. Do not propose it again in any rewording. "
+        "HARD RULE — verify before you claim something is missing: the snapshot now "
+        "contains the FULL text of each core file. Before reporting a missing timeout, "
+        "missing try/except, or missing validation, search the whole file body for it. "
+        "If a file is marked TRUNCATED, treat its unseen part as unknown, not as absent. "
         "IMPORTANT: Your ENTIRE response must be ONLY a raw JSON array. "
         "No explanation, no markdown fences, no prose before or after. "
         "Start your response with [ and end with ]. "
@@ -461,7 +636,8 @@ def analyze_improvements(snapshot: str) -> list[dict]:
     user_prompt = f"SODA-agent codebase:\n\n{snapshot}"
 
     for attempt in range(3):
-        response = call_claude(system, user_prompt)
+        # 판단 공정 — 가장 좋은 모델(Opus 5.5)을 쓴다.
+        response = call_claude(system, user_prompt, model=ANALYSIS_MODEL)
         items = _parse_json_items(response)
         if items is not None:
             items.sort(key=lambda it: _IMPACT_RANK.get(str(it.get("impact", "")).lower(), 1))
@@ -517,7 +693,9 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
     prompt = (f"Implement: {item['title']}\nFile: {item['file']}\n"
               f"Description: {item['description']}{existing}\n\nContext:\n{snapshot[:2000]}")
 
-    content = call_claude(system, prompt)
+    # 코딩 공정 — Sonnet 5.5. 출력이 파일 통째라 토큰이 크고, 뒤에 AST 검증 +
+    # 리뷰어 루프가 받친다.
+    content = call_claude(system, prompt, model=CODING_MODEL)
     if content.startswith("```"):
         lines = content.splitlines()
         content = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
@@ -550,7 +728,8 @@ def git_commit_push(title: str, file_path: str) -> bool:
         subprocess.run(["git", "add", file_path], cwd=str(REPO_DIR), check=True)
         subprocess.run(
             ["git", "commit", "-m",
-             f"improve: {title}\n\nCo-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"],
+             f"improve: {title}\n\n"
+             f"Co-Authored-By: Claude ({CODING_MODEL}) <noreply@anthropic.com>"],
             cwd=str(REPO_DIR), check=True
         )
         subprocess.run(["git", "push", "origin", "main"], cwd=str(REPO_DIR), check=True)
@@ -585,7 +764,10 @@ def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
     """고른 항목 하나를 구현 → 리뷰 → 커밋/푸시 → 일지 → 알림."""
     today = datetime.now().strftime("%m/%d")
 
-    logger.info("⚙️ 구현 중 (Qwen 3.8 자동 코드리뷰 루프 포함): %s", chosen["title"])
+    logger.info(
+        "⚙️ 구현 중 (coding=%s, review=%s): %s",
+        CODING_MODEL, REVIEW_MODEL_LABEL, chosen["title"],
+    )
     sys.path.insert(0, str(REPO_DIR))
     try:
         from core.reviewer import Qwen38Reviewer
@@ -597,6 +779,14 @@ def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
 
     pushed = git_commit_push(chosen["title"], chosen["file"]) if success else False
     write_journal(items, chosen, success and pushed)
+
+    # 원장에 남긴다. 이게 없으면 내일 분석이 같은 항목을 또 올린다.
+    #
+    # ⚠️ **성공만 기록한다.** 구현 실패는 "하지 말라" 가 아니라 "아직 못 했다"
+    #    다. 실패를 rejected 로 넣으면 재시도해야 할 항목이 영구히 묻힌다.
+    #    사람이 판단해 내리는 반려는 --reject 로 따로 넣는다.
+    if success and pushed:
+        ledger_record(chosen, f"{CODING_MODEL} 구현 → 리뷰 통과 → push 완료")
 
     status = "✅ 완료" if (success and pushed) else "⚠️ 실패"
     send_telegram(
@@ -706,6 +896,26 @@ def run_implement(number: int) -> int:
     return 0 if _carry_out(chosen, items, snapshot_codebase()) else 1
 
 
+def run_reject(number: int, note: str) -> int:
+    """pending.json 의 N 번 항목을 '다시 제안하지 말 것' 으로 원장에 박는다.
+
+    사람이 "이건 값어치 없다" 고 판단한 걸 기록할 곳이 없으면, 다음 분석이
+    같은 항목을 또 올리고 지미가 또 거절하는 루프가 돈다.
+    """
+    if not PENDING_PATH.exists():
+        logger.error("%s 가 없다. 먼저 분석을 돌려라.", PENDING_PATH)
+        return 1
+    data = json.loads(PENDING_PATH.read_text(encoding="utf-8"))
+    items = data.get("items", [])
+    if not 1 <= number <= len(items):
+        logger.error("%d 번은 범위 밖이다 (후보 %d개).", number, len(items))
+        return 1
+    chosen = items[number - 1]
+    ledger_record(chosen, note or "사람이 반려 — 값어치 없음", bucket="rejected")
+    logger.info("%d번 반려 기록: %s", number, chosen["title"])
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args and args[0] == "--implement":
@@ -713,6 +923,14 @@ def main() -> int:
             logger.error("사용법: daily_improve.py --implement <번호>")
             return 2
         return run_implement(int(args[1]))
+    if args and args[0] == "--reject":
+        if len(args) < 2 or not args[1].isdigit():
+            logger.error("사용법: daily_improve.py --reject <번호> [이유]")
+            return 2
+        return run_reject(int(args[1]), " ".join(args[2:]))
+    if args and args[0] == "--ledger":
+        print(ledger_text())
+        return 0
     if args and args[0] in ("--list", "-l"):
         if not PENDING_PATH.exists():
             print("대기 중인 후보 없음")
