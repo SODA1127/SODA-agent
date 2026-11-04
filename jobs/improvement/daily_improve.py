@@ -293,6 +293,15 @@ def call_qwen38(system: str, user: str) -> str:
     raise RuntimeError("Qwen 3.8 응답이 비어 있습니다.")
 
 
+class SubscriptionExhausted(RuntimeError):
+    """구독 세션 한도. **모델을 바꿔도 소용없다** — 계정 단위 한도다.
+
+    ⚠️ 2026-11-04 09:05 에 이게 없어서 한 번의 실패가 두 번의 낭비가 됐다.
+       Opus 가 한도로 막혔는데 "지정 모델만 막힌 경우" 와 구분이 안 돼서
+       기본 모델로 한 번 더 호출했고, 같은 구독이니 당연히 또 막혔다.
+    """
+
+
 def call_claude_cli(system: str, user: str, model: str | None) -> str:
     """구독 OAuth 로 `claude` CLI 를 한 번 호출한다. 실패하면 raise.
 
@@ -317,7 +326,7 @@ def call_claude_cli(system: str, user: str, model: str | None) -> str:
     )
     blob = (result.stdout or "") + (result.stderr or "")
     if "session limit" in blob:
-        raise RuntimeError(f"구독 세션 한도 도달 (model={model or 'default'})")
+        raise SubscriptionExhausted(f"구독 세션 한도 도달 (model={model or 'default'})")
     if result.returncode != 0:
         raise RuntimeError(
             f"claude CLI 실패 (code={result.returncode}, model={model or 'default'}): "
@@ -353,16 +362,22 @@ def call_claude(system: str, user: str, model: str | None = None) -> str:
             raise
 
     wanted = model or ANALYSIS_MODEL
+    exhausted = False
     try:
         return call_claude_cli(system, user, wanted)
+    except SubscriptionExhausted as e:
+        # 계정 한도다. 다른 모델로 재시도하는 건 순수한 낭비다 — 건너뛴다.
+        logger.warning("[Claude CLI] %s: %s — 모델 교체 재시도 생략", wanted, e)
+        exhausted = True
     except Exception as e:
         logger.warning("[Claude CLI] %s 실패: %s", wanted, e)
 
     # 지정 모델만 막힌 경우(모델명 변경·접근 불가)를 구독 전체 장애와 구분한다.
-    try:
-        return call_claude_cli(system, user, None)
-    except Exception as e:
-        logger.warning("[Claude CLI] 기본 모델도 실패 (%s). Gemini 백업 시도...", e)
+    if not exhausted:
+        try:
+            return call_claude_cli(system, user, None)
+        except Exception as e:
+            logger.warning("[Claude CLI] 기본 모델도 실패 (%s). Gemini 백업 시도...", e)
 
     # Gemini 백업 호출 (urllib 직접 호출 — pydantic/SDK 의존성 없음)
     try:
