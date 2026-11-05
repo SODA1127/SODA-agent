@@ -48,6 +48,12 @@
       "title": "Scope the review diff to the file the improvement changed",
       "file": "core/reviewer.py",
       "note": "손으로 적용 — get_git_diff(path) + untracked 포함. 회귀 테스트 tests/test_reviewer.py 추가."
+    },
+    {
+      "date": "2026-11-05",
+      "title": "Harness builds its agents from the constructor argument, not from config.backend",
+      "file": "core/harness.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
     }
   ],
   "rejected": [
