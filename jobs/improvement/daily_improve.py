@@ -324,13 +324,20 @@ def call_claude_cli(system: str, user: str, model: str | None) -> str:
         cmd, capture_output=True, text=True,
         timeout=LLM_TIMEOUT, stdin=subprocess.DEVNULL, env=claude_env,
     )
-    blob = (result.stdout or "") + (result.stderr or "")
-    if "session limit" in blob:
-        raise SubscriptionExhausted(f"구독 세션 한도 도달 (model={model or 'default'})")
+    # ⚠️ 한도 마커는 **실패했을 때 stderr 에서만** 찾는다.
+    #    예전엔 stdout+stderr 를 합쳐서 returncode 와 무관하게 봤다. 그런데 이
+    #    문장 자체가 daily_improve.py / reviewer.py 에 문자열 리터럴로 들어 있어서,
+    #    코딩 단계가 두 파일 중 하나를 통째로 다시 써서 **성공적으로** 돌려주면
+    #    그 응답 안에 마커가 들어 있다 — 멀쩡한 Sonnet 결과가 SubscriptionExhausted
+    #    로 분류돼 버려지고, 기본 모델 재시도도 건너뛰고 Gemini/Qwen 으로 떨어졌다.
+    #    (피하려고 만든 12B 품질 폴백으로 정확히 떨어지는 셈이다.)
     if result.returncode != 0:
+        stderr_text = (result.stderr or "").strip()
+        if "session limit" in stderr_text:
+            raise SubscriptionExhausted(f"구독 세션 한도 도달 (model={model or 'default'})")
         raise RuntimeError(
             f"claude CLI 실패 (code={result.returncode}, model={model or 'default'}): "
-            f"{(result.stderr or '').strip()[:300]}"
+            f"{stderr_text[:300]}"
         )
     text = (result.stdout or "").strip()
     if not text:

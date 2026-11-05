@@ -36,6 +36,18 @@
       "title": "Fix estimate_tokens for Hangul Jamo",
       "file": "core/agents/base.py",
       "note": "이미 적용됨 — estimate_tokens 가 완성형(가-힣) 과 자모(ᄀ-ᇿ) 를 모두 센다. 다시 제안 금지."
+    },
+    {
+      "date": "2026-11-05",
+      "title": "Only check for the subscription-quota marker when the claude CLI actually failed",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "손으로 적용 — 파이프라인이 자기 자신을 고칠 수 없는 항목(마커 리터럴). 회귀 테스트 tests/test_daily_improve_quota.py 추가."
+    },
+    {
+      "date": "2026-11-05",
+      "title": "Scope the review diff to the file the improvement changed",
+      "file": "core/reviewer.py",
+      "note": "손으로 적용 — get_git_diff(path) + untracked 포함. 회귀 테스트 tests/test_reviewer.py 추가."
     }
   ],
   "rejected": [

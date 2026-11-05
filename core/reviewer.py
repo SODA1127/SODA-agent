@@ -81,18 +81,73 @@ class Qwen38Reviewer:
             logger.error("[Feedback Fallback] 센서 실행 실패 (%s) — 리뷰 불가로 처리한다.", e)
             return f"[Review 불가] 센서 실행이 실패했습니다: {e}"
 
-    def get_git_diff(self) -> str:
-        """Returns the current unstaged and staged diff of the repository."""
-        result = subprocess.run(
-            ["git", "diff", "HEAD"],
+    def _git(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
             capture_output=True, text=True, cwd=str(self.repo_dir)
         )
+
+    def _untracked_diff(self, path: str | None) -> str:
+        """추적되지 않는 파일의 내용을 diff 형태로 만든다.
+
+        ⚠️ 이게 없으면 머지 게이트가 뚫린다. `git diff HEAD` 는 untracked 파일을
+           **아예 안 보여준다.** 신규 파일을 만드는 개선 항목은 구현이 성공해도
+           diff 가 비고, _improve_loop 가 "이미 깨끗함" 으로 True 를 리턴해서
+           리뷰를 한 번도 거치지 않고 커밋·푸시된다.
+        """
+        args = ["ls-files", "--others", "--exclude-standard"]
+        if path:
+            args += ["--", path]
+        listed = self._git(*args)
+        if listed.returncode != 0:
+            logger.warning(
+                "git ls-files failed (rc=%d): %s",
+                listed.returncode, (listed.stderr or "").strip(),
+            )
+            return ""
+
+        chunks = []
+        for name in (listed.stdout or "").splitlines():
+            name = name.strip()
+            if not name:
+                continue
+            # --no-index 는 변경이 있으면 rc=1 로 끝난다. 정상이다.
+            shown = self._git("diff", "--no-index", "--", "/dev/null", name)
+            body = (shown.stdout or "").strip()
+            if body:
+                chunks.append(body)
+            elif shown.returncode not in (0, 1):
+                logger.warning(
+                    "untracked diff failed for %s (rc=%d): %s",
+                    name, shown.returncode, (shown.stderr or "").strip(),
+                )
+        return "\n".join(chunks)
+
+    def get_git_diff(self, path: str | None = None) -> str:
+        """작업트리와 HEAD 의 차이를 돌려준다. untracked 파일도 포함한다.
+
+        `path` 를 주면 그 경로로만 좁힌다. 개선 루프는 자기가 건드린 파일만
+        리뷰받으면 되는데, 예전엔 작업트리 전체를 HEAD 와 비교했다. 관계없는
+        WIP 가 BLOCKER 를 만들어 모든 시도를 막거나, 반대로 이번 구현이 아무것도
+        바꾸지 않았는데 남아 있던 WIP 가 리뷰를 통과해 이번 변경인 것처럼
+        승인되기도 했다. 덤으로 프롬프트도 작아져 리뷰 예산(300초)을 덜 먹는다.
+        """
+        args = ["diff", "HEAD"]
+        if path:
+            args += ["--", path]
+        result = self._git(*args)
         if result.returncode != 0:
-            logger.warning('git diff failed (rc=%d): %s', result.returncode, result.stderr.strip())
+            logger.warning(
+                'git diff failed (rc=%d): %s',
+                result.returncode, (result.stderr or "").strip(),
+            )
             return ''
-        if result.stdout is None:
-            return ''
-        return result.stdout.strip()
+        tracked = (result.stdout or "").strip()
+
+        untracked = self._untracked_diff(path)
+        if untracked:
+            return f"{tracked}\n{untracked}".strip() if tracked else untracked
+        return tracked
 
     def _review_via_claude(self, system_prompt: str, diff_text: str) -> str:
         """구독 OAuth `claude` CLI 로 리뷰를 받는다. 실패하면 raise.
@@ -111,13 +166,17 @@ class Qwen38Reviewer:
             capture_output=True, text=True,
             timeout=self.review_timeout, stdin=subprocess.DEVNULL, env=env,
         )
-        blob = (result.stdout or "") + (result.stderr or "")
-        if "session limit" in blob:
-            raise RuntimeError("구독 세션 한도 도달")
+        # ⚠️ 한도 마커는 **실패했을 때 stderr 에서만** 찾는다.
+        #    diff 나 리뷰 본문이 이 코드를 인용하면 stdout 에 마커가 섞여서,
+        #    성공한 리뷰가 한도 도달로 오분류된다. daily_improve.call_claude_cli
+        #    와 같은 이유, 같은 처리다.
         if result.returncode != 0:
+            stderr_text = (result.stderr or "").strip()
+            if "session limit" in stderr_text:
+                raise RuntimeError("구독 세션 한도 도달")
             raise RuntimeError(
                 f"claude CLI 실패 (code={result.returncode}): "
-                f"{(result.stderr or '').strip()[:300]}"
+                f"{stderr_text[:300]}"
             )
         text = (result.stdout or "").strip()
         if not text:
@@ -379,9 +438,15 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
                 continue
 
             # 2. Get diff and review with Qwen 3.8
-            diff = self.get_git_diff()
+            #    이 시도가 건드린 파일로만 좁힌다. 남아 있는 다른 WIP 는 이번
+            #    변경이 아니므로 머지 게이트가 볼 대상이 아니다.
+            target_path = chosen_item.get("file")
+            diff = self.get_git_diff(target_path)
             if not diff:
-                logger.info("[Ralph-Loop] No changes detected (already clean/implemented).")
+                logger.info(
+                    "[Ralph-Loop] No changes detected in %s — this attempt changed nothing.",
+                    target_path or "working tree",
+                )
                 return True
 
             logger.info("[Ralph-Loop] Requesting Code Review from Qwen 3.8 (%s)...", self.model)
