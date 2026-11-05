@@ -71,9 +71,9 @@ class Harness:
         self.feedback = FeedbackLoop(self.project_root)
         self.journal = Journal(self.project_root)
 
-        self.planner = PlannerAgent(backend=backend)
-        self.generator = GeneratorAgent(backend=backend)
-        self.evaluator = EvaluatorAgent(backend=backend)
+        self.planner = PlannerAgent(backend=self.backend)
+        self.generator = GeneratorAgent(backend=self.backend)
+        self.evaluator = EvaluatorAgent(backend=self.backend)
 
         self.state = HarnessState.INIT
         self._messages: List[str] = []
