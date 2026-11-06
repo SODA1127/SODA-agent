@@ -54,6 +54,12 @@
       "title": "Harness builds its agents from the constructor argument, not from config.backend",
       "file": "core/harness.py",
       "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-06",
+      "title": "Keep the trailing newline when writing model-generated files",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
     }
   ],
   "rejected": [
