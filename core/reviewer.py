@@ -308,8 +308,11 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
     #    변경이 깔려 있다(그때 610줄). 그래서 실행 직전 상태를 패치로 떠 두고
     #    거기로 돌린다. 되돌리는 대상도 **이번 실행이 건드린 파일로만** 한정한다.
     #
-    # ⚠️ 추적 안 되는 새 파일은 지우지 않는다 — 일지(docs/journal/*.md)가
-    #    거기 있고, 그건 실패했어도 남겨야 하는 기록이다.
+    # ⚠️ 추적 안 되는 새 파일을 통째로 지우지는 않는다 — 일지(docs/journal/*.md)가
+    #    거기 있고, 그건 실패했어도 남겨야 하는 기록이다. 예외는 하나: 개선
+    #    항목 자신의 대상 파일(chosen_item['file'])이 실행 전에 없었고 반려됐다면
+    #    그 파일만 recursive_improve 가 지운다. 반려된 신규 파일이 남으면
+    #    다음 실행에서 untracked 로 눌러앉는다.
 
     def _snapshot_worktree(self) -> Optional[str]:
         """실행 직전의 `git diff HEAD` 를 통째로 떠 둔다."""
@@ -365,13 +368,22 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
                 )
             restore = self._hunks_for(before, touched)
             if restore.strip():
-                with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False) as fh:
-                    fh.write(restore)
-                    patch_path = fh.name
-                r = subprocess.run(
-                    ["git", "apply", patch_path],
-                    capture_output=True, text=True, cwd=str(self.repo_dir),
-                )
+                patch_path: Optional[str] = None
+                try:
+                    with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False) as fh:
+                        patch_path = fh.name
+                        fh.write(restore)
+                    r = subprocess.run(
+                        ["git", "apply", patch_path],
+                        capture_output=True, text=True, cwd=str(self.repo_dir),
+                    )
+                finally:
+                    # ⚠️ delete=False 라 직접 지우지 않으면 /tmp 에 패치가 쌓인다.
+                    if patch_path is not None:
+                        try:
+                            os.unlink(patch_path)
+                        except FileNotFoundError:
+                            pass
                 if r.returncode != 0:
                     logger.error("[Rollback] 패치 복원 실패: %s", r.stderr.strip()[:400])
                     return False
@@ -386,6 +398,24 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
             logger.error("[Rollback] 되돌리기 중 오류: %s", e)
             return False
 
+    def _remove_new_target(self, target: Optional[str]) -> None:
+        """반려된 개선이 새로 만든 대상 파일을 지운다. 그 파일 하나만."""
+        if not target:
+            return
+        try:
+            repo_root = self.repo_dir.resolve()
+            path = (self.repo_dir / target).resolve()
+            # 저장소 밖(절대경로, '..')은 건드리지 않는다.
+            if path == repo_root or repo_root not in path.parents:
+                logger.warning("[Rollback] 저장소 밖 경로라 지우지 않는다: %s", target)
+                return
+            if path.is_dir():
+                return
+            path.unlink(missing_ok=True)
+            logger.info("[Rollback] 반려된 신규 파일 삭제: %s", target)
+        except Exception as e:
+            logger.error("[Rollback] 신규 파일 삭제 실패 (%s): %s", target, e)
+
     def recursive_improve(
         self,
         chosen_item: dict,
@@ -395,6 +425,11 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
     ) -> bool:
         """Runs a self-healing loop: Implements, reviews with Qwen 3.8, and auto-fixes issues recursively."""
         before_patch = self._snapshot_worktree()
+        # 대상 파일이 실행 전에 있었는지 기록한다. 없었는데 반려되면 지워야 한다.
+        target_file = chosen_item.get("file")
+        existed_before = (
+            (self.repo_dir / target_file).exists() if target_file else True
+        )
         approved = False
         try:
             approved = self._improve_loop(
@@ -408,6 +443,8 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
             #    코드는 바뀌어 있는 상태가 제일 위험하다.
             if not approved:
                 self._rollback_worktree(before_patch)
+                if not existed_before:
+                    self._remove_new_target(target_file)
 
     def _improve_loop(
         self,
