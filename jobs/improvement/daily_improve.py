@@ -721,6 +721,8 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
     if content.startswith("```"):
         lines = content.splitlines()
         content = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
+    if content and not content.endswith("\n"):
+        content += "\n"
 
     try:
         if target.suffix == ".py":
