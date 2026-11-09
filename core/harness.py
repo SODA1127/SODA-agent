@@ -15,6 +15,9 @@ from core.journal import Journal
 
 logger = logging.getLogger(__name__)
 
+# 프로젝트 루트: SkillManager와 동일한 기준(core/ 의 상위 디렉토리)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 
 class HarnessState(Enum):
     INIT = "init"
@@ -66,7 +69,9 @@ class Harness:
         self.pause_on_review = config.pause_on_review
         self.backend = config.backend
 
-        self.project_root = Path(skill.path).parent.parent
+        # skill.path 는 스킬 디렉토리이며 중첩 깊이가 다양하므로(skills/android/code-review 등)
+        # 상대 경로 대신 저장소 기준 경로를 사용한다.
+        self.project_root = PROJECT_ROOT
         self.knowledge = KnowledgeRepository(self.project_root)
         self.feedback = FeedbackLoop(self.project_root)
         self.journal = Journal(self.project_root)
