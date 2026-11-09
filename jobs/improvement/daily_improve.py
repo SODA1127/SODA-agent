@@ -811,14 +811,32 @@ def implement_improvement(item: dict, snapshot: str) -> bool:
 def git_commit_push(title: str, file_path: str) -> bool:
     try:
         subprocess.run(["git", "add", file_path], cwd=str(REPO_DIR), check=True)
+        # ⚠️ `-- <file_path>` 로 **그 경로만** 커밋한다. 경로 없이 `git commit` 하면
+        #    인덱스 전체가 들어간다 — WIP 가 많은 저장소에서 다른 파일이 이미
+        #    staged 상태면 그것까지 "improve: ..." 커밋에 딸려 푸시된다.
         subprocess.run(
             ["git", "commit", "-m",
              f"improve: {title}\n\n"
-             f"Co-Authored-By: Claude ({CODING_MODEL}) <noreply@anthropic.com>"],
+             f"Co-Authored-By: Claude ({CODING_MODEL}) <noreply@anthropic.com>",
+             "--", file_path],
             cwd=str(REPO_DIR), check=True
         )
-        subprocess.run(["git", "push", "origin", "main"], cwd=str(REPO_DIR), check=True)
+    except subprocess.CalledProcessError:
+        return False
+
+    try:
+        # ⚠️ push 에 타임아웃이 없으면 네트워크/인증 프롬프트에서 영원히 멈춘다.
+        subprocess.run(
+            ["git", "push", "origin", "main"],
+            cwd=str(REPO_DIR), check=True, timeout=120,
+        )
         return True
+    except subprocess.TimeoutExpired:
+        logger.error(
+            "git push 가 120초 안에 끝나지 않았다 — 커밋은 로컬에 있지만 "
+            "푸시되지 않았다: %s", title,
+        )
+        return False
     except subprocess.CalledProcessError:
         return False
 
@@ -1154,7 +1172,7 @@ def main() -> int:
                 print(f"     → {title_ko}")
             why_ko = ko(it, "why")
             if why_ko:
-                print(f"     왜: {why_ko}")
+                print(f"     → {why_ko}")
         return 0
     return run_proposal()
 
