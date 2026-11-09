@@ -94,9 +94,45 @@ def test_blocker_anywhere_rejects_even_after_approved_line():
     assert Qwen38Reviewer.is_approved(review) is False
 
 
-def test_trailing_approved_does_not_count():
-    # 첫 줄이 아닌 곳의 APPROVED 는 승인이 아니다 (모델의 장황한 총평 방지).
-    assert Qwen38Reviewer.is_approved("Looks fine overall.\nAPPROVED") is False
+@pytest.mark.parametrize(
+    "review",
+    [
+        # 판정만 있는 경우
+        "APPROVED",
+        # 판정 먼저, 설명 나중 — 예전에도 통과했다. 깨지면 안 된다.
+        "APPROVED\n\nNo blockers found.",
+        # 서두 먼저, 판정 나중 — 2026-11-09 실측 형태. 예전엔 반려됐다.
+        "I've checked the diff and found no blocker.\n\nAPPROVED",
+        "Looks fine overall.\nAPPROVED",
+    ],
+)
+def test_standalone_approved_line_counts_regardless_of_position(review):
+    """승인 줄의 **위치**는 따지지 않는다.
+
+    ⚠️ 예전 규칙은 "첫 비어 있지 않은 줄이 APPROVED" 였다. 리뷰 모델이 판정 앞에
+       서두를 붙이는 습관이 있어서 멀쩡한 변경이 반려되고 사이클을 헛썼다.
+       반대로 "마지막 줄" 로 바꾸면 판정을 먼저 쓰는 형태가 깨진다. 그래서
+       위치를 보지 않는다.
+    """
+    assert Qwen38Reviewer.is_approved(review) is True
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        # 문장 안에 묻힌 APPROVED 는 승인이 아니다 — 독립된 줄이어야 한다.
+        "I would say APPROVED but there is a problem.",
+        "Not sure. Maybe APPROVED later.",
+        "The author marked it APPROVED in the PR description.",
+        # 승인 줄이 있어도 BLOCKER 가 선언됐으면 반려 (앞단 검사가 막는다).
+        "APPROVED\n\nBLOCKER\n- Problem: actually this crashes",
+        # NOT APPROVED 는 APPROVED 줄과 함께 와도 반려다.
+        "NOT APPROVED\n\nAPPROVED",
+    ],
+)
+def test_approved_must_be_its_own_line_and_unopposed(review):
+    """위치를 안 보는 게 **느슨해진 것은 아니다**는 걸 고정한다."""
+    assert Qwen38Reviewer.is_approved(review) is False
 
 
 @pytest.mark.parametrize(

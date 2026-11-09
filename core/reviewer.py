@@ -337,12 +337,25 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
         if re.search(r"\bNOT\s+APPROVED\b", text, re.IGNORECASE):
             return False
 
-        # 첫 비어 있지 않은 줄이 APPROVED 여야 한다.
+        # **독립된 한 줄**이 APPROVED 여야 한다. 줄 위치는 따지지 않는다.
+        #
+        # ⚠️ 예전엔 "첫 비어 있지 않은 줄" 이어야 했다. 그런데 리뷰 모델은
+        #    판정 앞에 서두를 붙이는 습관이 있다 — 2026-11-09 실행에서
+        #    "I've checked the diff ... and found no blocker.\n\nAPPROVED" 가
+        #    그래서 반려됐고, 구현+리뷰 한 사이클을 헛썼다.
+        #
+        # ⚠️ 반대로 "마지막 줄" 로 바꾸면 **판정을 먼저 쓰고 설명을 붙이는**
+        #    형태("APPROVED\n\nNo blockers found.")가 깨진다. 그건 지금 통과한다.
+        #    두 순서를 다 받으려면 위치를 보지 말아야 한다.
+        #
+        #    느슨해진 게 아니다. 승인은 여전히 **APPROVED 만 있는 줄**이어야 하고
+        #    ("I would say APPROVED but ..." 는 통과하지 않는다), 위의 BLOCKER
+        #    선언 검사와 NOT APPROVED 검사가 그대로 앞을 막는다. 문제가 있으면
+        #    리뷰 프롬프트가 BLOCKER 형식을 요구하므로 거기 걸린다.
         for line in text.splitlines():
             cleaned = line.strip().strip("*`_#.! \t")
-            if not cleaned:
-                continue
-            return cleaned.upper() == "APPROVED"
+            if cleaned.upper() == "APPROVED":
+                return True
         return False
 
     # ── 되돌리기 ────────────────────────────────────────────────────────
