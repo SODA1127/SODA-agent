@@ -186,14 +186,34 @@ def send_telegram(text: str, markdown: bool = True):
         if _tg("sendMessage", chat_id=TELEGRAM_CHAT_ID, text=text).get("ok"):
             logger.info("[Telegram] 평문 전송 완료")
 
+# 버튼 콜백 접두사. openclaw 가 `callback_data: <값>` 텍스트로 에이전트에게
+# 넘겨주므로, 값만 보고 무슨 일을 해야 하는지 알 수 있어야 한다. 예전엔 "1" 처럼
+# 번호만 보냈는데 그것만 받으면 무슨 1번인지 알 수 없다.
+CALLBACK_PREFIX = "soda-implement"
+
+
 def send_with_buttons(text: str, items: list[dict]) -> int:
-    """인라인 키보드 버튼으로 후보 목록 전송. callback_query는 openclaw가 가로채지 않음."""
-    keyboard = [[{"text": f"{i+1}. {it['title'][:35]}", "callback_data": str(i+1)}]
-                for i, it in enumerate(items)]
+    """후보 목록을 인라인 버튼과 함께 보낸다.
+
+    탭하면 이 스크립트가 받는 게 아니다. 텔레그램은 **봇 토큰 하나당 getUpdates
+    롱폴을 하나만** 허용하고 그건 openclaw 가 쓰고 있다(그래서 폴링하면 409).
+    대신 openclaw 가 플러그인이 claim 하지 않은 콜백을 에이전트에게
+    `callback_data: <값>` 텍스트로 넘긴다 — 클로봇이 그걸 보고
+    `--implement N` 을 돌린다. 그래서 이 함수는 **보내고 끝낸다.**
+
+    ⚠️ parse_mode 를 쓰지 않는다. 항목 제목에 `_carry_out` 처럼 밑줄이 들어가면
+       Markdown 파서가 깨져 전송 자체가 실패한다.
+    """
+    keyboard = [
+        [{
+            "text": f"{i+1}. {(ko(it, 'title') or '?')[:48]}",
+            "callback_data": f"{CALLBACK_PREFIX}:{i+1}",
+        }]
+        for i, it in enumerate(items)
+    ]
     result = _tg("sendMessage", json_body={
         "chat_id": TELEGRAM_CHAT_ID,
         "text": text,
-        "parse_mode": "Markdown",
         "reply_markup": {"inline_keyboard": keyboard},
     })
     msg = result.get("result", {})
@@ -924,13 +944,19 @@ def run_proposal() -> int:
 
     items_text = "\n\n".join(_block(i, it) for i, it in enumerate(items))
     # ⚠️ 보내기만 한다. getUpdates 폴링은 openclaw 와 봇 토큰이 같아 409 가 난다.
-    # ⚠️ 서식 없이 보낸다 — 항목 이름의 밑줄이 Markdown 파싱을 깨뜨린다.
-    send_telegram(
+    #    버튼 탭은 openclaw 가 받아 `callback_data: soda-implement:N` 으로
+    #    클로봇에게 넘기고, 클로봇이 `--implement N` 을 돌린다.
+    body = (
         f"🤖 SODA-agent 개선 후보 ({today})\n\n{items_text}\n\n"
         f"아직 아무것도 바꾸지 않았습니다.\n"
-        f"구현할 번호를 클로봇에게 말해주세요.",
-        markdown=False,
+        f"아래 버튼을 누르거나, 번호를 클로봇에게 말해주세요."
     )
+    try:
+        send_with_buttons(body, items)
+    except Exception as e:
+        # 버튼이 안 되더라도 목록은 가야 한다. 읽을 수 없으면 고를 수도 없다.
+        logger.warning("버튼 전송 실패 (%s) — 평문으로 보낸다.", e)
+        send_telegram(body, markdown=False)
     logger.info("후보 전송 완료 — 승인 대기. 코드는 변경하지 않았다.")
     return 0
 
