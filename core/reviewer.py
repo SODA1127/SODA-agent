@@ -123,7 +123,7 @@ class Qwen38Reviewer:
                 )
         return "\n".join(chunks)
 
-    def get_git_diff(self, path: str | None = None) -> str:
+    def get_git_diff(self, path: str | None = None) -> Optional[str]:
         """작업트리와 HEAD 의 차이를 돌려준다. untracked 파일도 포함한다.
 
         `path` 를 주면 그 경로로만 좁힌다. 개선 루프는 자기가 건드린 파일만
@@ -131,6 +131,12 @@ class Qwen38Reviewer:
         WIP 가 BLOCKER 를 만들어 모든 시도를 막거나, 반대로 이번 구현이 아무것도
         바꾸지 않았는데 남아 있던 WIP 가 리뷰를 통과해 이번 변경인 것처럼
         승인되기도 했다. 덤으로 프롬프트도 작아져 리뷰 예산(300초)을 덜 먹는다.
+
+        ⚠️ 반환값: 진짜로 차이가 없으면 '' 이고, **git 이 실패했으면 None** 이다.
+           둘을 섞으면 안 된다. 실패를 '' 로 돌려주면 _improve_loop 가
+           "이번 시도는 아무것도 안 바꿨다" 로 읽어 승인(True)해 버리고,
+           롤백이 건너뛰어진 채 커밋·푸시까지 간다. 텍스트만 필요한 호출자는
+           `diff or ''` 로 받으면 된다.
         """
         args = ["diff", "HEAD"]
         if path:
@@ -141,7 +147,7 @@ class Qwen38Reviewer:
                 'git diff failed (rc=%d): %s',
                 result.returncode, (result.stderr or "").strip(),
             )
-            return ''
+            return None
         tracked = (result.stdout or "").strip()
 
         untracked = self._untracked_diff(path)
@@ -479,6 +485,15 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
             #    변경이 아니므로 머지 게이트가 볼 대상이 아니다.
             target_path = chosen_item.get("file")
             diff = self.get_git_diff(target_path)
+            if diff is None:
+                # ⚠️ git 실패는 '변경 없음' 이 아니다. 무엇이 바뀌었는지 모르는
+                #    채로 승인하면 안 된다. False 로 나가면 recursive_improve 의
+                #    finally 가 롤백한다.
+                logger.error(
+                    "[Ralph-Loop] git diff failed for %s — cannot verify changes, treating as NOT approved.",
+                    target_path or "working tree",
+                )
+                return False
             if not diff:
                 logger.info(
                     "[Ralph-Loop] No changes detected in %s — this attempt changed nothing.",
