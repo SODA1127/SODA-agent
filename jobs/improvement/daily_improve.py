@@ -618,6 +618,20 @@ def _parse_json_items(response: str):
 _IMPACT_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
+def ko(item: dict, field: str) -> str:
+    """사람이 읽을 한국어 필드. 없으면 영어 원문으로 떨어진다.
+
+    분석 모델이 `title_ko` / `why_ko` 를 빼먹을 수 있고, 이 기능이 생기기
+    전에 만들어진 pending.json 에는 애초에 없다. **없다고 터지면 안 된다** —
+    한국어 설명은 읽기 편의이고 목록 전송이 그것 때문에 실패하면 손해다.
+    """
+    value = item.get(f"{field}_ko")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    fallback = item.get(field)
+    return fallback.strip() if isinstance(fallback, str) else ""
+
+
 def analyze_improvements(snapshot: str) -> list[dict]:
     """정말 할 만한 개선만 고른다. 없으면 빈 목록.
 
@@ -648,12 +662,25 @@ def analyze_improvements(snapshot: str) -> list[dict]:
         "contains the FULL text of each core file. Before reporting a missing timeout, "
         "missing try/except, or missing validation, search the whole file body for it. "
         "If a file is marked TRUNCATED, treat its unseen part as unknown, not as absent. "
+        # ⚠️ 한국어 필드는 **사람이 읽는 쪽 전용**이다. title/description/why 는
+        #    영어로 그대로 둔다 — description 은 구현 단계 프롬프트에 그대로
+        #    들어가고, 코딩 모델에는 영어가 더 안전하다. 번역을 위해 호출을 한 번
+        #    더 하지 않고 같은 분석 응답에서 같이 받는다(비용 0).
+        "ALSO return Korean versions of two fields for the human reader: "
+        "title_ko and why_ko. Write them as natural Korean that a senior Korean "
+        "developer would write — not a literal word-for-word translation. "
+        "Keep code identifiers, file paths and API names in their original form "
+        "(e.g. get_git_diff, core/reviewer.py, RuntimeError). "
+        "why_ko must explain the concrete harm, not merely restate the title. "
+        "Leave title, description and why in English. "
         "IMPORTANT: Your ENTIRE response must be ONLY a raw JSON array. "
         "No explanation, no markdown fences, no prose before or after. "
         "Start your response with [ and end with ]. "
-        'Item shape: {"id":1,"title":"...","file":"path/to/file.py",'
+        'Item shape: {"id":1,"title":"...","title_ko":"...",'
+        '"file":"path/to/file.py",'
         '"description":"what to change","difficulty":"easy|medium",'
-        '"impact":"high|medium|low","why":"the concrete harm this prevents"}'
+        '"impact":"high|medium|low","why":"the concrete harm this prevents",'
+        '"why_ko":"그 피해를 한국어로"}'
     )
     user_prompt = f"SODA-agent codebase:\n\n{snapshot}"
 
@@ -815,7 +842,7 @@ def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
     status = "✅ 완료" if (success and pushed) else "⚠️ 실패"
     send_telegram(
         f"🏁 구현 {status} ({today})\n\n"
-        f"항목: {chosen['title']}\n"
+        f"항목: {ko(chosen, 'title')}\n"
         f"파일: {chosen['file']}\n"
         f"상태: {status}" +
         ("\n\ngit push 완료 ✓" if pushed else ""),
@@ -880,12 +907,22 @@ def run_proposal() -> int:
         send_telegram(f"⏰ 자동 실행 모드\n{chosen['title']}", markdown=False)
         return 0 if _carry_out(chosen, items, snapshot) else 1
 
-    items_text = "\n\n".join(
-        f"{i+1}. [{it.get('impact','?')}/{it.get('difficulty','?')}] {it['title']}\n"
-        f"   {it.get('file','?')}"
-        + (f"\n   왜: {it['why']}" if it.get("why") else "")
-        for i, it in enumerate(items)
-    )
+    # 한 항목에 영어 제목 → 한국어 제목 → 파일 → 한국어 '왜' 순서로 싣는다.
+    # 한국어가 영어와 똑같이 떨어진 경우(=모델이 _ko 를 안 줬다)엔 중복으로
+    # 두 번 찍지 않는다.
+    def _block(i: int, it: dict) -> str:
+        title_en = (it.get("title") or "?").strip()
+        title_ko = ko(it, "title")
+        why_ko = ko(it, "why")
+        lines = [f"{i+1}. [{it.get('impact','?')}/{it.get('difficulty','?')}] {title_en}"]
+        if title_ko and title_ko != title_en:
+            lines.append(f"   → {title_ko}")
+        lines.append(f"   {it.get('file','?')}")
+        if why_ko:
+            lines.append(f"   왜: {why_ko}")
+        return "\n".join(lines)
+
+    items_text = "\n\n".join(_block(i, it) for i, it in enumerate(items))
     # ⚠️ 보내기만 한다. getUpdates 폴링은 openclaw 와 봇 토큰이 같아 409 가 난다.
     # ⚠️ 서식 없이 보낸다 — 항목 이름의 밑줄이 Markdown 파싱을 깨뜨린다.
     send_telegram(
@@ -912,7 +949,7 @@ def run_implement(number: int) -> int:
 
     chosen = items[number - 1]
     logger.info("%d번 선택: %s (%s)", number, chosen["title"], data.get("date", "?"))
-    send_telegram(f"✅ {number}번 선택\n{chosen['title']}\n\n구현 시작합니다...", markdown=False)
+    send_telegram(f"✅ {number}번 선택\n{ko(chosen, 'title')}\n\n구현 시작합니다...", markdown=False)
 
     # ⚠️ 스냅샷은 저장해 둔 걸 쓰지 않고 **지금 다시 뜬다.** 제안과 구현 사이에
     #    코드가 바뀌었을 수 있고, 낡은 스냅샷으로 통째 재작성하면 그 사이 변경이
@@ -964,8 +1001,12 @@ def main() -> int:
         for i, it in enumerate(data.get("items", []), 1):
             print(f"{i}. [{it.get('impact','?')}/{it.get('difficulty','?')}] {it['title']}"
                   f"  — {it.get('file','?')}")
-            if it.get("why"):
-                print(f"     왜: {it['why']}")
+            title_ko = ko(it, "title")
+            if title_ko and title_ko != (it.get("title") or "").strip():
+                print(f"     → {title_ko}")
+            why_ko = ko(it, "why")
+            if why_ko:
+                print(f"     왜: {why_ko}")
         return 0
     return run_proposal()
 
