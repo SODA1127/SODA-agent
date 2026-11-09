@@ -66,6 +66,36 @@
       "title": "Roll back new files created by a rejected improvement, and delete the temp rollback patch",
       "file": "core/reviewer.py",
       "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Stop _carry_out from committing an unreviewed rewrite when recursive_improve raises",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Derive Harness.project_root from the repo, not from skill.path.parent.parent",
+      "file": "core/harness.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Treat a failed git diff as 'not approved', not 'no changes'",
+      "file": "core/reviewer.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Return TypedResult.fail from sense() when the evaluator response has no RESULT line",
+      "file": "core/agents/evaluator.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-09",
+      "title": "Commit only the improved file, and put a timeout on git push",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
     }
   ],
   "rejected": [
