@@ -211,6 +211,13 @@ def send_with_buttons(text: str, items: list[dict]) -> int:
         }]
         for i, it in enumerate(items)
     ]
+    # 전체 실행은 맨 아래 따로 둔다. 번호 버튼을 누르려다 잘못 눌리면
+    # 5건이 연달아 커밋·푸시되므로, 개수를 라벨에 박아 무게를 보이게 한다.
+    if len(items) > 1:
+        keyboard.append([{
+            "text": f"⚡ 전체 {len(items)}건 실행",
+            "callback_data": f"{CALLBACK_PREFIX}:all",
+        }])
     result = _tg("sendMessage", json_body={
         "chat_id": TELEGRAM_CHAT_ID,
         "text": text,
@@ -983,6 +990,73 @@ def run_implement(number: int) -> int:
     return 0 if _carry_out(chosen, items, snapshot_codebase()) else 1
 
 
+def run_implement_all() -> int:
+    """pending.json 의 모든 항목을 위에서부터 순서대로 구현한다.
+
+    ⚠️ 항목마다 **스냅샷을 새로 뜬다.** 같은 파일을 건드리는 항목이 둘 이상일 때
+       (오늘 1번과 5번이 모두 daily_improve.py) 낡은 스냅샷으로 통째 재작성하면
+       앞 항목의 변경이 조용히 지워진다. 새로 뜨면 앞 변경이 이미 반영된 파일을
+       읽으므로 보존된다.
+
+    ⚠️ 한 항목이 실패해도 **멈추지 않는다.** 항목들은 서로 독립이고, 하나가
+       리뷰에서 반려됐다고 나머지를 버릴 이유가 없다. 실패한 항목은 롤백되고
+       (reviewer 의 finally) 원장에도 안 들어가므로 다음 분석에서 다시 올라온다.
+
+    항목당 구현+리뷰로 LLM 호출이 2회씩 나가고 승인되면 그때마다 push 된다.
+    5건이면 호출 10회, 푸시 최대 5회다.
+    """
+    if not PENDING_PATH.exists():
+        logger.error("%s 가 없다. 먼저 분석을 돌려라.", PENDING_PATH)
+        return 1
+
+    data = json.loads(PENDING_PATH.read_text(encoding="utf-8"))
+    items = data.get("items", [])
+    if not items:
+        logger.error("후보가 비어 있다.")
+        return 1
+
+    total = len(items)
+    logger.info("전체 실행: %d건 (%s)", total, data.get("date", "?"))
+    send_telegram(
+        f"🚀 전체 {total}건 구현 시작\n\n"
+        + "\n".join(f"{i+1}. {ko(it, 'title')}" for i, it in enumerate(items))
+        + "\n\n항목마다 구현 → 리뷰 → 승인되면 push 합니다.\n"
+          "하나가 실패해도 나머지는 계속합니다.",
+        markdown=False,
+    )
+
+    results = []
+    for idx, item in enumerate(items, 1):
+        logger.info("[%d/%d] %s", idx, total, item.get("title", "?"))
+        try:
+            # 매 항목마다 새 스냅샷 — 직전 항목이 같은 파일을 바꿨을 수 있다.
+            ok = _carry_out(item, items, snapshot_codebase())
+        except Exception as e:
+            # ⚠️ 여기서 터지면 남은 항목이 전부 날아간다. 한 건의 사고가
+            #    나머지를 막지 않게 잡아서 기록만 하고 계속 간다.
+            logger.error("[%d/%d] 예외로 중단됨: %s", idx, total, e)
+            ok = False
+        results.append((idx, item, ok))
+
+    done = [r for r in results if r[2]]
+    failed = [r for r in results if not r[2]]
+
+    lines = [f"🏁 전체 실행 끝 — 성공 {len(done)} / 실패 {len(failed)} (총 {total})", ""]
+    for idx, item, ok in results:
+        lines.append(f"{'✅' if ok else '⚠️'} {idx}. {ko(item, 'title')}")
+    if failed:
+        lines += [
+            "",
+            "실패한 항목은 저장소에 남지 않았습니다(롤백).",
+            "원장에도 안 들어가니 다음 분석에서 다시 올라옵니다.",
+        ]
+    send_telegram("\n".join(lines), markdown=False)
+    logger.info("전체 실행 완료: 성공 %d, 실패 %d", len(done), len(failed))
+
+    # 하나라도 실패하면 0 이 아니다 — 스케줄러·셸이 종료코드로 알아챌 수 있게.
+    return 0 if not failed else 1
+
+
 def run_reject(number: int, note: str) -> int:
     """pending.json 의 N 번 항목을 '다시 제안하지 말 것' 으로 원장에 박는다.
 
@@ -1005,9 +1079,15 @@ def run_reject(number: int, note: str) -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if args and args[0] == "--implement-all":
+        return run_implement_all()
     if args and args[0] == "--implement":
+        # `--implement all` 도 받는다 — 버튼 콜백이 soda-implement:all 이라
+        #  그대로 번역하면 이 꼴이 되기 쉽다.
+        if len(args) >= 2 and args[1].lower() == "all":
+            return run_implement_all()
         if len(args) < 2 or not args[1].isdigit():
-            logger.error("사용법: daily_improve.py --implement <번호>")
+            logger.error("사용법: daily_improve.py --implement <번호|all>")
             return 2
         return run_implement(int(args[1]))
     if args and args[0] == "--reject":
