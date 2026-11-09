@@ -26,6 +26,40 @@ REVIEW_FEEDBACK_LIMIT = 3000
 REVIEW_BACKEND = os.environ.get("SODA_REVIEW_BACKEND", "claude").strip().lower()
 REVIEW_MODEL = os.environ.get("SODA_REVIEW_MODEL", "claude-opus-5-5").strip()
 
+# "blocker" 바로 앞에 올 수 있는 부정 표현. 리뷰어가 **없다고 말한** 문장을
+# 선언으로 오인하지 않기 위한 목록이다. 관사·복수·수량 표현을 사이에 허용한다
+# (no blocker / no blockers / found no blocking issues / not a blocker /
+#  zero blockers / without any blockers / there are no remaining blockers).
+_NEGATION_BEFORE_BLOCKER = re.compile(
+    r"\b(?:no|not|non|none|without|zero|free\s+of|lack\s+of|aren'?t|isn'?t|"
+    r"didn'?t\s+find|found\s+no|see\s+no|have\s+no|there\s+(?:is|are)\s+no)\b"
+    r"(?:\s+(?:a|an|any|the|other|more|remaining|further|real|actual|major|"
+    r"critical|obvious|apparent|additional|new)\b)*"
+    r"\s*$",
+    re.IGNORECASE,
+)
+
+
+def _has_unnegated_blocker(text: str) -> bool:
+    """'BLOCKER' 가 **선언으로** 쓰였는지. 부정된 언급뿐이면 False.
+
+    머지 게이트라서 판단을 느슨하게 할 수 없다. 그래서 반대로 간다 —
+    부정어가 바로 앞에 붙은 언급만 제외하고, **부정되지 않은 언급이 하나라도
+    있으면 True**(=반려). 애매하면 반려 쪽이다.
+    """
+    for m in re.finditer(r"\bBLOCKERS?\b", text, re.IGNORECASE):
+        before = text[:m.start()]
+        # 같은 문장 안의 부정만 본다. 앞 문장의 'no' 가 넘어오면 안 된다.
+        sentence_start = max(
+            before.rfind("."), before.rfind("!"), before.rfind("?"),
+            before.rfind("\n"), before.rfind(":"), before.rfind(";"),
+        )
+        clause = before[sentence_start + 1:]
+        if not _NEGATION_BEFORE_BLOCKER.search(clause):
+            return True
+    return False
+
+
 class Qwen38Reviewer:
     """Qwen 3.8-backed automatic code reviewer and self-healing engine (Ralph-Loop)."""
 
@@ -285,8 +319,18 @@ When in doubt, approve. A merely imperfect change that works is APPROVED."""
 
         text = review_result.strip()
 
-        # BLOCKER 가 하나라도 선언됐으면 무조건 반려.
-        if re.search(r"\bBLOCKER\b", text, re.IGNORECASE):
+        # BLOCKER 가 하나라도 **선언**됐으면 무조건 반려.
+        #
+        # ⚠️ 예전엔 `\bBLOCKER\b` 단순 매치였다. 그래서 리뷰어가
+        #    "found no blocker" / "No blockers found" 처럼 **없다고 말한 문장**도
+        #    선언으로 읽어 멀쩡한 변경을 반려했다(2026-11-09 실행에서 실측 —
+        #    구현+리뷰 한 사이클을 헛썼다. 운이 나쁘면 max_attempts 를 다 소진해
+        #    통과할 변경이 실패로 끝난다).
+        #
+        #    그렇다고 매치를 느슨하게 풀면 안 된다 — 여긴 머지 게이트다.
+        #    그래서 **부정어가 앞에 붙은 언급만** 선언에서 제외하고,
+        #    부정되지 않은 언급이 하나라도 있으면 그대로 반려한다(fail-closed).
+        if _has_unnegated_blocker(text):
             return False
 
         # 'NOT APPROVED' 류가 부분 문자열로 통과하는 걸 막는다.

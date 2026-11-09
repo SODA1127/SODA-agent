@@ -48,6 +48,46 @@ def test_rejected_verdicts(review):
     assert Qwen38Reviewer.is_approved(review) is False
 
 
+@pytest.mark.parametrize(
+    "review",
+    [
+        # ⚠️ 2026-11-09 실측: 리뷰어가 "없다" 고 말한 문장이 선언으로 읽혀
+        #    멀쩡한 변경이 반려됐다. 구현+리뷰 한 사이클을 헛쓴다.
+        "I've checked the diff and found no blocker.",
+        "No blockers found.",
+        "There are no remaining blockers.",
+        "The diff is free of blockers.",
+        "I didn't find any blockers.",
+        "Zero blockers.",
+        "This is not a blocker.",
+        "I see no critical blockers here.",
+    ],
+)
+def test_negated_blocker_mention_is_not_a_declaration(review):
+    from core.reviewer import _has_unnegated_blocker
+
+    assert _has_unnegated_blocker(review) is False
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        "BLOCKER",
+        "BLOCKER\n- Problem: NameError",
+        "**BLOCKER**",
+        "This is a BLOCKER: the file is truncated.",
+        "I found a blocker in get_git_diff.",
+        "There are 2 blockers.",
+        # 한 문장에서 없다고 해도 **다른 문장에 선언이 있으면** 반려다.
+        "No blockers in file A. BLOCKER in file B.",
+    ],
+)
+def test_unnegated_blocker_still_rejects(review):
+    from core.reviewer import _has_unnegated_blocker
+
+    assert _has_unnegated_blocker(review) is True
+
+
 def test_blocker_anywhere_rejects_even_after_approved_line():
     # 승인 줄이 먼저 나와도 BLOCKER 가 선언됐으면 반려한다.
     review = "APPROVED\n\nBLOCKER\n- Problem: actually this crashes"
