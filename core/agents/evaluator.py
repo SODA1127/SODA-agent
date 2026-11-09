@@ -70,9 +70,15 @@ Does this implementation fully satisfy every success criterion?"""
 
         try:
             response = self.execute(prompt=prompt, system_prompt=system_prompt)
-            return TypedResult.ok(self._parse(response))
         except Exception as e:
             return TypedResult.fail(f"Evaluation failed: {e}")
+
+        # BaseAgent.execute never raises; backend failures come back as error strings
+        # (e.g. '[Evaluator] lm_studio error: ...'), so verify a verdict exists first.
+        if not re.search(r"RESULT:\s*\w+", response, re.IGNORECASE):
+            return TypedResult.fail(f"Evaluator returned no verdict: {response[:300]}")
+
+        return TypedResult.ok(self._parse(response))
 
     def _parse(self, text: str) -> EvaluationResult:
         # Parse RESULT line — explicit matching, not just bool(search)
