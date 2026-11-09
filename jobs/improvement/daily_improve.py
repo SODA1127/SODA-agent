@@ -72,6 +72,13 @@ PENDING_PATH = Path(__file__).parent / "pending.json"
 # 1 이면 옛 동작으로 돌아간다 — 분석 직후 승인 없이 구현·푸시.
 AUTO_IMPLEMENT = os.environ.get("SODA_AUTO_IMPLEMENT", "0").strip() in ("1", "true", "yes")
 
+# 1 이면 리뷰어 **모듈을 import 할 수 없을 때에 한해** 리뷰 없는 단일 구현으로
+# 내려간다. 기본은 0 — 리뷰 없이는 커밋하지 않는다. recursive_improve 가 실행 중
+# 예외를 내는 경우에는 이 플래그와 무관하게 절대 폴백하지 않는다.
+ALLOW_UNREVIEWED_FALLBACK = os.environ.get(
+    "SODA_ALLOW_UNREVIEWED_FALLBACK", "0"
+).strip().lower() in ("1", "true", "yes")
+
 # 이미 적용했거나 사람이 반려한 항목의 원장(ledger). 분석 프롬프트에 그대로 실린다.
 LEDGER_PATH = Path(__file__).parent / "applied.json"
 
@@ -839,7 +846,19 @@ def write_journal(items: list[dict], chosen: dict, success: bool):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
-    """고른 항목 하나를 구현 → 리뷰 → 커밋/푸시 → 일지 → 알림."""
+    """고른 항목 하나를 구현 → 리뷰 → 커밋/푸시 → 일지 → 알림.
+
+    ⚠️ **리뷰 없는 커밋은 없다.** 예전엔 reviewer import 와 recursive_improve 를
+       하나의 `except Exception` 으로 묶고, 어떤 예외든 `implement_improvement`
+       단독 호출로 폴백한 뒤 곧장 git_commit_push 로 갔다. 그런데 call_claude 는
+       모든 백엔드가 실패하면 RuntimeError 를 던지고, recursive_improve 의 finally
+       가 롤백한 뒤 그 예외가 여기까지 올라온다 — 그러면 롤백된 자리에서
+       **검토 없는 재작성을 다시 돌려 커밋**했다. 이제:
+
+         - ImportError (리뷰어 모듈 자체가 없음) 만 폴백 대상이고, 그마저도
+           SODA_ALLOW_UNREVIEWED_FALLBACK=1 일 때만 허용한다.
+         - recursive_improve 가 던진 예외는 기록하고 success=False 로 끝낸다.
+    """
     today = datetime.now().strftime("%m/%d")
 
     logger.info(
@@ -847,13 +866,36 @@ def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
         CODING_MODEL, REVIEW_MODEL_LABEL, chosen["title"],
     )
     sys.path.insert(0, str(REPO_DIR))
+
+    success = False
     try:
         from core.reviewer import Qwen38Reviewer
-        reviewer = Qwen38Reviewer(REPO_DIR)
-        success = reviewer.recursive_improve(chosen, snapshot, implement_improvement)
-    except Exception as e:
-        logger.warning("⚠️ [Ralph-Loop] 로더 오류 (%s). 기본 단일 구현으로 진행합니다.", e)
-        success = implement_improvement(chosen, snapshot)
+    except ImportError as e:
+        if ALLOW_UNREVIEWED_FALLBACK:
+            logger.warning(
+                "⚠️ [Ralph-Loop] 리뷰어를 불러오지 못했다 (%s). "
+                "SODA_ALLOW_UNREVIEWED_FALLBACK=1 이라 리뷰 없는 단일 구현으로 진행한다.", e,
+            )
+            try:
+                success = implement_improvement(chosen, snapshot)
+            except Exception as impl_err:
+                logger.error("⚠️ 단일 구현 중 예외 — 커밋하지 않는다: %s", impl_err)
+                success = False
+        else:
+            logger.error(
+                "⚠️ [Ralph-Loop] 리뷰어를 불러오지 못했다 (%s). "
+                "리뷰 없이는 커밋하지 않는다 (허용하려면 SODA_ALLOW_UNREVIEWED_FALLBACK=1).", e,
+            )
+            success = False
+    else:
+        try:
+            reviewer = Qwen38Reviewer(REPO_DIR)
+            success = bool(reviewer.recursive_improve(chosen, snapshot, implement_improvement))
+        except Exception as e:
+            # recursive_improve 의 finally 가 이미 롤백했다. 여기서 다시 구현하지
+            # 않는다 — 검토 없는 변경이 커밋되는 경로가 된다.
+            logger.error("⚠️ [Ralph-Loop] 리뷰 루프 예외 (%s) — 커밋하지 않는다.", e)
+            success = False
 
     pushed = git_commit_push(chosen["title"], chosen["file"]) if success else False
     write_journal(items, chosen, success and pushed)
