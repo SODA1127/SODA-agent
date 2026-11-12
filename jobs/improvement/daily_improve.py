@@ -410,6 +410,15 @@ def call_claude(system: str, user: str, model: str | None = None) -> str:
         # 계정 한도다. 다른 모델로 재시도하는 건 순수한 낭비다 — 건너뛴다.
         logger.warning("[Claude CLI] %s: %s — 모델 교체 재시도 생략", wanted, e)
         exhausted = True
+    except subprocess.TimeoutExpired as e:
+        # ⚠️ 타임아웃은 "이 모델명을 쓸 수 없다" 가 아니라 "이 프롬프트가 느리다" 다.
+        #    기본 모델로 같은 프롬프트를 다시 보내면 LLM_TIMEOUT 만큼을 또 태운다.
+        #    기본 모델 재시도는 건너뛰고 Gemini/Qwen 폴백으로 바로 간다.
+        logger.warning(
+            "[Claude CLI] %s 타임아웃 (%s초) — 기본 모델 재시도 생략: %s",
+            wanted, e.timeout, e,
+        )
+        exhausted = True
     except Exception as e:
         logger.warning("[Claude CLI] %s 실패: %s", wanted, e)
 
@@ -1183,7 +1192,7 @@ def _install_signal_handlers():
     ⚠️ 파이썬 기본 동작은 SIGTERM 을 받으면 **finally 를 안 태우고** 죽는다.
        크론(openclaw)은 시간이 넘으면 이 스크립트를 그렇게 끊는데, 그러면
        reviewer 의 롤백 finally 가 안 돌아 **검토도 승인도 안 된 변경이 저장소에
-       그대로 남는다.** 2026-09-13 에 그 상태로 8줄이 남는 걸 확인했다.
+       그대로 남는다.** 2026-09-13 에 그 상태로 8줄이 남는 걸 으로 확인했다.
        SystemExit 으로 바꾸면 스택이 풀리면서 롤백이 돈다.
     """
     import signal
