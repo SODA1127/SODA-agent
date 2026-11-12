@@ -1,9 +1,40 @@
 import os
 import time
+import socket
 import logging
 import functools
+import urllib.error
 import requests
 from typing import Dict, Optional, Any, Tuple, Type
+
+try:
+    import anthropic as _anthropic
+    # APITimeoutError is a subclass of APIConnectionError; listed for clarity.
+    ANTHROPIC_TRANSIENT_ERRORS: Tuple[Type[Exception], ...] = (
+        _anthropic.APIConnectionError,
+        _anthropic.RateLimitError,
+        _anthropic.InternalServerError,
+        _anthropic.APITimeoutError,
+    )
+except ImportError:  # anthropic SDK is optional; only needed for the claude backend
+    ANTHROPIC_TRANSIENT_ERRORS = ()
+
+# HTTPError is a subclass of URLError, so it is covered here too. Whether a
+# given HTTPError is actually transient (429 / >=500) is decided at raise time
+# inside _execute_gemini; 4xx errors are returned as strings and never raised.
+GEMINI_TRANSIENT_ERRORS: Tuple[Type[Exception], ...] = (
+    urllib.error.URLError,
+    socket.timeout,
+    TimeoutError,
+)
+
+# Everything a backend may deliberately re-raise so @with_retry can see it.
+# execute() converts these to strings once retries are exhausted.
+TRANSIENT_BACKEND_ERRORS: Tuple[Type[Exception], ...] = (
+    (requests.exceptions.RequestException,)
+    + ANTHROPIC_TRANSIENT_ERRORS
+    + GEMINI_TRANSIENT_ERRORS
+)
 
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-4-6"
 
@@ -180,7 +211,7 @@ class BaseAgent:
     @prune_chars(max_chars=24000)
     @check_context_window(max_tokens=8192)
     def execute(self, prompt: str, system_prompt: str, context: Optional[Dict] = None) -> str:
-        # ⚠️ 백엔드는 네트워크 예외를 **일부러 위로 던진다** — 안 그러면
+        # ⚠️ 백엔드는 일시적 네트워크/API 예외를 **일부러 위로 던진다** — 안 그러면
         #    @with_retry 가 잡을 게 없어 재시도가 돌지 않는다. 재시도까지 전부
         #    실패한 뒤에야 여기서 문자열로 바꾼다. 호출부 계약은 그대로다:
         #    execute() 는 예외를 던지지 않고 항상 문자열을 준다.
@@ -190,7 +221,7 @@ class BaseAgent:
             if self.backend == "gemini":
                 return self._execute_gemini(prompt, system_prompt)
             return self._execute_lm_studio(prompt, system_prompt)
-        except requests.exceptions.RequestException as e:
+        except TRANSIENT_BACKEND_ERRORS as e:
             logger.error("[%s] %s 백엔드 호출이 재시도까지 모두 실패했다: %s",
                          self.name, self.backend, e)
             return f"[{self.name}] {self.backend} error: {e}"
@@ -233,10 +264,13 @@ class BaseAgent:
         except (KeyError, IndexError, TypeError) as e:
             return f"[{self.name}] LM Studio malformed response: {e}"
 
-    @with_retry(max_attempts=3, backoff_base=2.0)
+    @with_retry(max_attempts=3, backoff_base=2.0, retriable=ANTHROPIC_TRANSIENT_ERRORS)
     def _execute_claude(self, prompt: str, system_prompt: str) -> str:
         model = self.model if self.model.startswith("claude") else CLAUDE_DEFAULT_MODEL
         logger.info("[%s] Claude API (%s)...", self.name, model)
+        # ⚠️ 일시적 SDK 에러(연결/레이트리밋/5xx/타임아웃)는 **다시 던져야**
+        #    @with_retry 가 재시도한다. 나머지(인증, 잘못된 요청 등)는 재시도해도
+        #    소용없으므로 문자열로 바꾼다.
         try:
             client = self._get_claude_client()
             message = client.messages.create(
@@ -248,15 +282,16 @@ class BaseAgent:
             usage = message.usage
             logger.info("[%s] Tokens: %d in, %d out", self.name, usage.input_tokens, usage.output_tokens)
             return message.content[0].text
+        except ANTHROPIC_TRANSIENT_ERRORS:
+            raise
         except Exception as e:
             return f"[{self.name}] Claude API error: {e}"
 
-    @with_retry(max_attempts=3, backoff_base=2.0)
+    @with_retry(max_attempts=3, backoff_base=2.0, retriable=GEMINI_TRANSIENT_ERRORS)
     def _execute_gemini(self, prompt: str, system_prompt: str) -> str:
         """Gemini API 직접 REST 호출 (google.genai SDK 불필요)."""
         import json
         import urllib.request
-        import urllib.error
 
         api_key = os.environ.get("GEMINI_API_KEY", "")
         if not api_key:
@@ -283,6 +318,9 @@ class BaseAgent:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        # ⚠️ 일시적 실패(URLError, 소켓 타임아웃, HTTP 429/5xx)는 다시 던져서
+        #    @with_retry 가 재시도하게 한다. 그 외 4xx 등은 문자열로 반환한다.
+        #    HTTPError 는 URLError 의 하위 클래스이므로 반드시 먼저 처리한다.
         try:
             with urllib.request.urlopen(req, timeout=180) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -291,7 +329,11 @@ class BaseAgent:
                 logger.info("[%s] Gemini (%s) — %d chars returned", self.name, model_name, len(text))
                 return text
         except urllib.error.HTTPError as e:
+            if e.code == 429 or e.code >= 500:
+                raise
             return f"[{self.name}] Gemini HTTP {e.code}: {e.read().decode('utf-8')}"
+        except GEMINI_TRANSIENT_ERRORS:
+            raise
         except Exception as e:
             return f"[{self.name}] Gemini error: {e}"
 
