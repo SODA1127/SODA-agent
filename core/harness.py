@@ -123,6 +123,9 @@ class Harness:
 
             for attempt in range(1, self.max_retries + 1):
                 result.attempts = attempt
+                # 이전 시도의 평가가 이번 시도의 구현과 짝지어지지 않도록 초기화
+                evaluation = None
+                result.evaluation = None
 
                 # Generate
                 self.state = HarnessState.GENERATING
