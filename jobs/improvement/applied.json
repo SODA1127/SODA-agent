@@ -96,6 +96,30 @@
       "title": "Commit only the improved file, and put a timeout on git push",
       "file": "jobs/improvement/daily_improve.py",
       "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-12",
+      "title": "Make @with_retry actually retry transient Claude/Gemini failures",
+      "file": "core/agents/base.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-12",
+      "title": "Harden Skill._load_config against unreadable or non-mapping config.yaml",
+      "file": "core/skill_manager.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-12",
+      "title": "Don't retry the same prompt on the default model after a claude CLI timeout",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-12",
+      "title": "Reset the evaluation each Harness attempt so it never pairs with a different implementation",
+      "file": "core/harness.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
     }
   ],
   "rejected": [

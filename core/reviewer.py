@@ -1,3 +1,12 @@
+# ⚠️ 이 머신의 `python3` 는 3.9 다. `int | None` 같은 PEP 604 표기는 3.10+ 라
+#    런타임에 TypeError 가 난다. 이 파일은 89·124·160행에서 그 표기를 쓰는데,
+#    89행은 **클래스 본문의 메서드 시그니처**라 import 가 아니라 `class` 문이
+#    실행되는 순간 터진다. 그래서 daily_improve 가 `from core.reviewer import ...`
+#    를 하는 _carry_out 안에서야 죽었고, 구현 5건이 전부 같은 예외로 실패했다
+#    (2026-11-12). annotations 를 지연 평가로 바꿔 3.9 에서도 뜨게 한다.
+#    daily_improve.py 도 같은 이유로 이 import 를 들고 있다.
+from __future__ import annotations
+
 import logging
 import os
 import subprocess
