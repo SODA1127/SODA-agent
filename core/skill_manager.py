@@ -22,15 +22,34 @@ class Skill:
         self.skill_md = self._load_skill_md()
 
     def _load_config(self) -> Dict:
+        # ⚠️ config.yaml 은 exists() 를 통과해도 읽기가 실패할 수 있다 — 권한 없음,
+        #    깨진 심볼릭 링크, UTF-8 이 아닌 바이트. 또 파싱이 성공해도 최상위가
+        #    매핑이 아닐 수 있다(문자열, 리스트). 그러면 validate() 의
+        #    self.config.get(...) 이 AttributeError 로 터진다.
+        #    Skill() 은 discover_skills 의 try 밖에서 만들어지므로 스킬 하나 때문에
+        #    **나머지 멀쩡한 스킬의 발견까지 전부 중단된다.**
+        #    어느 경우든 경고만 남기고 빈 설정으로 취급한다.
+        #
+        #    인코딩도 못 박는다. 기본값은 로케일을 타서 같은 파일이 환경에 따라
+        #    다르게 읽힌다.
         config_path = self.path / "config.yaml"
-        if config_path.exists():
-            try:
-                with open(config_path, "r") as f:
-                    return yaml.safe_load(f) or {}
-            except yaml.YAMLError as e:
-                logger.warning("Failed to parse %s: %s", config_path, e)
-                return {}
-        return {}
+        if not config_path.exists():
+            return {}
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
+            logger.warning("Failed to read %s: %s", config_path, e)
+            return {}
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            logger.warning(
+                "Ignoring %s: top-level must be a mapping, got %s",
+                config_path, type(data).__name__,
+            )
+            return {}
+        return data
 
     def _load_skill_md(self) -> str:
         # ⚠️ 옆의 _load_config 는 실패를 잡아 경고만 남기는데 여기는 맨몸이었다.
@@ -113,7 +132,7 @@ class SkillManager:
         return self.skills.get(name)
 
     def list_skills(self) -> List[str]:
-        """Return a sorted list of loaded skill names."""
+        """Return a sorted list of loaded skills names."""
         return sorted(self.skills.keys())
 
     def get_by_category(self, category: str) -> List[Skill]:
