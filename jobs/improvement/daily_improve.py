@@ -44,6 +44,7 @@ from __future__ import annotations
 #   다시 인증서 오류가 나면 검증을 끄지 말고 certifi 를 갱신할 것:
 #       python3 -m pip install --upgrade certifi
 
+import fcntl
 import logging
 import os
 import ssl
@@ -68,6 +69,13 @@ WAIT_MINUTES = int(os.environ.get("SODA_WAIT_MINUTES", "30"))  # 사용자 답�
 
 # 제안 단계가 남기고 구현 단계가 읽는 후보 목록.
 PENDING_PATH = Path(__file__).parent / "pending.json"
+
+# 구현 실행을 직렬화하는 락 파일. 같은 워크트리를 두 프로세스가 동시에 재작성·
+# 롤백·커밋하면 서로의 변경을 지우거나 뒤섞는다.
+IMPLEMENT_LOCK_PATH = Path(__file__).parent / ".implement.lock"
+
+# 다른 구현이 이미 돌고 있을 때의 종료 코드. 1(실패)·2(사용법 오류)와 구분한다.
+EXIT_BUSY = 3
 
 # 1 이면 옛 동작으로 돌아간다 — 분석 직후 승인 없이 구현·푸시.
 AUTO_IMPLEMENT = os.environ.get("SODA_AUTO_IMPLEMENT", "0").strip() in ("1", "true", "yes")
@@ -870,6 +878,51 @@ def write_journal(items: list[dict], chosen: dict, success: bool):
         )
 
 
+# ── Implement lock ────────────────────────────────────────────────────────────
+
+# 락을 쥔 파일 객체. **프로세스가 끝날 때까지 열어 둔다.** 닫거나 GC 되면 flock 이
+# 풀려서 직렬화가 조용히 사라진다. 그래서 모듈 전역에 붙잡아 둔다.
+_implement_lock_file = None
+
+
+def acquire_implement_lock() -> bool:
+    """구현 락을 non-blocking 으로 잡는다. 잡았으면 True, 이미 누가 쥐고 있으면 False.
+
+    ⚠️ 왜 필요한가
+       `--implement` 는 같은 워크트리의 파일을 통째로 다시 쓰고, 리뷰가 반려하면
+       롤백하고, 승인되면 커밋·푸시한다. 두 실행이 겹치면 한쪽의 롤백이 다른 쪽의
+       재작성을 지우거나, 커밋에 서로의 변경이 뒤섞인다. 버튼을 두 번 누르거나
+       크론과 수동 실행이 겹치면 실제로 일어날 수 있다.
+
+    같은 프로세스에서 이미 잡았다면 다시 잡지 않고 True 를 돌려준다 — flock 은
+    파일 기술자(open file description) 단위라서, 같은 프로세스가 새로 열어 다시
+    잠그려 하면 **자기 자신과 충돌**한다.
+
+    락이 BlockingIOError 가 아닌 이유로 실패하면(권한 등) 그대로 올려 보낸다.
+    """
+    global _implement_lock_file
+    if _implement_lock_file is not None:
+        return True
+
+    lock_file = open(IMPLEMENT_LOCK_PATH, "a+")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_file.close()
+        logger.error(
+            "다른 구현이 이미 실행 중이다 (%s) — 워크트리를 건드리지 않고 끝낸다.",
+            IMPLEMENT_LOCK_PATH,
+        )
+        send_telegram("another implementation is already running", markdown=False)
+        return False
+    except Exception:
+        lock_file.close()
+        raise
+
+    _implement_lock_file = lock_file
+    return True
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def _carry_out(chosen: dict, items: list[dict], snapshot: str) -> bool:
@@ -998,6 +1051,10 @@ def run_proposal() -> int:
 
     if AUTO_IMPLEMENT:
         logger.warning("SODA_AUTO_IMPLEMENT=1 — 승인 없이 자동 구현으로 진행한다.")
+        # 워크트리를 건드리기 전에 락부터. 다른 구현이 돌고 있으면 후보 목록만
+        # 남기고 물러난다.
+        if not acquire_implement_lock():
+            return EXIT_BUSY
         easy = [i for i in items if i.get("difficulty") == "easy"]
         chosen = easy[0] if easy else items[0]
         send_telegram(f"⏰ 자동 실행 모드\n{chosen['title']}", markdown=False)
@@ -1146,18 +1203,25 @@ def run_reject(number: int, note: str) -> int:
     return 0
 
 
-def main() -> int:
-    args = sys.argv[1:]
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
     if args and args[0] == "--implement-all":
+        # 워크트리를 건드리는 모든 구현 경로는 락 뒤에서만 돈다.
+        if not acquire_implement_lock():
+            return EXIT_BUSY
         return run_implement_all()
     if args and args[0] == "--implement":
         # `--implement all` 도 받는다 — 버튼 콜백이 soda-implement:all 이라
         #  그대로 번역하면 이 꼴이 되기 쉽다.
         if len(args) >= 2 and args[1].lower() == "all":
+            if not acquire_implement_lock():
+                return EXIT_BUSY
             return run_implement_all()
         if len(args) < 2 or not args[1].isdigit():
             logger.error("사용법: daily_improve.py --implement <번호|all>")
             return 2
+        if not acquire_implement_lock():
+            return EXIT_BUSY
         return run_implement(int(args[1]))
     if args and args[0] == "--reject":
         if len(args) < 2 or not args[1].isdigit():
