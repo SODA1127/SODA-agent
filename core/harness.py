@@ -182,8 +182,14 @@ class Harness:
             result.log = self._messages
             return TypedResult.fail(str(e))
 
-        self.state = HarnessState.DONE
-        result.state = HarnessState.DONE
+        if passed:
+            final_state = HarnessState.DONE
+        else:
+            final_state = HarnessState.FAILED
+            self._log(f"❌ Sprint failed: no attempt passed evaluation ({result.attempts} attempt(s))")
+
+        self.state = final_state
+        result.state = final_state
         result.log = self._messages
         return TypedResult.ok(result)
 
