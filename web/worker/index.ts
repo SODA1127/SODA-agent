@@ -32,9 +32,35 @@ const MIN_RUNNER_TOKEN_CHARS = 32
 
 const MAX_LOGIN_BODY = 4096
 
-/** Files the login screen needs before the user is signed in (the whole SPA bundle is one app). */
-function isPublicAsset(pathname: string): boolean {
-  return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/robots.txt'
+/**
+ * Files served before sign-in: the SPA bundle (the login screen is part of it) and what a
+ * browser fetches without cookies to install the app (manifest, icons, service worker).
+ * Exact names only; anything else is the login shell.
+ */
+const PUBLIC_FILES: Record<string, Record<string, string>> = {
+  '/robots.txt': {},
+  '/favicon.svg': { 'content-type': 'image/svg+xml' },
+  '/favicon-32.png': { 'content-type': 'image/png' },
+  '/apple-touch-icon.png': { 'content-type': 'image/png' },
+  '/icons/icon-192.png': { 'content-type': 'image/png' },
+  '/icons/icon-512.png': { 'content-type': 'image/png' },
+  '/icons/icon-maskable-512.png': { 'content-type': 'image/png' },
+  '/manifest.webmanifest': { 'content-type': 'application/manifest+json; charset=utf-8' },
+  // Browsers check the worker script on every navigation; never let a cache pin an old one.
+  '/sw.js': {
+    'content-type': 'text/javascript; charset=utf-8',
+    'cache-control': 'no-cache',
+    'service-worker-allowed': '/',
+  },
+}
+
+/** Hashed build output: /assets/<name>-<hash>.<ext>, no subfolders. */
+const BUNDLE_ASSET = /^\/assets\/[A-Za-z0-9._-]+\.(?:js|css|woff2?|png|svg|webp)$/
+
+export function publicFileHeaders(pathname: string): Record<string, string> | undefined {
+  if (Object.hasOwn(PUBLIC_FILES, pathname)) return PUBLIC_FILES[pathname]
+  if (BUNDLE_ASSET.test(pathname) && !pathname.includes('..')) return {}
+  return undefined
 }
 
 /**
@@ -49,7 +75,8 @@ export function contentSecurityPolicy(origin?: string): string {
   }
   return (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-    `connect-src ${connect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`
+    `connect-src ${connect}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; ` +
+    "form-action 'self'"
   )
 }
 
@@ -88,6 +115,10 @@ export async function verifyRunnerToken(header: string | null, secret: string | 
   const m = /^Bearer ([\x21-\x7e]{1,512})$/.exec(header)
   if (!m) return false
   return timingSafeEqual(await sha256(m[1]), await sha256(secret))
+}
+
+function isHtml(res: Response): boolean {
+  return (res.headers.get('content-type') ?? '').startsWith('text/html')
 }
 
 function isWebSocketUpgrade(request: Request): boolean {
@@ -218,7 +249,13 @@ export async function handle(request: Request, env: Env, nowMs = Date.now()): Pr
   if (url.pathname === '/runner/connect') return runnerConnect(request, env)
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return api(request, env, url, nowMs)
 
-  if (isPublicAsset(url.pathname) || (await isAuthenticated(request, env, nowMs))) {
+  const publicHeaders = publicFileHeaders(url.pathname)
+  if (publicHeaders && (request.method === 'GET' || request.method === 'HEAD')) {
+    const res = await env.ASSETS.fetch(request)
+    // A missing file falls back to the SPA shell (not_found_handling); keep its own type then.
+    return withHeaders(res, res.ok && !isHtml(res) ? publicHeaders : {}, url.origin)
+  }
+  if (await isAuthenticated(request, env, nowMs)) {
     // SPA fallback for unknown paths comes from `not_found_handling`.
     return withHeaders(await env.ASSETS.fetch(request), {}, url.origin)
   }

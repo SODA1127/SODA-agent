@@ -23,12 +23,29 @@ function fakeLimiter(limit = 5) {
   }
 }
 
+/** Files that exist in ./dist besides /assets/*. Anything else gets the SPA shell (not_found_handling). */
+const DIST_FILES = new Set([
+  '/robots.txt',
+  '/favicon.svg',
+  '/favicon-32.png',
+  '/apple-touch-icon.png',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/manifest.webmanifest',
+  '/sw.js',
+])
+
 function fakeAssets() {
   return {
     fetch: vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
-      const body = url.pathname.startsWith('/assets/') ? 'asset' : `<html>shell:${url.pathname}</html>`
-      return new Response(body, { headers: { 'content-type': url.pathname.startsWith('/assets/') ? 'text/javascript' : 'text/html' } })
+      if (url.pathname.startsWith('/assets/')) return new Response('asset', { headers: { 'content-type': 'text/javascript' } })
+      if (DIST_FILES.has(url.pathname)) {
+        // Like the assets binding: a generic type the Worker may correct.
+        return new Response(`file:${url.pathname}`, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'public, max-age=14400' } })
+      }
+      return new Response(`<html>shell:${url.pathname}</html>`, { headers: { 'content-type': 'text/html' } })
     }),
   }
 }
@@ -340,5 +357,72 @@ describe('entry module', () => {
       else expect(typeof value, name).toBe('function')
     }
     expect(typeof entry.RunnerHub).toBe('function')
+  })
+})
+
+describe('public files before sign-in (PWA)', () => {
+  const body = async (path: string, init: RequestInit = {}) => {
+    const res = await handle(req(path, init), env, NOW)
+    return { res, text: await res.text() }
+  }
+
+  it('serves the manifest, icons, favicons and sw.js with the right types', async () => {
+    const expected: Record<string, string> = {
+      '/manifest.webmanifest': 'application/manifest+json; charset=utf-8',
+      '/sw.js': 'text/javascript; charset=utf-8',
+      '/icons/icon-192.png': 'image/png',
+      '/icons/icon-512.png': 'image/png',
+      '/icons/icon-maskable-512.png': 'image/png',
+      '/apple-touch-icon.png': 'image/png',
+      '/favicon.svg': 'image/svg+xml',
+      '/favicon-32.png': 'image/png',
+    }
+    for (const [path, type] of Object.entries(expected)) {
+      const { res, text } = await body(path)
+      expect(text, path).toBe(`file:${path}`)
+      expect(res.headers.get('content-type'), path).toBe(type)
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    }
+  })
+
+  it('sw.js is never cached and may control the whole origin', async () => {
+    const { res } = await body('/sw.js')
+    expect(res.headers.get('cache-control')).toBe('no-cache')
+    expect(res.headers.get('service-worker-allowed')).toBe('/')
+  })
+
+  it('opens nothing else: other paths get the login shell, not the file', async () => {
+    const closed = [
+      '/icons/other.png',
+      '/icons/',
+      '/icons/icon-192.png.map',
+      '/manifest.webmanifest/x',
+      '/sw.js.map',
+      '/favicon.ico',
+      '/apple-touch-icon-precomposed.png',
+      '/assets/../index.html',
+      '/assets/sub/dir.js',
+      '/assets/index.js.map',
+      '/index.html',
+      '/.dev.vars',
+      '/wrangler.jsonc',
+    ]
+    for (const path of closed) {
+      const { res, text } = await body(path)
+      expect(text, path).toBe('<html>shell:/</html>')
+      expect(res.headers.get('cache-control'), path).toBe('no-store')
+    }
+  })
+
+  it('only GET and HEAD reach the public files', async () => {
+    const { text } = await body('/manifest.webmanifest', { method: 'POST' })
+    expect(text).toBe('<html>shell:/</html>')
+  })
+
+  it('CSP allows the same-origin worker and manifest', async () => {
+    const { res } = await body('/')
+    const csp = res.headers.get('content-security-policy')!
+    expect(csp).toContain("worker-src 'self'")
+    expect(csp).toContain("manifest-src 'self'")
   })
 })
