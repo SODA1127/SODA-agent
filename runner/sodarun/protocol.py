@@ -57,6 +57,7 @@ import re
 from typing import Any
 
 from .sessions import SESSION_ID_RE
+from .subagents import STREAM_ID_RE  # a session, or `<id>.agent.<agentId>` (view-only)
 
 MAX_FRAME_BYTES = 1024 * 1024  # the hub drops anything larger
 TARGET_FRAME_BYTES = 256 * 1024  # transcript batches are split around this size
@@ -207,7 +208,7 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(v, str):
             return None
         out[key] = v
-    if t == "history" and not (SESSION_ID_RE.match(out["sessionId"]) and 1 <= out["beforeSeq"] <= 10**12
+    if t == "history" and not (STREAM_ID_RE.match(out["sessionId"]) and 1 <= out["beforeSeq"] <= 10**12
                                and 1 <= out["limit"] <= 200):
         return None
     if t in ATTACH_COMMANDS and not UPLOAD_ID_RE.match(out["uploadId"]):
@@ -255,7 +256,7 @@ def parse_hub_message(raw: str | bytes) -> dict[str, Any] | None:
         return {"type": "catalog", "sessionId": sid} if isinstance(sid, str) and SESSION_ID_RE.match(sid) else None
     if t in ("subscribe", "unsubscribe"):
         sid = msg.get("sessionId")
-        if not isinstance(sid, str) or not SESSION_ID_RE.match(sid):
+        if not isinstance(sid, str) or not STREAM_ID_RE.match(sid):
             return None
         out: dict[str, Any] = {"type": t, "sessionId": sid}
         since = msg.get("since")
