@@ -45,8 +45,6 @@ export const CONSOLE_TAG = 'console'
 export const LIVE_TAG = 'live'
 /** An ask older than this is gone on the runner side (120 s + slack), even if the close was lost. */
 export const ASK_TTL_MS = 135_000
-/** A history request the runner never answered is forgotten after this (the console retries). */
-export const HISTORY_TIMEOUT_MS = 20_000
 /** A chat socket may ask for the `/` menu at most this often. */
 export const CATALOG_REQUEST_MS = 10_000
 const MAX_OPEN_ASKS = 50
@@ -141,8 +139,6 @@ export class RunnerHub {
   /** Last `/` menu per session. Also in storage (`catalog:<id>`, newest ids in `catalogOrder`), so it
    *  survives hibernation; this map is the warm copy. */
   private readonly catalogs = new Map<string, SlashEntry[]>()
-  /** When each chat socket last asked for a catalog (rate limit; forgotten on hibernation). */
-  private readonly catalogAsked = new WeakMap<WebSocket, number>()
   private sessions: CmuxSessionItem[] | undefined
   private projects: RepoProject[] | undefined
   private workspaces: CmuxWorkspace[] | undefined
@@ -150,8 +146,6 @@ export class RunnerHub {
   private lastSeen = 0
   private lastSeenWritten = 0
   private readonly waiting = new Map<string, { resolve: (r: CommandResult) => void; timer: ReturnType<typeof setTimeout> }>()
-  /** Older-history requests in flight: reqId → the console socket that asked (one per socket). */
-  private readonly historyReqs = new Map<string, { ws: WebSocket; at: number }>()
 
   constructor(ctx: HubState, _env?: unknown, now: () => number = Date.now) {
     this.ctx = ctx
@@ -215,20 +209,21 @@ export class RunnerHub {
     else this.historyRequest(ws, session, req)
   }
 
-  /** `{type:'history', beforeSeq, limit}` from a chat socket → the runner, with a reqId. */
-  private historyRequest(ws: WebSocket, session: string, req: { beforeSeq: number; limit: number }): void {
-    const now = this.now()
-    for (const [id, r] of this.historyReqs) {
-      if (now - r.at > HISTORY_TIMEOUT_MS) this.historyReqs.delete(id)
-      else if (r.ws === ws) return // one page at a time per socket
-    }
+  /**
+   * `{type:'history', beforeSeq, limit, clientReqId?}` from a chat socket → the runner, with a reqId.
+   * The pending reqId lives in the socket's attachment (not in memory), so the answer still finds
+   * its socket after the hub was evicted and woke up again. A newer request replaces an older one.
+   */
+  private historyRequest(ws: WebSocket, session: string, req: { beforeSeq: number; limit: number; clientReqId?: string }): void {
+    const echo = req.clientReqId ? { clientReqId: req.clientReqId } : {}
     const runner = this.runner()
     if (!runner) {
-      send(ws, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error: 'runner_offline' })
+      setHist(ws, undefined)
+      send(ws, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error: 'runner_offline', ...echo })
       return
     }
     const reqId = newReqId()
-    this.historyReqs.set(reqId, { ws, at: now })
+    setHist(ws, { reqId, at: this.now(), ...echo })
     this.toRunner(runner, { type: 'history', reqId, sessionId: session, beforeSeq: req.beforeSeq, limit: req.limit })
   }
 
@@ -238,9 +233,9 @@ export class RunnerHub {
    *  one per CATALOG_REQUEST_MS per socket. */
   private async catalogRequest(ws: WebSocket, sessionId: string): Promise<void> {
     const now = this.now()
-    const last = this.catalogAsked.get(ws)
-    if (last !== undefined && now - last < CATALOG_REQUEST_MS) return
-    this.catalogAsked.set(ws, now)
+    const last = getAttachment(ws).catalogAt
+    if (typeof last === 'number' && now - last < CATALOG_REQUEST_MS) return
+    patchAttachment(ws, { catalogAt: now })
     const stored = await this.storedCatalog(sessionId)
     if (stored) send(ws, { type: 'catalog', items: stored })
     this.toRunnerIfOnline({ type: 'catalog', sessionId })
@@ -276,13 +271,23 @@ export class RunnerHub {
 
   /** A history frame goes only to the socket that asked; it never touches the live buffer. */
   private historyAnswer(sessionId: string, events: CmuxEvent[], page: HistoryPage): void {
-    const r = this.historyReqs.get(page.reqId)
-    if (!r) return // timed out, or the hub woke from hibernation: the console asks again
-    if (page.final) this.historyReqs.delete(page.reqId)
-    if (r.ws.readyState !== OPEN || !this.ctx.getTags(r.ws).includes(sessionTag(sessionId))) return
+    const ws = this.ctx.getWebSockets(sessionTag(sessionId)).find((w) => getHist(w)?.reqId === page.reqId)
+    if (!ws) return // superseded, failed already, or the socket is gone: the console times out and retries
+    const hist = getHist(ws)!
+    if (page.final) setHist(ws, undefined)
     // The runner already split the page into frames under the size cap: forward each one as is.
     const { reqId: _reqId, ...info } = page
-    send(r.ws, { type: 'history', events, ...info })
+    send(ws, { type: 'history', events, ...info, ...(hist.clientReqId ? { clientReqId: hist.clientReqId } : {}) })
+  }
+
+  /** The runner left or reconnected: pages it was reading will never come. Tell every asker now. */
+  private failHistory(error: string): void {
+    for (const ws of this.ctx.getWebSockets(CONSOLE_TAG)) {
+      const hist = getHist(ws)
+      if (!hist) continue
+      setHist(ws, undefined)
+      send(ws, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error, ...(hist.clientReqId ? { clientReqId: hist.clientReqId } : {}) })
+    }
   }
 
   // ---- sockets --------------------------------------------------------------
@@ -351,6 +356,8 @@ export class RunnerHub {
         sendRaw(ws, PONG)
         return
       case 'hello': {
+        // A new runner connection: whatever the old one was reading for history is lost.
+        this.failHistory('runner_reconnected')
         if (msg.remote) await this.setRemote(msg.remote)
         // The runner denied every ask when the link dropped; it re-sends any that are still open.
         await this.clearAsks('runner_offline')
@@ -454,6 +461,7 @@ export class RunnerHub {
         this.broadcastAll({ type: 'runner', online: false })
         this.broadcastLive({ type: 'runner', online: false, ...(await this.remoteState()) })
         this.failWaiting('runner_offline')
+        this.failHistory('runner_offline')
         await this.clearAsks('runner_offline')
         await this.ctx.storage.put('lastSeen', Math.max(this.lastSeen, await this.storedLastSeen()))
       }
@@ -661,4 +669,42 @@ function sendRaw(ws: WebSocket, text: string): void {
   } catch {
     // The socket closed meanwhile; its close handler cleans up.
   }
+}
+
+/** Pending older-history request of a chat socket, kept in its hibernation-safe attachment. */
+interface PendingHistory {
+  reqId: string
+  at: number
+  clientReqId?: string
+}
+
+/** One attachment object per console socket, shared: `hist` (pending older page) and `catalogAt`
+ *  (last `/` menu request). Each writer merges its field in; none replaces the others. */
+interface SocketAttachment {
+  hist?: PendingHistory
+  catalogAt?: number
+}
+
+function getAttachment(ws: WebSocket): SocketAttachment {
+  try {
+    return (ws.deserializeAttachment?.() as SocketAttachment | null | undefined) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+function patchAttachment(ws: WebSocket, patch: Partial<SocketAttachment>): void {
+  try {
+    ws.serializeAttachment?.({ ...getAttachment(ws), ...patch })
+  } catch {
+    // a closed socket: nothing to keep
+  }
+}
+
+function getHist(ws: WebSocket): PendingHistory | undefined {
+  return getAttachment(ws).hist
+}
+
+function setHist(ws: WebSocket, hist: PendingHistory | undefined): void {
+  patchAttachment(ws, { hist })
 }

@@ -78,10 +78,10 @@ export class HttpApi implements ConsoleApi {
     )
   }
 
-  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean {
     const ws = this.streams.get(sessionId)
     if (!ws || ws.readyState !== WebSocket.OPEN) return false
-    ws.send(JSON.stringify({ type: 'history', beforeSeq, limit }))
+    ws.send(JSON.stringify({ type: 'history', beforeSeq, limit, ...(clientReqId ? { clientReqId } : {}) }))
     return true
   }
 

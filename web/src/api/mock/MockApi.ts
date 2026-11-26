@@ -60,6 +60,10 @@ export interface MockApiOptions {
   cmuxNoCatalog?: boolean
   /** The home cmux session gets a long transcript (history paging). */
   cmuxLongHistory?: boolean | 'sparse'
+  /** Older pages answer this much later (ms). */
+  cmuxHistoryDelayMs?: number
+  /** The next this many older-page requests are never answered (a lost reply). */
+  cmuxHistoryDrop?: number
   /** The next this many attachment uploads fail half way (`runner_error`). */
   cmuxAttachFailures?: number
 }
@@ -126,6 +130,8 @@ export class MockApi implements ConsoleApi {
       slashBusy: opts.cmuxSlashBusy,
       noCatalog: opts.cmuxNoCatalog,
       longHistory: opts.cmuxLongHistory,
+      historyDelayMs: opts.cmuxHistoryDelayMs,
+      historyDrop: opts.cmuxHistoryDrop,
       attachFailures: opts.cmuxAttachFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
@@ -282,10 +288,12 @@ export class MockApi implements ConsoleApi {
     return true
   }
 
-  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean {
     const cb = this.cmuxStreams.get(sessionId)
     if (!cb) return false
-    this.cmux.history(sessionId, beforeSeq, limit, (m) => this.cmuxStreams.get(sessionId) === cb && cb(m))
+    this.cmux.history(sessionId, beforeSeq, limit, (m) => {
+      if (this.cmuxStreams.get(sessionId) === cb) cb(m.type === 'history' && clientReqId ? { ...m, clientReqId } : m)
+    })
     return true
   }
 

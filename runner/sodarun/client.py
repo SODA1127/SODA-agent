@@ -323,18 +323,25 @@ class Runner:
 
     async def history(self, msg: dict[str, Any]) -> None:
         """An older page of a session's transcript, for the console that asked (never live frames)."""
-        sid, req = msg["sessionId"], msg["reqId"]
+        sid, req, before = msg["sessionId"], msg["reqId"], msg["beforeSeq"]
+        started = time.monotonic()
         path = await asyncio.to_thread(find_transcript, sid, self.projects_dir) if self.known(sid) else None
         if path is None:
+            log.info("history %s before=%d: no transcript", sid, before)
             frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="no_transcript")
         else:
             try:
-                page = await asyncio.to_thread(history_page, path, msg["beforeSeq"], msg["limit"], map_lines)
+                page = await asyncio.to_thread(history_page, path, before, msg["limit"], map_lines)
                 frames = history_frames(sid, req, page.events, from_seq=page.from_seq, to_seq=page.to_seq,
                                         has_more=page.has_more)
-            except OSError as e:
-                log.warning("history read failed: %s", type(e).__name__)
-                frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="read_failed")
+                log.info("history %s before=%d → lines %d-%d, %d events, %d frames, %d bytes, more=%s, %.0f ms",
+                         sid, before, page.from_seq, page.to_seq, len(page.events), len(frames),
+                         sum(len(f) for f in frames), page.has_more, (time.monotonic() - started) * 1000)
+            except Exception as e:  # noqa: BLE001 - the console must always get an answer
+                log.warning("history %s before=%d failed: %s", sid, before, type(e).__name__)
+                frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=True, error="read_failed")
+        if self.ws is None:
+            log.info("history %s before=%d: hub gone before the answer", sid, before)
         for frame in frames:
             await self.send(frame)
 

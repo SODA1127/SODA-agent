@@ -95,7 +95,7 @@ export interface ConsoleApi {
    * Asks the open stream of `sessionId` for the lines before `beforeSeq` (≤ 200). The answer comes
    * on that stream as `{type:'history', …}` frames. False when the stream is not open.
    */
-  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean
   /** Asks for the session's `/` menu on its open stream (it arrives as a `catalog` frame). False when no stream is open. */
   requestCmuxCatalog(sessionId: string): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>

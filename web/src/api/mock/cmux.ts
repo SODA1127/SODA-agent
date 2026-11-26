@@ -211,6 +211,8 @@ export interface MockCmuxOptions {
   noCatalog?: boolean
   /** The home session gets a long transcript (about 1 300 lines) for paging back through history. */
   longHistory?: boolean | 'sparse'
+  historyDelayMs?: number
+  historyDrop?: number
   /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
   attachFailures?: number
 }
@@ -363,6 +365,7 @@ export class MockCmux {
   /** Sessions with a mock panel (/status …) open in the terminal. */
   private readonly panelOpen = new Set<string>()
   private attachFailures: number
+  private historyDrop: number
   private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
@@ -375,6 +378,7 @@ export class MockCmux {
     this.sendFailures = opts.sendFailures ?? 0
     this.slashBusy = opts.slashBusy ?? 0
     this.attachFailures = opts.attachFailures ?? 0
+    this.historyDrop = opts.historyDrop ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
@@ -904,6 +908,10 @@ export class MockCmux {
   /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
   history(id: string, beforeSeq: number, limit: number, cb: (m: CmuxStreamMessage) => void): void {
     const rec = this.records.get(id)
+    if (this.historyDrop > 0) {
+      this.historyDrop -= 1 // the reply is lost (hub evicted, runner reconnected …)
+      return
+    }
     this.later(() => {
       if (!rec) {
         cb({ type: 'history', events: [], fromSeq: 1, toSeq: 0, hasMore: false, final: true, error: 'no_transcript' })
@@ -913,7 +921,7 @@ export class MockCmux {
       const first = Math.max(1, last - Math.min(limit, 200) + 1)
       const events = rec.events.filter((e) => e.seq >= first && e.seq <= last && e.kind !== 'tasks') // history, not state
       cb({ type: 'history', events: structuredClone(events), fromSeq: first, toSeq: last, hasMore: first > 1, final: true })
-    }, Math.max(this.opts.latency, 350 / this.opts.speed))
+    }, (this.opts.historyDelayMs ?? 0) + Math.max(this.opts.latency, 350 / this.opts.speed))
   }
 
   /** Drops every open cmux stream for `ms`. */

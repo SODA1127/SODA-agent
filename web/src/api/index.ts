@@ -45,7 +45,8 @@ export class CompositeApi implements ConsoleApi {
   readCmuxScreen = (sessionId: string) => this.cmux.readCmuxScreen(sessionId)
   sendCmuxKey = (sessionId: string, key: 'escape') => this.cmux.sendCmuxKey(sessionId, key)
   requestCmuxCatalog = (sessionId: string) => this.cmux.requestCmuxCatalog(sessionId)
-  requestCmuxHistory = (sessionId: string, beforeSeq: number, limit: number) => this.cmux.requestCmuxHistory(sessionId, beforeSeq, limit)
+  requestCmuxHistory = (sessionId: string, beforeSeq: number, limit: number, clientReqId?: string) =>
+    this.cmux.requestCmuxHistory(sessionId, beforeSeq, limit, clientReqId)
   beginAttachment = (sessionId: string, meta: AttachmentBegin) => this.cmux.beginAttachment(sessionId, meta)
   sendAttachmentChunk = (uploadId: string, index: number, data: string) => this.cmux.sendAttachmentChunk(uploadId, index, data)
   endAttachment = (uploadId: string) => this.cmux.endAttachment(uploadId)
@@ -70,6 +71,7 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * `?sendfail=1` (the next mock cmux send fails), `?slashbusy=1` (the first mock slash command answers `busy`),
  * `?nocatalog=1` (mock chat streams send no `/` menu until the console asks for it),
  * `?eventfirst=1` (a sent message's transcript line arrives before the send result),
+ * `?histslow=<ms>` (older pages answer late), `?histdrop=<n>` (the next n older-page requests get no answer),
  * `?long=1` (the mock 회의 메모 정리 session has a long transcript, for paging back; `?long=sparse`: few bubbles per 200 lines),
  * `?attachfail=1` (the next mock attachment upload fails half way).
  */
@@ -93,6 +95,8 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
         cmuxSlashBusy: Number(params.get('slashbusy') ?? '0') || 0,
         cmuxNoCatalog: params.get('nocatalog') === '1',
         cmuxLongHistory: params.get('long') === 'sparse' ? 'sparse' : params.get('long') === '1',
+        cmuxHistoryDelayMs: Number(params.get('histslow') ?? '0') || 0,
+        cmuxHistoryDrop: Number(params.get('histdrop') ?? '0') || 0,
         cmuxAttachFailures: Number(params.get('attachfail') ?? '0') || 0,
       })
     : undefined

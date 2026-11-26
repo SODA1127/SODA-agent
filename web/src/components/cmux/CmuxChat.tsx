@@ -361,7 +361,7 @@ function HistoryTop({ state, onLoad }: { state: CmuxChatState; onLoad: () => voi
         data-testid="history-more"
         className="inline-flex min-h-11 items-center rounded-full px-4 text-[13px] font-medium text-accent hover:bg-accent-soft"
       >
-        {state.historyError ? '불러오지 못했습니다 · 다시 시도' : '이전 대화 불러오기'}
+        {state.historyError ? '불러오지 못했어요 · 다시 시도' : '이전 대화 불러오기'}
       </button>
     </div>
   )

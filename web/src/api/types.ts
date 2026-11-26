@@ -240,7 +240,7 @@ export type CmuxStreamMessage =
   | { type: 'unavailable'; reason: string }
   | { type: 'catalog'; items: SlashEntry[] }
   /** An older page, asked for with `requestCmuxHistory` (only this socket gets it). */
-  | { type: 'history'; events: CmuxEvent[]; fromSeq: number; toSeq: number; hasMore: boolean; final: boolean; error?: string }
+  | { type: 'history'; events: CmuxEvent[]; fromSeq: number; toSeq: number; hasMore: boolean; final: boolean; error?: string; clientReqId?: string }
 
 // ---- remote control (step-up required for writes) ------------------------------------
 
