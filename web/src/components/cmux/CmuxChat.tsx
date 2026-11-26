@@ -8,6 +8,7 @@ import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
 import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
+import { MediaBubble } from '../media/MediaBubble'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
@@ -255,7 +256,7 @@ function ChatBody({
   return (
     <div className="space-y-3" data-testid="cmux-messages" aria-live="polite" aria-relevant="additions">
       {state.items.map((item) => (
-        <Item key={item.key} item={item} state={state} />
+        <Item key={item.key} item={item} state={state} sessionId={sessionId} />
       ))}
       {pending.map((p) => (
         <PendingBubble key={p.localId} p={p} sessionId={sessionId} />
@@ -264,7 +265,8 @@ function ChatBody({
   )
 }
 
-function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
+function Item({ item, state, sessionId }: { item: ChatItem; state: CmuxChatState; sessionId: string }) {
+  if (item.kind === 'media') return <MediaBubble sessionId={sessionId} item={item} />
   if (item.kind === 'tool') {
     const call = state.tools[item.callId]
     return call ? (

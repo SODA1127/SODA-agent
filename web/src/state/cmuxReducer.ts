@@ -16,6 +16,19 @@ export type ChatItem =
       messageId?: string
     }
   | { key: string; seq: number; sub: number; kind: 'tool'; callId: string }
+  | {
+      key: string
+      seq: number
+      sub: number
+      kind: 'media'
+      role: 'user' | 'assistant'
+      ref: string
+      mime: string
+      source: 'inline' | 'file'
+      name?: string
+      toolId?: string
+      ts?: string
+    }
 
 export interface CmuxChatState {
   items: ChatItem[]
@@ -25,13 +38,19 @@ export interface CmuxChatState {
   seen: Record<string, true>
   /** cmux message ids already shown. The same message can repeat in later lines; it shows once. */
   cmuxIds: Record<string, true>
+  /**
+   * Media already shown per tool call: `<toolId>` (a file of that call) and `<toolId>|<ref>`.
+   * A Read of an image gives its path (file) and then the same image inline: shown once. A path a
+   * tool's output repeats (Write "File created at …") is shown once too.
+   */
+  toolMedia: Record<string, true>
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
 }
 
 export function initialCmuxState(): CmuxChatState {
-  return { items: [], tools: {}, lastSeq: 0, seen: {}, cmuxIds: {} }
+  return { items: [], tools: {}, lastSeq: 0, seen: {}, cmuxIds: {}, toolMedia: {} }
 }
 
 const keyOf = (e: { seq: number; sub: number }) => `${e.seq}.${e.sub}`
@@ -58,6 +77,7 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
   const tools = { ...state.tools }
   const items = [...state.items]
   let cmuxIds = state.cmuxIds
+  let toolMedia = state.toolMedia ?? {}
   let lastSeq = state.lastSeq
   let unordered = false
   for (const e of [...fresh].sort(before)) {
@@ -75,6 +95,25 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
         item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts, via: 'cmux', from: e.from, messageId: e.messageId }
       } else {
         item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts }
+      }
+    } else if (e.kind === 'media') {
+      if (e.toolId) {
+        const k = `${e.toolId}|${e.ref}`
+        if (toolMedia[k] || (e.source === 'inline' && toolMedia[e.toolId])) continue
+        toolMedia = { ...toolMedia, [k]: true, ...(e.source === 'file' ? { [e.toolId]: true as const } : {}) }
+      }
+      item = {
+        key,
+        seq: e.seq,
+        sub: e.sub,
+        kind: 'media',
+        role: e.role,
+        ref: e.ref,
+        mime: e.mime,
+        source: e.source,
+        ...(e.name ? { name: e.name } : {}),
+        ...(e.toolId ? { toolId: e.toolId } : {}),
+        ...(e.ts ? { ts: e.ts } : {}),
       }
     } else if (e.kind === 'tool_call') {
       const prev = tools[e.id]
@@ -96,5 +135,5 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     }
   }
   if (unordered) items.sort(before)
-  return { ...state, items, tools, seen, cmuxIds, lastSeq, unavailable: undefined }
+  return { ...state, items, tools, seen, cmuxIds, toolMedia, lastSeq, unavailable: undefined }
 }

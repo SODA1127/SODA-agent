@@ -1,5 +1,7 @@
 import type {
   CmuxLiveMessage,
+  CmuxMediaBlob,
+  FetchMediaOptions,
   CmuxSessionList,
   CmuxWorkspaceList,
   CreateCmuxSessionInput,
@@ -42,6 +44,7 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   GET  /api/cmux/sessions            listCmuxSessions
  *   GET  /api/cmux/workspaces          listCmuxWorkspaces
  *   WS   /api/cmux/sessions/:id/stream?since  subscribeCmux
+ *        (the same socket carries fetch_media → media_* frames: fetchCmuxMedia)
  * Remote control (Mac runner; writes need the TOTP step-up, else 401 `stepup_required`):
  *   GET  /api/projects                 listRepoProjects   (the real git repos; sprint projects stay mocked)
  *   POST /api/projects                 createProject
@@ -80,6 +83,11 @@ export interface ConsoleApi {
    * Returns an unsubscribe function. `closed` status means the caller should reconnect.
    */
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void
+  /**
+   * Bytes of a media event (`ref`) of a session whose stream is open. Read-only: no step-up.
+   * Rejects with MediaFetchError (`reason`: not_found, too_large, unknown_ref, timeout, …).
+   */
+  fetchCmuxMedia(sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob>
   listRepoProjects(): Promise<RepoProjectList>
   createProject(input: CreateProjectInput): Promise<CreatedProject>
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>

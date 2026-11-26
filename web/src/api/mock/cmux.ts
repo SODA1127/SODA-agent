@@ -1,5 +1,6 @@
 // Synthetic cmux sessions, git projects and remote control for MockApi. No real transcript content.
 import { ApiError, type StatusCallback } from '../ConsoleApi'
+import { MOCK_MEDIA_PATHS, MOCK_MEDIA_REFS, mockFetchMedia } from './media'
 import {
   MAX_MESSAGE_BYTES,
   PERMISSION_TIMEOUT_MS,
@@ -7,6 +8,8 @@ import {
   type CmuxAsk,
   type CmuxEvent,
   type CmuxLiveMessage,
+  type CmuxMediaBlob,
+  type FetchMediaOptions,
   type CmuxSession,
   type CmuxSessionList,
   type CmuxWorkspace,
@@ -28,6 +31,7 @@ type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'media'; ref: string; mime: string; source: 'inline' | 'file'; role: 'user' | 'assistant'; name?: string; toolId?: string }
 
 /** A step of a mock transcript: `gap` JSONL lines skipped (meta lines), `delay` ms in live playback. */
 interface Line {
@@ -44,6 +48,20 @@ const res = (id: string, text: string, ok = true, delay = 1100): Line => ({ body
 const cm = (text: string, from: string, messageId: string): Line => ({
   body: { kind: 'message', role: 'user', text, via: 'cmux', from, messageId },
   gap: 3,
+})
+
+/** A media event the way the runner maps it (a path's base name as caption). */
+const md = (ref: string, mime: string, path: string | null, toolId?: string, role: 'user' | 'assistant' = 'assistant', delay = 600): Line => ({
+  body: {
+    kind: 'media',
+    ref,
+    mime,
+    source: path ? 'file' : 'inline',
+    role,
+    ...(path ? { name: path.split('/').pop() } : {}),
+    ...(toolId ? { toolId } : {}),
+  },
+  delay,
 })
 
 const HARNESS_TITLE = 'soda-agent 하네스 (block/buzz 참고)'
@@ -70,6 +88,7 @@ const HISTORY: Record<string, Line[]> = {
   ],
   [MOCK_CMUX_IDS.web]: [
     u('briefing-web 다크 모드에서 카드 테두리가 안 보여'),
+    md(MOCK_MEDIA_REFS.pasted, 'image/png', null, undefined, 'user'),
     a('다크 테마 토큰을 보겠습니다.'),
     call('toolu_w01', 'Grep', '--border', 300),
     res('toolu_w01', 'src/index.css:41:  --border: #e2e2e6;\nsrc/index.css:72:    --border: #1c1e23;'),
@@ -84,6 +103,12 @@ const HISTORY: Record<string, Line[]> = {
     call('toolu_w05', 'Bash', 'npm run build'),
     res('toolu_w05', 'vite v7.3.7 building for production...\n✓ 212 modules transformed.\n✓ built in 1.84s'),
     cm('카드 테두리 색은 디자인 토큰 #272a30으로 맞춰 주세요.', 'design-review', '5d0c1e2f-7a8b-4c9d-8e0f-1a2b3c4d5e60'),
+    call('toolu_w06', 'Bash', `npx playwright screenshot --color-scheme=dark http://localhost:5173 ${MOCK_MEDIA_PATHS.card}`),
+    md(MOCK_MEDIA_REFS.card, 'image/png', MOCK_MEDIA_PATHS.card, 'toolu_w06'),
+    res('toolu_w06', `Capturing screenshot into ${MOCK_MEDIA_PATHS.card}`),
+    md(MOCK_MEDIA_REFS.card, 'image/png', MOCK_MEDIA_PATHS.card, 'toolu_w06'),
+    a(`테마 전환도 녹화했습니다: ${MOCK_MEDIA_PATHS.clip}`),
+    md(MOCK_MEDIA_REFS.clip, 'video/webm', MOCK_MEDIA_PATHS.clip),
     a('고쳤습니다. 다크 모드 테두리 대비를 올리고, 타입 오류도 함께 정리했습니다.'),
   ],
   [MOCK_CMUX_IDS.api]: [
@@ -91,6 +116,9 @@ const HISTORY: Record<string, Line[]> = {
     a('실패 로그를 모아 보겠습니다.'),
     call('toolu_a01', 'Bash', 'pytest tests/test_users.py -x -q --count 20'),
     res('toolu_a01', 'FAILED tests/test_users.py::test_list_users_sorted - AssertionError\n1 failed, 19 passed', false),
+    call('toolu_a02', 'Bash', `open ${MOCK_MEDIA_PATHS.gone}`),
+    md(MOCK_MEDIA_REFS.gone, 'image/png', MOCK_MEDIA_PATHS.gone, 'toolu_a02'),
+    res('toolu_a02', ''),
     a('정렬 기준이 `created_at`만이라 같은 시각에 만든 사용자의 순서가 바뀝니다. `id`를 두 번째 키로 넣겠습니다.'),
   ],
   [MOCK_CMUX_IDS.ended]: [
@@ -690,6 +718,19 @@ export class MockCmux {
       sub.closed = true
       rec?.subs.delete(sub)
     }
+  }
+
+  /** Media bytes, as the runner would stream them (see ./media.ts). */
+  fetchMedia(_sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob> {
+    return mockFetchMedia(
+      {
+        online: () => this.runnerOnline && this.downUntil <= this.opts.now(),
+        chunkDelay: (mime) => (mime.startsWith('video/') ? 160 : 25) / this.opts.speed,
+        sleep: (ms) => (ms > 0 ? new Promise((r) => this.later(() => r(undefined), ms)) : Promise.resolve()),
+      },
+      ref,
+      opts,
+    )
   }
 
   /** Drops every open cmux stream for `ms`. */

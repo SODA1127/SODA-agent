@@ -131,7 +131,41 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
     }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | {
+      /** An image or video Claude showed or made. No bytes: fetch them with `fetchCmuxMedia(ref)`. */
+      kind: 'media'
+      ref: string
+      mime: string
+      /** `inline`: an image inside the transcript; `file`: a path on the Mac. */
+      source: 'inline' | 'file'
+      role: 'user' | 'assistant'
+      /** File base name (file refs). */
+      name?: string
+      /** The tool call it belongs to. */
+      toolId?: string
+    }
 )
+
+/** Runner → console media frames (answer to a `fetch_media` on the stream socket). */
+export type CmuxMediaFrame =
+  | { type: 'media_begin'; reqId: string; ref: string; mime: string; size: number }
+  | { type: 'media_chunk'; reqId: string; index: number; data: string }
+  | { type: 'media_end'; reqId: string; sha256: string }
+  | { type: 'media_error'; reqId: string; reason: string }
+
+/** A fetched image, video or poster frame. */
+export interface CmuxMediaBlob {
+  blob: Blob
+  mime: string
+  size: number
+}
+
+export interface FetchMediaOptions {
+  /** `poster`: a JPEG frame of a video instead of the video. */
+  variant?: 'poster'
+  onProgress?: (received: number, total: number) => void
+  signal?: AbortSignal
+}
 
 export interface CmuxSession {
   id: string

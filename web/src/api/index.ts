@@ -1,7 +1,7 @@
 import type { CmuxCallback, CmuxLiveCallback, ConsoleApi, EventCallback, StatusCallback } from './ConsoleApi'
 import { HttpApi } from './HttpApi'
 import { MockApi } from './mock/MockApi'
-import type { CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision } from './types'
+import type { CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision, FetchMediaOptions } from './types'
 
 export type { ConsoleApi } from './ConsoleApi'
 export { ApiError, errorText, isStepUpRequired } from './ConsoleApi'
@@ -36,6 +36,7 @@ export class CompositeApi implements ConsoleApi {
   listCmuxWorkspaces = () => this.cmux.listCmuxWorkspaces()
   subscribeCmux = (sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback) =>
     this.cmux.subscribeCmux(sessionId, since, cb, onStatus)
+  fetchCmuxMedia = (sessionId: string, ref: string, opts?: FetchMediaOptions) => this.cmux.fetchCmuxMedia(sessionId, ref, opts)
   // Remote control goes where cmux goes (the Mac runner).
   listRepoProjects = () => this.cmux.listRepoProjects()
   createProject = (input: CreateProjectInput) => this.cmux.createProject(input)

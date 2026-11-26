@@ -6,8 +6,12 @@ import {
   type EventCallback,
   type StatusCallback,
 } from './ConsoleApi'
+import { fetchOverChannel, MediaFetchError } from './mediaTransfer'
 import type {
   CmuxLiveMessage,
+  CmuxMediaBlob,
+  CmuxMediaFrame,
+  FetchMediaOptions,
   CmuxSessionList,
   CmuxWorkspaceList,
   CreateCmuxSessionInput,
@@ -31,6 +35,14 @@ import type {
 /** Keepalive text; the RunnerHub answers it without waking (WebSocket auto-response). */
 export const WS_PING = '{"type":"ping"}'
 const WS_PING_MS = 30_000
+/** How long a media fetch waits for the session's stream socket to open. */
+const MEDIA_SOCKET_WAIT_MS = 10_000
+
+interface MediaListener {
+  ws: WebSocket
+  onFrame: (f: CmuxMediaFrame) => void
+  onClose: () => void
+}
 
 /**
  * Real backend (Worker → Durable Object → Mac soda-runner).
@@ -41,6 +53,9 @@ export class HttpApi implements ConsoleApi {
   readonly kind = 'http' as const
   readonly cmuxKind = 'http' as const
   private readonly base: string
+  /** Open stream sockets per session (media fetches go over them). */
+  private readonly streams = new Map<string, Set<WebSocket>>()
+  private readonly mediaListeners = new Map<string, MediaListener>()
 
   constructor(base = '') {
     this.base = base
@@ -59,12 +74,54 @@ export class HttpApi implements ConsoleApi {
       `/api/cmux/sessions/${encodeURIComponent(sessionId)}/stream`,
       since,
       (data) => {
-        const msg = JSON.parse(data) as CmuxStreamMessage
-        if (msg && typeof msg === 'object' && 'type' in msg && msg.type !== ('pong' as string)) cb(msg)
+        const msg = JSON.parse(data) as CmuxStreamMessage | CmuxMediaFrame
+        if (!msg || typeof msg !== 'object' || !('type' in msg) || msg.type === ('pong' as string)) return
+        if (msg.type.startsWith('media_')) {
+          const f = msg as CmuxMediaFrame
+          this.mediaListeners.get(f.reqId)?.onFrame(f)
+        } else cb(msg as CmuxStreamMessage)
       },
       onStatus,
       true,
+      {
+        open: (ws) => {
+          const set = this.streams.get(sessionId) ?? new Set()
+          set.add(ws)
+          this.streams.set(sessionId, set)
+        },
+        close: (ws) => {
+          this.streams.get(sessionId)?.delete(ws)
+          for (const l of [...this.mediaListeners.values()]) if (l.ws === ws) l.onClose()
+        },
+      },
     )
+  }
+
+  async fetchCmuxMedia(sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob> {
+    const ws = await this.streamSocket(sessionId)
+    if (!ws) throw new MediaFetchError('disconnected')
+    return fetchOverChannel(
+      {
+        send: (text) => ws.send(text),
+        listen: (reqId, onFrame, onClose) => {
+          this.mediaListeners.set(reqId, { ws, onFrame, onClose })
+          return () => this.mediaListeners.delete(reqId)
+        },
+      },
+      sessionId,
+      ref,
+      opts,
+    )
+  }
+
+  /** An open stream socket of the session, waiting a little for one to open. */
+  private async streamSocket(sessionId: string): Promise<WebSocket | undefined> {
+    const deadline = Date.now() + MEDIA_SOCKET_WAIT_MS
+    for (;;) {
+      for (const ws of this.streams.get(sessionId) ?? []) if (ws.readyState === WebSocket.OPEN) return ws
+      if (Date.now() > deadline) return undefined
+      await new Promise((r) => setTimeout(r, 200))
+    }
   }
 
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
@@ -180,6 +237,7 @@ export class HttpApi implements ConsoleApi {
     onData: (data: string) => void,
     onStatus: StatusCallback | undefined,
     keepalive: boolean,
+    track?: { open: (ws: WebSocket) => void; close: (ws: WebSocket) => void },
   ): () => void {
     const origin = this.base || window.location.origin
     const url = new URL(path, origin)
@@ -198,6 +256,7 @@ export class HttpApi implements ConsoleApi {
       }
     }
     ws.onopen = () => {
+      track?.open(ws)
       onStatus?.('open')
       if (keepalive) ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(WS_PING), WS_PING_MS)
     }
@@ -210,11 +269,13 @@ export class HttpApi implements ConsoleApi {
     }
     ws.onclose = () => {
       clearInterval(ping)
+      track?.close(ws)
       if (!closedByUs) onStatus?.('closed')
     }
     return () => {
       closedByUs = true
       clearInterval(ping)
+      track?.close(ws)
       ws.close()
     }
   }

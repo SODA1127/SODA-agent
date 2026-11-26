@@ -15,6 +15,7 @@ import {
   type CreateSprintInput,
   type Decision,
   type DiffFile,
+  type FetchMediaOptions,
   type Project,
   type Skill,
   type SprintDetail,
@@ -252,6 +253,10 @@ export class MockApi implements ConsoleApi {
 
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
     return this.cmux.subscribe(sessionId, since, cb, onStatus)
+  }
+
+  fetchCmuxMedia(sessionId: string, ref: string, opts?: FetchMediaOptions) {
+    return this.cmux.fetchMedia(sessionId, ref, opts)
   }
 
   listRepoProjects() {
