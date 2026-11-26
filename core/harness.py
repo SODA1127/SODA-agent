@@ -423,7 +423,8 @@ class Harness:
             loop = result.loop
             try:  # a journal write error must not turn a committed sprint into a failure
                 self.journal.record(
-                    goal=user_goal, contract=contract, implementation=result.implementation,
+                    goal=user_goal, contract=contract,
+                    implementation=redact_secrets(result.implementation or ""),
                     evaluation=result.evaluation, success=passed,
                     extra={"repo": str(ws.repo), "branch": result.branch, "stop_reason": stop_reason,
                            "attempts": result.attempts,
@@ -431,7 +432,8 @@ class Harness:
                            "tool_calls": len(loop.tool_calls) if loop else 0,
                            "handoffs": loop.handoffs if loop else 0,
                            "output": output, "diff_stat": result.diff_stat,
-                           "report": result.report or None},
+                           # the journal is a file on disk: no secrets the agent read
+                           "report": redact_secrets(result.report) if result.report else None},
                 )
             except OSError as e:
                 logger.warning("journal write failed: %s", e)

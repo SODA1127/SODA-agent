@@ -221,6 +221,12 @@ def run_real_sensors(
     text = diff(ws) if diff_text is None else diff_text
     report_mode = output == "report"
     if report_mode:
+        # Known limit: the check reads ``git diff``, so it cannot see files
+        # git ignores (.gitignore, .git/info/exclude) or the JUNK_PATHSPECS
+        # it leaves out. A report run that writes only such paths (build
+        # output, caches, a new ignored file) still counts as "unchanged".
+        # The worktree is discarded after a report run, so those writes do
+        # not survive the sprint; nothing in them is committed or reviewed.
         if text.strip():
             files = changed_files(ws)
             listed = "\n".join(f"- {f}" for f in files[:50]) or "(see diff)"

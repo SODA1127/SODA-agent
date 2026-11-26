@@ -226,3 +226,14 @@ def test_cli_prints_report(capsys):
                                        output="report", report=REPORT, implementation=REPORT))
     out = capsys.readouterr().out
     assert "[REPORT]" in out and REPORT in out and "nothing committed" in out and "[BRANCH]" not in out
+
+
+def test_report_is_redacted_in_the_journal(repo: Path, tmp_path: Path):
+    text = REPORT + "\nfound in .env: API_KEY=sk-ant-abcdefgh12345678 and token=hunter2hunter2"
+    provider = ScriptedProvider([Completion(text, [], "stop")])
+    h, events, seen = report_harness(repo, tmp_path, provider, config=READ_ONLY)
+    res = h.run_sprint("review add").unwrap()
+    assert res.state is HarnessState.DONE
+    journal = next((tmp_path / "docs" / "journal").iterdir()).read_text()
+    assert REPORT.splitlines()[0] in journal
+    assert "sk-ant-abcdefgh12345678" not in journal and "hunter2hunter2" not in journal
