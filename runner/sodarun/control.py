@@ -18,16 +18,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .catalog import CatalogCache
 from .config import RunnerConfig
 from .remote import (
     MAX_MESSAGE_BYTES, MAX_PROMPT_BYTES, AuditLog, RemoteError, check_description, check_session_name,
     check_text, ensure_settings, message_argv, new_project_path, new_workspace_argv, prepare_launch,
     project_dir, replace_file, require_enabled, resolve_in_roots,
 )
-from .trust import (
-    close_workspace_argv, list_surfaces_argv, parse_single_terminal_surface, parse_trust_screen, path_matches,
-    read_screen_argv, send_key_argv,
+from .slash import (
+    SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS, check_slash, prompt_shows, send_text_argv,
+    sidebar_state_argv, slash_name, work_state,
 )
+from .trust import (
+    check_surface_ref, check_workspace_ref, close_workspace_argv, list_surfaces_argv, parse_single_terminal_surface,
+    parse_trust_screen, path_matches, read_screen_argv, send_key_argv,
+)
+from .workspaces import parse_sidebar_state
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +124,8 @@ class RemoteControl:
     #: Every session this runner created: {id: {cwd, workspaceRef, surface, created}}. Kept in
     #: <stateDir>/created.json so "세션 닫기" still works after a runner restart.
     created: dict[str, dict[str, Any]] | None = None
+    #: Slash commands and skills per cwd (the console's `/` menu; send_slash checks names against it).
+    catalog: CatalogCache = field(default_factory=CatalogCache)
 
     def _created(self) -> dict[str, dict[str, Any]]:
         if self.created is None:
@@ -191,6 +199,7 @@ class RemoteControl:
         t = msg["type"]
         target = {
             "send_message": lambda: msg.get("sessionId", ""),
+            "send_slash": lambda: msg.get("sessionId", ""),
             "create_project": lambda: msg.get("name", ""),
             "create_session": lambda: msg.get("projectPath", ""),
             "trust_folder": lambda: msg.get("sessionId", ""),
@@ -200,6 +209,8 @@ class RemoteControl:
             require_enabled(self.config.disable_file)
             if t == "send_message":
                 data = await self.send_message(msg["sessionId"], msg.get("text"))
+            elif t == "send_slash":
+                data = await self.send_slash(msg["sessionId"], msg.get("text"))
             elif t == "trust_folder":
                 data = await self.trust_folder(msg["sessionId"])
             elif t == "close_session":
@@ -236,6 +247,60 @@ class RemoteControl:
         if result.get("state") == "failed":
             raise RemoteError("cmux_failed", "cmux could not deliver the message")
         return {"sessionId": session_id, **result}
+
+    def session_cwd(self, session_id: str) -> str | None:
+        for s in self.sessions():
+            if s.get("id") == session_id:
+                return str(s.get("cwd") or "") or None
+        st = self.started.get(session_id)
+        return st.cwd if st else None
+
+    async def send_slash(self, session_id: str, text: Any) -> dict[str, Any]:
+        """Types ``/name args`` into the session's own terminal prompt and presses Enter.
+
+        ``cmux agent message`` would hand the text to Claude as a quoted message, so a slash
+        command has to be typed. Only when the sidebar says the agent is idle, waiting or done
+        (``busy`` while it runs); only into the session's stored surface (never the focused one);
+        argv lists only. cmux itself refuses to type over a draft or into an open dialog.
+        Afterwards the screen is read for up to SLASH_CONFIRM_SECONDS to see the prompt clear.
+        """
+        session = next((s for s in self.sessions() if s.get("id") == session_id), None)
+        if session is None:
+            raise RemoteError("unknown_session", "cmux does not list this session")
+        names = await asyncio.to_thread(self.catalog.names, str(session.get("cwd") or "") or None)
+        text = check_slash(text, names)
+        if not session.get("pidExists"):
+            raise RemoteError("session_ended", "the session is not running")
+        surface = check_surface_ref(str(session.get("surface") or ""))
+        workspace = check_workspace_ref(str(session.get("workspace") or ""))
+        cmux = self._cmux()
+        code, out, _err = await self.runner(sidebar_state_argv(cmux, workspace))
+        state = work_state(parse_sidebar_state(out).get("statuses", [])) if code == 0 else "unknown"
+        if state == "running":
+            raise RemoteError("busy", "the session is working")
+        if state != "ready":
+            raise RemoteError("not_idle", f"the session is not waiting for input ({state})")
+        code, _out, err = await self.runner(send_text_argv(cmux, workspace, surface, text))
+        if code != 0:
+            log.warning("cmux send exited %s: %s", code, err.strip()[:200])
+            raise RemoteError("cmux_failed", "cmux did not type the command")
+        await self.sleep(SLASH_TYPE_SETTLE_SECONDS)
+        code, _out, err = await self.runner(send_key_argv(cmux, workspace, surface, "enter"))
+        if code != 0:
+            log.warning("cmux send-key enter exited %s: %s", code, err.strip()[:200])
+            raise RemoteError("cmux_failed", "cmux could not press Enter")
+        confirmed = False
+        waited = 0.0
+        while waited < SLASH_CONFIRM_SECONDS:
+            await self.sleep(SLASH_POLL_SECONDS)
+            waited += SLASH_POLL_SECONDS
+            code, screen, _err = await self.runner(read_screen_argv(cmux, workspace, surface, 40))
+            if code != 0:
+                break
+            if not prompt_shows(screen, text):
+                confirmed = True
+                break
+        return {"sessionId": session_id, "command": slash_name(text), "confirmed": confirmed}
 
     # ---- folder trust ------------------------------------------------------------
 
@@ -403,6 +468,9 @@ def _summary(msg: dict[str, Any], data: dict[str, Any] | None = None) -> str:
     t = msg["type"]
     if t in ("trust_folder", "close_session"):
         return t
+    if t == "send_slash":  # the command name, never its arguments
+        text = str(msg.get("text", ""))
+        return f"/{slash_name(text) or '?'} {len(text.encode())} bytes confirmed={(data or {}).get('confirmed')}"
     if t == "send_message":
         mid = (data or {}).get("messageId")
         return f"{len(str(msg.get('text', '')).encode())} bytes" + (f" id={mid}" if mid else "")
