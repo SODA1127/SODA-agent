@@ -1,0 +1,15 @@
+# jobs/config.yaml 의 daily-agent-improvement 와 같은 잡. 실행: python cli.py workflow run daily-agent-improvement
+# 스케줄은 openclaw cron 이 가진다 (schedule 은 기록용; 지금 cron 에서는 꺼져 있다).
+# 스크립트가 직접 텔레그램으로 알리고, 버튼 답을 SODA_WAIT_MINUTES(기본 30분) 기다리므로 타임아웃을 길게 둔다.
+# shell step 은 sandbox 없이 돈다 (core/workflow/executor.py 참고).
+id: daily-agent-improvement
+name: "SODA-agent 자동 개선 (매일)"
+trigger: schedule
+schedule: "0 9 * * *"
+tz: Asia/Seoul
+steps:
+  - id: improve
+    shell:
+      command: "python3 jobs/improvement/daily_improve.py"
+      timeout_s: 7200
+      env_file: jobs/.env

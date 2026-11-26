@@ -26,6 +26,15 @@ def build_parser() -> argparse.ArgumentParser:
     validate_parser = skills_sub.add_parser("validate", help="Validate every skill manifest; exit 1 on errors")
     validate_parser.add_argument("--dir", default=None, help="Skills directory (default: skills/)")
 
+    # Workflow commands
+    wf_parser = subparsers.add_parser("workflow", help="YAML workflows (workflows/<id>.yaml)")
+    wf_sub = wf_parser.add_subparsers(dest="workflow_command", required=True)
+    wf_list = wf_sub.add_parser("list", help="List workflows; exit 1 if any file is invalid")
+    wf_list.add_argument("--dir", default=None, help="Workflows directory (default: workflows/)")
+    wf_run = wf_sub.add_parser("run", help="Run one workflow unattended; exit 1 if a step failed")
+    wf_run.add_argument("id", help="Workflow id (file name without .yaml)")
+    wf_run.add_argument("--dir", default=None, help="Workflows directory (default: workflows/)")
+
     # Run command
     run_parser = subparsers.add_parser("run", help="Run a task with a specific skill")
     run_parser.add_argument("--skill", required=True, help="The skill to use")
@@ -112,12 +121,57 @@ def print_repo_result(sprint) -> None:
         print(f"\n[AGENT SUMMARY]\n{sprint.implementation}")
 
 
+def workflow_command(args: argparse.Namespace) -> int:
+    """``workflow list`` / ``workflow run <id>``. Returns the exit code."""
+    from core.workflow.executor import WORKFLOWS_DIR, WorkflowExecutor
+    from core.workflow.schema import Workflow, list_workflows, load_workflow
+
+    directory = Path(args.dir) if args.dir else WORKFLOWS_DIR
+    if args.workflow_command == "list":
+        found = list_workflows(directory)
+        if not found:
+            print(f"No workflows in {directory}")
+            return 0
+        bad = 0
+        for wid, wf in found:
+            if isinstance(wf, Workflow):
+                when = f"{wf.schedule} {wf.tz or ''}".strip() if wf.schedule else wf.trigger
+                kinds = ",".join(s.kind for s in wf.steps)
+                print(f"{wid:28} [{when}] {len(wf.steps)} step(s): {kinds}  {wf.name}")
+            else:
+                bad += 1
+                print(f"{wid:28} INVALID: {wf}")
+        return 1 if bad else 0
+
+    path = directory / f"{args.id}.yaml"
+    if not path.is_file():
+        print(f"Error: workflow '{args.id}' not found in {directory}")
+        return 1
+    try:
+        wf = load_workflow(path)
+    except (ValidationError, ValueError) as e:
+        print(f"Error: invalid workflow '{args.id}': {e}")
+        return 1
+    run = WorkflowExecutor().run(wf)
+    print(f"[WORKFLOW] {wf.id} run {run.run_id}: {run.status}")
+    for sid, res in run.steps.items():
+        print(f"  {res.status:8} {sid}: {res.summary}")
+    print(f"[LOG] {run.log_path}")
+    return 0 if run.status == "done" else 1
+
+
 def main():
     try:
         parser = build_parser()
         args = parser.parse_args()
         if args.command == "run" and args.no_sandbox and args.profile not in (None, "full"):
             parser.error("--no-sandbox is allowed only with --profile full")
+
+        if args.command == "workflow":
+            code = workflow_command(args)
+            if code:
+                sys.exit(code)
+            return
 
         if args.command == "skills":
             code = validate_skills(args.dir)

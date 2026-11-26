@@ -30,6 +30,10 @@ class ToolContext:
     tmp_dir: Path | None = None
     # Set → a running shell command is killed (process group) and reports "cancelled".
     cancel: threading.Event | None = None
+    # Extra environment for shell commands, added after the whitelist. Only
+    # human-written callers set it (workflow shell steps: jobs/.env); the
+    # agent's tool loop never does.
+    env: dict[str, str] = field(default_factory=dict)
 
 
 class Tool(ABC):

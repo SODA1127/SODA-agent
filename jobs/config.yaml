@@ -1,5 +1,12 @@
 # SODA-agent 자동화 작업 설정
 # openclaw cron에 동일하게 등록되어 실행됨
+#
+# 같은 잡 4개가 workflows/<id>.yaml 로도 있다 (shell step 1개짜리).
+#   python cli.py workflow list
+#   python cli.py workflow run <id>      # 기록: logs/workflows/<run-id>.jsonl
+# openclaw cron 은 아직 아래 스크립트를 직접 부른다. 옮길 때는 cron 명령을
+# `python3 cli.py workflow run <id>` 로 바꾼다. 이 파일을 고치면 workflows/ 도
+# 같이 고칠 것 (tests/workflow/test_executor.py 가 id·script·schedule 을 대조한다).
 
 jobs:
   - id: compose-blog-tue

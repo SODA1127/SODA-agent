@@ -27,15 +27,17 @@ MAX_CAPTURE_BYTES = 10 * 1024 * 1024
 FALLBACK_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
-def _clamp_timeout(value: object) -> float:
+def _clamp_timeout(value: object, max_s: float = MAX_TIMEOUT_S) -> float:
     if value is None:
-        return DEFAULT_TIMEOUT_S
-    return max(MIN_TIMEOUT_S, min(float(value), MAX_TIMEOUT_S))
+        return min(DEFAULT_TIMEOUT_S, max_s)
+    return max(MIN_TIMEOUT_S, min(float(value), max_s))
 
 
-def _child_env(tmp_dir: object = None) -> dict[str, str]:
+def _child_env(tmp_dir: object = None, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {k: os.environ[k] for k in ENV_WHITELIST if k in os.environ}
     env.setdefault("PATH", FALLBACK_PATH)
+    if extra:
+        env.update({str(k): str(v) for k, v in extra.items()})
     if tmp_dir is not None:
         for k in ("TMPDIR", "TMP", "TEMP"):
             env[k] = str(tmp_dir)
@@ -65,13 +67,18 @@ class ShellTool(Tool):
     }
     read_only = False
 
+    def __init__(self, max_timeout_s: float = MAX_TIMEOUT_S) -> None:
+        # The agent's tool keeps the 600 s cap. Only human-written callers
+        # (workflow shell steps) pass a larger one.
+        self.max_timeout_s = max_timeout_s
+
     def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
             return ToolResult(False, "shell: 'command' is required")
         if len(command.encode("utf-8")) > MAX_COMMAND_BYTES:
             return ToolResult(False, f"shell: command too long (> {MAX_COMMAND_BYTES} bytes)")
-        timeout_s = _clamp_timeout(args.get("timeout_s"))
+        timeout_s = _clamp_timeout(args.get("timeout_s"), self.max_timeout_s)
         if ctx.cancel is not None and ctx.cancel.is_set():
             return ToolResult(False, "cancelled: the command was not started")
 
@@ -82,7 +89,7 @@ class ShellTool(Tool):
         proc = subprocess.Popen(
             argv,
             cwd=ctx.cwd,
-            env=_child_env(ctx.tmp_dir),
+            env=_child_env(ctx.tmp_dir, ctx.env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

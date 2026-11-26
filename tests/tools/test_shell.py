@@ -179,3 +179,33 @@ def test_cancel_already_set_does_not_start(ctx, tmp_path):
     r = ShellTool().run({"command": "touch started"}, ctx)
     assert not r.ok and r.text.startswith("cancelled")
     assert not (ctx.cwd / "started").exists()
+
+
+def test_instance_max_timeout(ctx: ToolContext):
+    """Human-written callers (workflow shell steps) may raise the cap."""
+    assert shell_mod._clamp_timeout(10_000, 3600) == 3600
+    assert shell_mod._clamp_timeout(2_000, 3600) == 2_000
+    long = ShellTool(max_timeout_s=3600)
+    assert long.max_timeout_s == 3600 and ShellTool().max_timeout_s == MAX_TIMEOUT_S
+    seen = {}
+    real = shell_mod._wait
+
+    def spy(proc, capture, timeout_s, cancel=None):
+        seen["t"] = timeout_s
+        return real(proc, capture, timeout_s, cancel)
+
+    shell_mod._wait = spy
+    try:
+        long.run({"command": "true", "timeout_s": 2000}, ctx)
+        assert seen["t"] == 2000
+        ShellTool().run({"command": "true", "timeout_s": 2000}, ctx)
+        assert seen["t"] == MAX_TIMEOUT_S
+    finally:
+        shell_mod._wait = real
+
+
+def test_ctx_env_added_after_whitelist(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SODA_LEAK", "no")
+    ctx.env = {"SODA_EXTRA": "yes"}
+    r = ShellTool().run({"command": "echo extra=$SODA_EXTRA leak=$SODA_LEAK"}, ctx)
+    assert "extra=yes leak=" in r.text and "leak=no" not in r.text

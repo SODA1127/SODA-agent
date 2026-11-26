@@ -47,7 +47,16 @@ Skills are isolated directories containing:
    python cli.py run --skill code-review --goal "Review the app module's ViewModel"
    ```
 
-4. **Run a sprint on a git repo** (the agent edits real files with tools):
+4. **Workflows** (`workflows/<id>.yaml`: `shell`, `notify`, `sprint` steps):
+   ```bash
+   python cli.py workflow list
+   python cli.py workflow run daily-economy-briefing
+   ```
+   Shell steps run unattended through the permission gate (profile `full`) but
+   **without the OS sandbox**, because the jobs need the network. Logs go to
+   `logs/workflows/<run-id>.jsonl`.
+
+5. **Run a sprint on a git repo** (the agent edits real files with tools):
    ```bash
    python cli.py run --skill general --goal "Add add() and a test" --repo ~/code/myapp \
        [--profile workspace-write|read-only|full] [--backend lm_studio|claude|gemini] \

@@ -28,6 +28,7 @@ soda-agent/
 │   ├── feedback.py        ← FeedbackLoop — Guide + Sensor
 │   ├── journal.py         ← 작업 일지
 │   ├── knowledge.py       ← KnowledgeRepository
+│   ├── workflow/          ← YAML 워크플로: expr.py(if·템플릿, eval 없음), schema.py, executor.py
 │   ├── skill_manifest.py  ← 스킬 config.yaml 스키마 (SkillManifest), extends 병합, 검증
 │   └── skill_manager.py   ← SkillManager + Skill (id = skills/ 아래 경로)
 ├── skills/                ← 도메인별 스킬 (SKILL.md + config.yaml)
@@ -37,6 +38,8 @@ soda-agent/
 │   ├── devops/
 │   ├── general/
 │   └── tools/
+├── workflows/             ← 워크플로 정의 (<id>.yaml). `cli.py workflow list|run <id>`
+├── jobs/                  ← cron 잡 스크립트 (openclaw cron이 직접 호출; workflows/에 같은 잡이 있다)
 ├── tools/                 ← 실행 가능한 독립 스크립트
 │   ├── ajou_downloader.py ← Ajou 강의 다운로드 + Gemini 요약
 │   └── file_utils.py
@@ -78,6 +81,13 @@ soda-agent/
 1. **허용 목록 게이트** (`core/tools/permission.py`): 명령 텍스트를 보고 ALLOW / ASK / DENY. 무인 실행에서 ASK는 DENY. Planner가 쓴 verify 명령도 이 게이트를 지난다 (스킬 `verify:` 기본값만 예외).
 2. **sandbox-exec** (`core/tools/sandbox.py`): 허용된 러너가 에이전트가 쓴 코드를 실행해도 네트워크 없음, 쓰기는 worktree와 스프린트 전용 임시 폴더(`mkdtemp`, TMPDIR로 지정)만. 공용 `/tmp`·사용자 TMPDIR은 막는다. `read-only`·`workspace-write`는 항상 켬, `full`은 기본 끔(`--no-sandbox`는 `full`에서만). macOS가 아니면 경고 후 게이트만 적용.
 3. **worktree 격리** (`core/workspace.py`): 스프린트마다 `.soda-worktrees/<id>` + 브랜치 `soda/<id>`. 사용자 작업 트리는 건드리지 않는다. 통과하면 커밋한 브랜치만 남기고, 실패하면 worktree와 브랜치를 지운다.
+
+### 워크플로 (`core/workflow/`, `workflows/*.yaml`)
+- step 종류: `shell`, `notify`(텔레그램), `sprint`(하네스, 무인). 결과는 `{status: done|failed|skipped, summary, output}`. 실패 뒤 `if:` 없는 step은 skipped. 기록은 `logs/workflows/<run-id>.jsonl`.
+- **`shell` step은 sandbox 없이 돈다.** 사람이 쓴 워크플로 파일이고, 옮겨 온 잡이 네트워크(텔레그램·뉴스·Gemini)와 레포 밖 쓰기가 필요하다. 대신 무인 `full` 게이트를 지난다(1층 거부 목록·`config/permissions.yaml` deny 적용, ASK=DENY). cwd는 레포 루트, 타임아웃 최대 4시간. env는 shell 화이트리스트 + step의 `env_file`(`jobs/.env`), 그 값은 출력·로그에서 가린다.
+- 명령에는 템플릿을 넣지 않는다(step 출력이 셸 코드가 되면 안 된다). `{{ }}`는 `notify.text`와 `sprint.goal`에서만.
+- `notify`는 `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`(환경 변수, 없으면 `jobs/.env`). 토큰은 결과·로그·오류에 남기지 않는다.
+- 스케줄러는 없다. openclaw cron이 부른다. 지금 cron은 `jobs/` 스크립트를 직접 부르고, `workflows/`는 같은 잡의 대체 경로다.
 
 ### 출력 모드 (스킬 `output:`)
 - `diff` (쓰기 프로필 기본): 빈 diff면 실패, 통과하면 브랜치에 커밋.
