@@ -272,12 +272,14 @@ def test_unexpected_provider_exception_is_error(tmp_path):
     assert r.stop_reason == "error" and "weird" in r.error
 
 
-def test_context_overflow_without_handoff_is_exhausted(tmp_path):
-    agent, _, _ = make([tools_turn(call("c1")), ContextOverflowError("too long")],
-                       tmp_path=tmp_path)
+def test_context_overflow_that_cannot_shrink_is_exhausted(tmp_path):
+    # no handoffs allowed and nothing to truncate → context_exhausted
+    agent, provider, _ = make([ContextOverflowError("too long")], tmp_path=tmp_path,
+                              config=LoopConfig(max_handoffs=0))
     r = agent.run("t", "s")
     assert r.stop_reason == "context_exhausted"
     assert "too long" in r.error
+    assert (r.handoffs, r.truncations, len(provider.calls)) == (0, 0, 1)
     assert_paired(r.transcript)
 
 
@@ -435,12 +437,12 @@ def test_handoff_hook_runs_before_each_llm_call(tmp_path):
     seen: list[int] = []
 
     class Agent(ToolLoopAgent):
-        def _maybe_handoff(self, state: RunState) -> bool:
+        def _maybe_handoff(self, state: RunState):
             seen.append(len(state.transcript))
             if len(seen) == 2:
                 state.transcript = [state.transcript[0], Message("user", "summary")]
-                return True
-            return False
+                return "handoff"
+            return None
 
     provider = ScriptedProvider([tools_turn(call("c1")), final()])
     reg = ToolRegistry()
@@ -455,14 +457,38 @@ def test_handoff_hook_runs_before_each_llm_call(tmp_path):
 
 def test_overflow_hook_retries_same_round(tmp_path):
     class Agent(ToolLoopAgent):
-        def _on_context_overflow(self, state: RunState, error: ContextOverflowError) -> bool:
+        def _on_context_overflow(self, state: RunState, error: ContextOverflowError):
             state.transcript = state.transcript[:2]
-            return True
+            return "handoff"
 
     provider = ScriptedProvider([ContextOverflowError("big"), final("ok")])
     reg = ToolRegistry()
     r = Agent(provider, reg, ToolContext(cwd=tmp_path)).run("t", "s")
     assert (r.stop_reason, r.final_text, r.rounds, r.handoffs) == ("end_turn", "ok", 1, 1)
+
+
+def test_truncated_outcome_is_not_a_handoff(tmp_path):
+    class Agent(ToolLoopAgent):
+        def _maybe_handoff(self, state: RunState):
+            return "truncated" if state.rounds == 1 else None
+
+    provider = ScriptedProvider([tools_turn(call("c1")), final()])
+    reg = ToolRegistry()
+    reg.register(EchoTool())
+    events: list[AgentEvent] = []
+    r = Agent(provider, reg, ToolContext(cwd=tmp_path), on_event=events.append).run("t", "s")
+    assert (r.handoffs, r.truncations) == (0, 1)
+    assert [e.data for e in events if e.kind == "handoff"] == [
+        {"count": 0, "reason": "threshold", "mode": "truncated"}]
+
+
+def test_bad_hook_outcome_is_an_error(tmp_path):
+    class Agent(ToolLoopAgent):
+        def _maybe_handoff(self, state: RunState):
+            return True  # Phase 2 bool shape is no longer accepted
+
+    r = Agent(ScriptedProvider([final()]), ToolRegistry(), ToolContext(cwd=tmp_path)).run("t", "s")
+    assert r.stop_reason == "error" and "context hook" in r.error
 
 
 # ── last-resort safety net ───────────────────────────────────────────────

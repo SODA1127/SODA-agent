@@ -1,6 +1,6 @@
 """ToolLoopAgent: an LLM ↔ tool loop with hard limits (port of block/buzz `buzz-agent`).
 
-Loop per round: cancel check → round limit → [handoff hook] → LLM call →
+Loop per round: cancel check → round limit → handoff check → LLM call →
 length recovery → stop if no tool calls → run the tool calls in order.
 
 Invariant: on every exit path, every tool call id in an assistant message has
@@ -15,8 +15,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from core.agents.base import BaseAgent
+from core.agents.base import BaseAgent, estimate_tokens
 from core.agents.events import AgentEvent
+from core.agents.handoff import (
+    MAX_HANDOFFS,
+    TRUNCATE_TARGET,
+    ContextOutcome,
+    history_tokens,
+    rebuild,
+    should_handoff,
+    summarize,
+    truncate_oldest,
+)
 from core.llm.types import ContextOverflowError, LLMProvider, Message, ToolCall
 from core.tools.base import Tool, ToolContext, ToolResult, truncate_middle
 from core.tools.permission import AuthResult, Decision
@@ -48,6 +58,7 @@ class LoopConfig:
     max_length_recoveries: int = 3
     repeat_warn_after: int = 3
     max_output_tokens: int = 4096
+    max_handoffs: int = MAX_HANDOFFS
 
 
 @dataclass
@@ -57,8 +68,9 @@ class LoopResult:
     rounds: int
     tool_calls: list[ToolCall]
     transcript: list[Message]
-    handoffs: int = 0
+    handoffs: int = 0  # summary handoffs only
     error: str = ""
+    truncations: int = 0  # truncate_oldest passes (not handoffs)
 
 
 @dataclass
@@ -70,6 +82,9 @@ class RunState:
     transcript: list[Message]
     rounds: int = 0  # completed LLM calls
     handoffs: int = 0
+    truncations: int = 0
+    reserve_tokens: int = 0  # output limit + tool schemas: room besides the history
+    overflow_truncated_round: int = -1  # round in which an overflow already led to truncation
     tool_calls: list[ToolCall] = field(default_factory=list)
     last_call_key: str | None = None
     repeat_streak: int = 0
@@ -152,32 +167,72 @@ class ToolLoopAgent(BaseAgent):
             logger.exception("[%s] tool loop failed", self.name)
             stop, final_text, error = "error", "", f"{type(e).__name__}: {e}"
         state.transcript = seal_tool_pairs(state.transcript)
-        logger.info("[%s] stop=%s rounds=%d tool_calls=%d handoffs=%d",
-                    self.name, stop, state.rounds, len(state.tool_calls), state.handoffs)
-        self._emit("done", {"stop_reason": stop, "rounds": state.rounds, "error": error})
+        logger.info("[%s] stop=%s rounds=%d tool_calls=%d handoffs=%d truncations=%d",
+                    self.name, stop, state.rounds, len(state.tool_calls), state.handoffs,
+                    state.truncations)
+        self._emit("done", {"stop_reason": stop, "rounds": state.rounds, "error": error,
+                            "handoffs": state.handoffs, "truncations": state.truncations})
         return LoopResult(stop, final_text, state.rounds, list(state.tool_calls),
-                          state.transcript, state.handoffs, error)
+                          state.transcript, state.handoffs, error, state.truncations)
 
-    # ── Phase 3 hook points (Task 11: core/agents/handoff.py) ────────────
+    # ── context hooks (core/agents/handoff.py) ───────────────────────────
+    #
+    # Both return a ContextOutcome: "handoff" (transcript replaced by a
+    # summary; the loop counts it in ``handoffs``), "truncated" (oldest turns
+    # dropped; counted in ``truncations``, not a handoff) or None (nothing
+    # done). The loop emits a ``handoff`` event with ``mode`` "summary" or
+    # "truncated" for both.
 
-    def _maybe_handoff(self, state: RunState) -> bool:
-        """Called before every LLM call.
+    def _maybe_handoff(self, state: RunState) -> ContextOutcome:
+        """Before every LLM call: shrink the history if it is near the window."""
+        if not should_handoff(state.transcript, self.provider.max_context_tokens, state.reserve_tokens):
+            return None
+        return self._shrink(state, overflow=False)
 
-        Task 11: if ``should_handoff(state.transcript, provider.max_context_tokens)``,
-        summarize, replace ``state.transcript`` with the rebuilt history and
-        return True (the loop then counts the handoff and emits ``handoff``).
+    def _on_context_overflow(self, state: RunState, error: ContextOverflowError) -> ContextOutcome:
+        """The provider rejected the request as too long.
+
+        None stops the run with ``context_exhausted``; anything else retries
+        the same round. Ends for sure: each handoff uses one of
+        ``max_handoffs``, and a truncation is tried once per round.
         """
-        return False
+        if state.overflow_truncated_round == state.rounds:
+            return None
+        return self._shrink(state, overflow=True)
 
-    def _on_context_overflow(self, state: RunState, error: ContextOverflowError) -> bool:
-        """Called when the provider raises ``ContextOverflowError``.
+    def _usable_tokens(self, state: RunState) -> int:
+        window = self.provider.max_context_tokens
+        return max(window - state.reserve_tokens, window // 4)
 
-        Task 11: forced handoff (or ``truncate_oldest`` once MAX_HANDOFFS is
-        used up), replace ``state.transcript`` and return True to retry the
-        same round. Return False to stop with ``context_exhausted``. The hook
-        owns the retry budget: returning True forever loops forever.
-        """
-        return False
+    def _shrink(self, state: RunState, *, overflow: bool) -> ContextOutcome:
+        if state.handoffs < self.config.max_handoffs:
+            try:
+                summary = self._summarize(state)
+            except Exception as e:  # noqa: BLE001 — fall back to truncation
+                logger.warning("[%s] handoff summary failed: %s", self.name, e)
+            else:
+                todos = self.ctx.state.get("todos") or []
+                state.transcript = rebuild(state.system_prompt, state.task, summary, todos)
+                return "handoff"
+        target = int(TRUNCATE_TARGET * self._usable_tokens(state))
+        if overflow:  # our estimate was too low: cut at least half
+            target = min(target, history_tokens(state.transcript) // 2)
+        cut = truncate_oldest(state.transcript, self.provider.max_context_tokens, target_tokens=target)
+        if cut == state.transcript:
+            return None
+        state.transcript = cut
+        if overflow:
+            state.overflow_truncated_round = state.rounds
+        return "truncated"
+
+    def _summarize(self, state: RunState) -> str:
+        """Summary call; if it overflows too, truncate its input and retry once."""
+        try:
+            return summarize(self.provider, state.transcript)
+        except ContextOverflowError:
+            smaller = truncate_oldest(state.transcript, self.provider.max_context_tokens,
+                                      target_tokens=history_tokens(state.transcript) // 2)
+            return summarize(self.provider, smaller)
 
     # ── loop ─────────────────────────────────────────────────────────────
 
@@ -185,6 +240,7 @@ class ToolLoopAgent(BaseAgent):
         """Return ``(stop_reason, final_text, error)``."""
         cfg = self.config
         tools = self.provider.tool_schemas(self.registry)
+        state.reserve_tokens = cfg.max_output_tokens + estimate_tokens(json.dumps(tools, default=str))
         recoveries = 0
         answer_parts: list[str] = []  # an answer cut by the length limit, continued
         last_text = ""
@@ -193,15 +249,15 @@ class ToolLoopAgent(BaseAgent):
                 return "cancelled", last_text, ""
             if state.rounds >= cfg.max_rounds:
                 return "max_rounds", last_text, ""
-            if self._maybe_handoff(state):
-                self._note_handoff(state, "threshold")
+            self._note_context(state, self._maybe_handoff(state), "threshold")
             try:
                 comp = self.provider.complete(state.transcript, tools, cfg.max_output_tokens)
             except ContextOverflowError as e:
-                if self._on_context_overflow(state, e):
-                    self._note_handoff(state, "overflow")
-                    continue
-                return "context_exhausted", last_text, str(e)
+                outcome = self._on_context_overflow(state, e)
+                if outcome is None:
+                    return "context_exhausted", last_text, str(e)
+                self._note_context(state, outcome, "overflow")
+                continue
             except Exception as e:  # noqa: BLE001 — provider boundary
                 logger.warning("[%s] LLM call failed: %s", self.name, e)
                 return "error", last_text, f"{type(e).__name__}: {e}"
@@ -300,9 +356,20 @@ class ToolLoopAgent(BaseAgent):
 
     # ── events ───────────────────────────────────────────────────────────
 
-    def _note_handoff(self, state: RunState, reason: str) -> None:
-        state.handoffs += 1
-        self._emit("handoff", {"count": state.handoffs, "reason": reason})
+    def _note_context(self, state: RunState, outcome: ContextOutcome, reason: str) -> None:
+        if outcome is None:
+            return
+        if outcome == "handoff":
+            state.handoffs += 1
+            mode = "summary"
+        elif outcome == "truncated":
+            state.truncations += 1
+            mode = "truncated"
+        else:
+            raise ValueError(f"context hook returned {outcome!r}; expected 'handoff', 'truncated' or None")
+        logger.info("[%s] context %s (%s): handoffs=%d truncations=%d",
+                    self.name, mode, reason, state.handoffs, state.truncations)
+        self._emit("handoff", {"count": state.handoffs, "reason": reason, "mode": mode})
 
     def _emit(self, kind: str, data: dict) -> None:
         if self.on_event is None:

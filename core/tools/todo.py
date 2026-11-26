@@ -8,7 +8,8 @@ MAX_TODO_CHARS = 200
 ACTIONS = ("add", "done", "list", "clear")
 
 
-def _render(todos: list[dict]) -> str:
+def render_todos(todos: list[dict]) -> str:
+    """``[x] 1. text`` lines; also used by the context handoff."""
     if not todos:
         return "(no todos)"
     return "\n".join(f"[{'x' if t['done'] else ' '}] {t['id']}. {t['text']}" for t in todos)
@@ -35,11 +36,11 @@ class TodoTool(Tool):
         todos: list[dict] = ctx.state.setdefault("todos", [])
         action = args.get("action")
         if action == "list":
-            return ToolResult(True, _render(todos))
+            return ToolResult(True, render_todos(todos))
         if action == "clear":
             todos.clear()
             ctx.state["todo_next_id"] = 1
-            return ToolResult(True, _render(todos))
+            return ToolResult(True, render_todos(todos))
         if action == "add":
             text = str(args.get("text") or "").strip()
             if not text:
@@ -51,7 +52,7 @@ class TodoTool(Tool):
             next_id = ctx.state.get("todo_next_id", len(todos) + 1)
             todos.append({"id": next_id, "text": text, "done": False})
             ctx.state["todo_next_id"] = next_id + 1
-            return ToolResult(True, _render(todos))
+            return ToolResult(True, render_todos(todos))
         if action == "done":
             if args.get("id") is None:
                 return ToolResult(False, "todo: 'id' is required for done")
@@ -59,6 +60,6 @@ class TodoTool(Tool):
             for t in todos:
                 if t["id"] == item_id:
                     t["done"] = True
-                    return ToolResult(True, _render(todos))
+                    return ToolResult(True, render_todos(todos))
             return ToolResult(False, f"todo: no item with id {item_id}")
         return ToolResult(False, f"todo: unknown action {action!r}; use one of {', '.join(ACTIONS)}")
