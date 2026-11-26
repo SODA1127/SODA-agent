@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,12 @@ TS = "2026-11-26T09:00:00.000Z"
 def line(role, text):
     return json.dumps({"type": role, "timestamp": TS, "message": {"role": role, "content": text if role == "user" else [
         {"type": "text", "text": text}]}}) + "\n"
+
+
+# Stamped now: a running task older than 6 h is left out of snapshots.
+BG_AGENT = json.dumps({"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(), "message": {"role": "assistant", "content": [
+    {"type": "tool_use", "id": "toolu_bg1", "name": "Agent",
+     "input": {"description": "Write tests", "prompt": "p", "run_in_background": True}}]}}) + "\n"
 
 
 async def recv(ws):
@@ -74,7 +81,7 @@ def test_hello_sessions_subscribe_tail_unsubscribe(tmp_path, monkeypatch):
             got["catalog"] = await recv(ws)
             got["backlog"] = await recv(ws)
             with open(transcript, "a") as f:
-                f.write(line("assistant", "live"))
+                f.write(line("assistant", "live") + BG_AGENT)
             got["live"] = await recv(ws)
             await ws.send(json.dumps({"type": "subscribe", "sessionId": "99999999-aaaa-4bbb-8ccc-000000000009"}))
             got["unknown"] = await recv(ws)
@@ -108,9 +115,13 @@ def test_hello_sessions_subscribe_tail_unsubscribe(tmp_path, monkeypatch):
     assert {e["source"] for e in cat["items"]} == {"builtin"} and any(e["name"] == "compact" for e in cat["items"])
     b = got["backlog"]
     assert b["type"] == "transcript" and b["backlog"] is True and b["cursor"] == 3 and "reset" not in b
-    assert [(e["seq"], e["role"], e["text"]) for e in b["events"]] == [(1, "user", "hi"), (2, "assistant", "hello")]
+    assert [(e["seq"], e["role"], e["text"]) for e in b["events"][:-1]] == [(1, "user", "hi"), (2, "assistant", "hello")]
+    assert b["events"][-1] == {"seq": 3, "sub": 1000, "kind": "tasks", "items": []}  # every subscribe: a snapshot
     live = got["live"]
-    assert "backlog" not in live and live["cursor"] == 4 and live["events"][0]["text"] == "live"
+    assert "backlog" not in live and live["cursor"] == 5 and live["events"][0]["text"] == "live"
+    tasks = live["events"][-1]
+    assert tasks["kind"] == "tasks" and tasks["seq"] == 5
+    assert [(t["id"], t["status"], t["description"]) for t in tasks["items"]] == [("toolu_bg1", "running", "Write tests")]
     assert got["unknown"] == {"type": "unavailable", "sessionId": "99999999-aaaa-4bbb-8ccc-000000000009",
                               "reason": "unknown_session"}
 

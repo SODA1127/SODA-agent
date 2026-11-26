@@ -106,6 +106,32 @@ export type ConnectionStatus = 'connecting' | 'open' | 'closed'
 // ---- cmux session viewer (view-only) ----------------------------------------
 // Wire format: web/worker/cmux/protocol.ts and runner/sodarun/protocol.py.
 
+// ---- attachments (console → session cwd/.soda-attachments) ------------------------------
+
+export const ATTACH_CHUNK_BYTES = 512 * 1024
+export const ATTACH_MAX_FILES = 4
+export const ATTACH_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+export const ATTACH_VIDEO_MAX_BYTES = 200 * 1024 * 1024
+export const ATTACH_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'video/mp4', 'video/quicktime'] as const
+
+export interface AttachmentBegin {
+  uploadId: string
+  /** Only for the runner's eyes; it is never used in a path or logged. */
+  name: string
+  mime: string
+  size: number
+  sha256: string
+}
+
+/** What the runner stored: paths relative to the session cwd. */
+export interface AttachmentStored {
+  kind: 'image' | 'video'
+  /** The image (HEIC already as JPEG), or a video's frames. */
+  files: string[]
+  /** A video's original. */
+  original?: string
+}
+
 /** `--from` the runner passes to `cmux agent message` (runner/sodarun/remote.py MESSAGE_FROM). */
 export const CONSOLE_SENDER = 'SODA 콘솔'
 
@@ -131,7 +157,21 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
     }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  /** Full snapshot of the session's background tasks; replaces the previous one. */
+  | { kind: 'tasks'; items: CmuxTask[] }
 )
+
+/** A background subagent, shell or workflow of a cmux session (runner/sodarun/tasks.py). */
+export interface CmuxTask {
+  id: string
+  kind: 'agent' | 'bash' | 'workflow'
+  /** Redacted on the Mac, at most 120 characters. */
+  description: string
+  subagentType?: string
+  startedAt: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  endedAt?: string
+}
 
 export interface CmuxSession {
   id: string

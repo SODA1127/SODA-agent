@@ -33,6 +33,7 @@ from . import workspaces as sidebar
 from .remote import AuditLog, remote_disabled
 from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
+from .tasks import TaskTracker
 from .transcript import find_transcript, map_raw_line
 
 log = logging.getLogger("soda-runner")
@@ -58,6 +59,9 @@ class Subscription:
     since: int | None
     tail: TranscriptTail | None = None
     told_missing: bool = False
+    #: Background tasks over the whole file (the backlog only carries the last lines).
+    tasks: TaskTracker = field(default_factory=TaskTracker)
+    tasks_sent: int = -1  # tracker version of the last `tasks` event sent
 
 
 @dataclass
@@ -351,11 +355,14 @@ class Runner:
                 reason = "starting" if self.starting(sub.session_id) else "no_transcript"
                 await self.send(unavailable(sub.session_id, reason))
             return
-        tail = TranscriptTail(path)
+        tail = TranscriptTail(path, observer=sub.tasks)
 
         def read() -> tuple[bool, list[dict[str, Any]], int]:
             reset, lines = tail.backlog(sub.since)
-            return reset, map_lines(lines), tail.lines
+            # Every subscribe gets the current task snapshot, whatever window the backlog covers.
+            events = map_lines(lines) + [sub.tasks.event(tail.lines)]
+            sub.tasks_sent = sub.tasks.version
+            return reset, events, tail.lines
 
         reset, events, cursor = await asyncio.to_thread(read)
         if self.subs.get(sub.session_id) is not sub:
@@ -373,9 +380,13 @@ class Runner:
                     continue
                 tail = sub.tail
 
-                def poll(tail: TranscriptTail = tail) -> tuple[str, list[dict[str, Any]], int]:
+                def poll(tail: TranscriptTail = tail, sub: Subscription = sub) -> tuple[str, list[dict[str, Any]], int]:
                     status, lines = tail.poll()
-                    return status, map_lines(lines), tail.lines
+                    events = map_lines(lines)
+                    if status == "reset" or sub.tasks.version != sub.tasks_sent:
+                        events.append(sub.tasks.event(tail.lines))
+                        sub.tasks_sent = sub.tasks.version
+                    return status, events, tail.lines
 
                 status, events, cursor = await asyncio.to_thread(poll)
                 if self.subs.get(sub.session_id) is not sub:

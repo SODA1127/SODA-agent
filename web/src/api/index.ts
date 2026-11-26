@@ -1,7 +1,7 @@
 import type { CmuxCallback, CmuxLiveCallback, ConsoleApi, EventCallback, StatusCallback } from './ConsoleApi'
 import { HttpApi } from './HttpApi'
 import { MockApi } from './mock/MockApi'
-import type { CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision } from './types'
+import type { AttachmentBegin, CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision } from './types'
 
 export type { ConsoleApi } from './ConsoleApi'
 export { ApiError, errorText, isStepUpRequired } from './ConsoleApi'
@@ -42,6 +42,10 @@ export class CompositeApi implements ConsoleApi {
   createCmuxSession = (input: CreateCmuxSessionInput) => this.cmux.createCmuxSession(input)
   sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
   sendCmuxSlash = (sessionId: string, text: string) => this.cmux.sendCmuxSlash(sessionId, text)
+  beginAttachment = (sessionId: string, meta: AttachmentBegin) => this.cmux.beginAttachment(sessionId, meta)
+  sendAttachmentChunk = (uploadId: string, index: number, data: string) => this.cmux.sendAttachmentChunk(uploadId, index, data)
+  endAttachment = (uploadId: string) => this.cmux.endAttachment(uploadId)
+  abortAttachment = (uploadId: string) => this.cmux.abortAttachment(uploadId)
   trustCmuxFolder = (sessionId: string) => this.cmux.trustCmuxFolder(sessionId)
   closeCmuxSession = (sessionId: string) => this.cmux.closeCmuxSession(sessionId)
   decideCmuxPermission = (askId: string, decision: Decision) => this.cmux.decideCmuxPermission(askId, decision)
@@ -60,7 +64,8 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
  * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled),
  * `?sendfail=1` (the next mock cmux send fails), `?slashbusy=1` (the first mock slash command answers `busy`),
- * `?eventfirst=1` (a sent message's transcript line arrives before the send result).
+ * `?eventfirst=1` (a sent message's transcript line arrives before the send result),
+ * `?attachfail=1` (the next mock attachment upload fails half way).
  */
 export function createApi(search = typeof window === 'undefined' ? '' : window.location.search): ConsoleApi {
   const params = new URLSearchParams(search)
@@ -80,6 +85,7 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
         cmuxSendFailures: Number(params.get('sendfail') ?? '0') || 0,
         cmuxEventFirst: params.get('eventfirst') === '1',
         cmuxSlashBusy: Number(params.get('slashbusy') ?? '0') || 0,
+        cmuxAttachFailures: Number(params.get('attachfail') ?? '0') || 0,
       })
     : undefined
   const http = sprintKind === 'http' || cmuxKind === 'http' ? new HttpApi() : undefined

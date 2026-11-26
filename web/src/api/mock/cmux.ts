@@ -12,6 +12,7 @@ import {
   type CmuxWorkspace,
   type CmuxWorkspaceList,
   type CmuxStreamMessage,
+  type CmuxTask,
   type CreateCmuxSessionInput,
   type CreatedCmuxSession,
   type CreatedProject,
@@ -23,6 +24,11 @@ import {
   type SentCmuxSlash,
   type StepUpState,
   MAX_SLASH_BYTES,
+  type AttachmentBegin,
+  type AttachmentStored,
+  ATTACH_IMAGE_MAX_BYTES,
+  ATTACH_MIMES,
+  ATTACH_VIDEO_MAX_BYTES,
   CONSOLE_SENDER,
 } from '../types'
 import { MOCK_CATALOG, mockSlashReply } from './slash'
@@ -31,6 +37,7 @@ type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'tasks'; items: CmuxTask[] }
 
 /** A step of a mock transcript: `gap` JSONL lines skipped (meta lines), `delay` ms in live playback. */
 interface Line {
@@ -152,6 +159,17 @@ const LIVE_SCRIPT: Line[] = [
   a('타입 검사와 테스트가 모두 통과했습니다. 다음으로 390px과 1440px에서 스크린샷을 확인하겠습니다.'),
 ]
 
+/** Background tasks of the live session, `startedAt`/`endedAt` as seconds before load. */
+const LIVE_TASKS: (Omit<CmuxTask, 'startedAt' | 'endedAt'> & { startedAgo: number; endedAgo?: number })[] = [
+  { id: 'toolu_m0b', kind: 'bash', description: 'npm run dev (vite, port 5173)', startedAgo: 9 * 60 + 41, status: 'running' },
+  { id: 'toolu_m0c', kind: 'agent', description: 'cmux 목록 화면 코드 리뷰', subagentType: 'code-reviewer', startedAgo: 4 * 60 + 12, status: 'running' },
+  { id: 'toolu_m0d', kind: 'agent', description: '390px · 1440px 스크린샷 확인하고 깨진 레이아웃 찾기', subagentType: 'general-purpose', startedAgo: 65, status: 'running' },
+  { id: 'toolu_m0e', kind: 'agent', description: 'AppShell 탭 구성 조사', subagentType: 'Explore', startedAgo: 3 * 60, endedAgo: 8, status: 'completed' },
+  { id: 'toolu_m0f', kind: 'bash', description: 'npx tsc -b --watch', startedAgo: 7 * 60, endedAgo: 3, status: 'failed' },
+]
+/** The live session's 2nd agent finishes this long after load (ms at speed 1). */
+const LIVE_TASK_DONE_MS = 12_000
+
 interface SessionRecord {
   session: CmuxSession
   events: CmuxEvent[]
@@ -188,6 +206,8 @@ export interface MockCmuxOptions {
   eventFirst?: boolean
   /** The next this many slash commands answer `busy`. */
   slashBusy?: number
+  /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
+  attachFailures?: number
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
@@ -321,6 +341,8 @@ export class MockCmux {
   private replyCursor = 0
   private sendFailures: number
   private slashBusy: number
+  private attachFailures: number
+  private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
   private readonly workspaces: MockWorkspace[] = WORKSPACES.map((w) => ({ ...w }))
@@ -331,6 +353,7 @@ export class MockCmux {
     this.remoteDisabled = opts.remoteDisabled ?? false
     this.sendFailures = opts.sendFailures ?? 0
     this.slashBusy = opts.slashBusy ?? 0
+    this.attachFailures = opts.attachFailures ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
@@ -381,7 +404,21 @@ export class MockCmux {
       const rec = this.records.get(sid)
       if (rec) rec.session.workspace = wid
     }
-    if (opts.autoStart ?? true) this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+    const liveRec = this.records.get(MOCK_CMUX_IDS.live)!
+    const tasks = LIVE_TASKS.map(({ startedAgo, endedAgo, ...t }) => ({
+      ...t,
+      startedAt: new Date(now - startedAgo * 1000).toISOString(),
+      ...(endedAgo !== undefined ? { endedAt: new Date(now - endedAgo * 1000).toISOString() } : {}),
+    }))
+    this.append(liveRec, { body: { kind: 'tasks', items: tasks } }, now)
+    if (opts.autoStart ?? true) {
+      this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+      this.later(() => {
+        const at = new Date(this.opts.now()).toISOString()
+        const items = tasks.map((t) => (t.id === 'toolu_m0d' ? { ...t, status: 'completed' as const, endedAt: at } : t))
+        this.push(liveRec, { body: { kind: 'tasks', items }, gap: 0 })
+      }, LIVE_TASK_DONE_MS / opts.speed)
+    }
     if (opts.trust) {
       const id = MOCK_CMUX_IDS.trust
       const cwd = `${MOCK_ROOT}/schedule-bot`
@@ -600,6 +637,58 @@ export class MockCmux {
       this.later(() => this.push(rec, { body: { kind: 'message', role: 'assistant', text: mockSlashReply(m[1]) } }), 900 / this.opts.speed)
     }, 500 / this.opts.speed)
     return { command: m[1], confirmed: true }
+  }
+
+  // ---- attachments: same checks as the runner, files are not kept ----------------------
+
+  async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
+    await this.wait()
+    this.guardWrite()
+    if (!this.records.has(sessionId)) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    if (!(ATTACH_MIMES as readonly string[]).includes(meta.mime)) throw new ApiError(415, 'bad_type', 'bad_type')
+    const cap = meta.mime.startsWith('video/') ? ATTACH_VIDEO_MAX_BYTES : ATTACH_IMAGE_MAX_BYTES
+    if (meta.size <= 0 || meta.size > cap) throw new ApiError(413, 'too_large', 'too_large')
+    const fail = this.attachFailures > 0
+    if (fail) this.attachFailures -= 1
+    this.uploads.set(meta.uploadId, { sessionId, mime: meta.mime, size: meta.size, received: 0, next: 0, fail })
+  }
+
+  async attachmentChunk(uploadId: string, index: number, data: string): Promise<void> {
+    // A chunk takes a moment, so the progress bar moves.
+    await new Promise((r) => setTimeout(r, Math.max(this.opts.latency, 220 / this.opts.speed)))
+    this.guardWrite()
+    const up = this.uploads.get(uploadId)
+    if (!up) throw new ApiError(404, 'unknown_upload', 'unknown_upload')
+    if (index < up.next) return
+    if (index > up.next) throw new ApiError(409, 'out_of_order', 'out_of_order')
+    if (up.fail && index >= 1) {
+      this.uploads.delete(uploadId)
+      throw new ApiError(502, 'runner_error', 'runner_error')
+    }
+    up.received += Math.floor((data.length * 3) / 4)
+    up.next += 1
+  }
+
+  async endAttachment(uploadId: string): Promise<AttachmentStored> {
+    await this.wait()
+    this.guardWrite()
+    const up = this.uploads.get(uploadId)
+    if (!up) throw new ApiError(404, 'unknown_upload', 'unknown_upload')
+    this.uploads.delete(uploadId)
+    if (up.fail) throw new ApiError(502, 'runner_error', 'runner_error')
+    const d = new Date(this.opts.now())
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const stem = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${uploadId.slice(0, 6)}`
+    if (up.mime.startsWith('video/')) {
+      const ext = up.mime === 'video/quicktime' ? 'mov' : 'mp4'
+      return { kind: 'video', files: [1, 2, 3, 4].map((i) => `.soda-attachments/${stem}-f${i}.jpg`), original: `.soda-attachments/${stem}.${ext}` }
+    }
+    const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }[up.mime] ?? 'jpg'
+    return { kind: 'image', files: [`.soda-attachments/${stem}.${ext}`] }
+  }
+
+  async abortAttachment(uploadId: string): Promise<void> {
+    this.uploads.delete(uploadId)
   }
 
   async decide(askId: string, decision: Decision): Promise<void> {

@@ -158,6 +158,19 @@ describe('slash menu in the composer', () => {
     await waitFor(() => expect(message).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/tmp 폴더 지워도 돼?'))
   })
 
+  it('a command cannot carry attachments', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.upload(screen.getByTestId('attach-input'), [new File([new Uint8Array(64)], 'a.png', { type: 'image/png' })])
+    await user.type(box, '/compact')
+    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령에는 첨부를 붙일 수 없어요')
+    expect(screen.getByTestId('composer-send')).toBeDisabled()
+    await user.click(screen.getByTestId('attach-remove'))
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
+    expect(screen.getByTestId('composer-send')).toBeEnabled()
+  })
+
   it('a command with a backslash cannot be sent', async () => {
     const user = userEvent.setup()
     const box = await chat()

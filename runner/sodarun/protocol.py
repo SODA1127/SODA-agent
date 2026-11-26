@@ -8,6 +8,8 @@ Runner → hub::
     {"type": "transcript", "sessionId", "events": [Event, …], "cursor": <last line read>,
      "reset"?: true,     # line numbers restarted (file truncated/replaced): drop what you have
      "backlog"?: true}   # answer to a subscribe (recent history), not a live append
+    # events: transcript.py; plus {seq, sub: 1000, kind: "tasks", items} (tasks.py), a full snapshot
+    # of the background tasks, sent with every subscribe answer and whenever the set changes
     {"type": "unavailable", "sessionId", "reason": "unknown_session" | "no_transcript"}
     {"type": "catalog", "sessionId", "items": [{name, description, source, interactive?, hint?}, …]}
                          # on subscribe: slash commands and skills (catalog.py), ≤ 500 items, ≤ 64 KiB

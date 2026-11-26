@@ -94,3 +94,21 @@ describe('cmux ids across a backlog replay', () => {
     expect(s.items).toHaveLength(1)
   })
 })
+
+describe('applyCmux tasks snapshots', () => {
+  const task = { id: 't1', kind: 'agent', description: 'Write tests', startedAt: '2026-11-26T09:00:00Z', status: 'running' } as const
+  const snap = (seq: number, status: 'running' | 'completed' = 'running'): CmuxEvent => ({
+    seq,
+    sub: 1000,
+    kind: 'tasks',
+    items: [{ ...task, status }],
+  })
+
+  it('keeps the newest snapshot, adds no chat item, and resets with the stream', () => {
+    const s = fold([m(1, 'a'), snap(1)], [snap(3, 'completed')], [snap(2)]) // a late older snapshot never wins
+    expect(s.items.map((i) => i.key)).toEqual(['1.0'])
+    expect(s.tasks).toMatchObject({ seq: 3, items: [{ status: 'completed' }] })
+    expect(s.lastSeq).toBe(3)
+    expect(applyCmux(s, { type: 'reset' }).tasks).toBeUndefined()
+  })
+})

@@ -13,6 +13,7 @@ export type SlashStatus =
 export type SlashOutcome = 'sent' | 'failed' | 'cancelled'
 
 const SENT_SHOWN_MS = 4000
+export const SESSION_BUSY = '세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.'
 
 /**
  * The composer's `/` menu and slash command sending.
@@ -28,12 +29,15 @@ export function useSlashCommands({
   text,
   setText,
   inputRef,
+  attachments = 0,
 }: {
   sessionId: string
   catalog: readonly SlashEntry[] | undefined
   text: string
   setText: (text: string) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
+  /** Files waiting in the composer: a command cannot carry them. */
+  attachments?: number
 }) {
   const api = useApi()
   const { guard } = useStepUp()
@@ -44,7 +48,10 @@ export function useSlashCommands({
   const open = items.length > 0 && dismissed !== text
   const [sel, setSel] = useState({ q: '', i: 0 })
   const active = open && sel.q === query ? Math.min(sel.i, items.length - 1) : 0
-  const command: SlashCommand | undefined = useMemo(() => parseCommand(text, catalog), [text, catalog])
+  const command: SlashCommand | undefined = useMemo(() => {
+    const c = parseCommand(text, catalog)
+    return c && !c.problem && attachments > 0 ? { ...c, problem: '명령에는 첨부를 붙일 수 없어요' } : c
+  }, [text, catalog, attachments])
   const [status, setStatus] = useState<SlashStatus | null>(null)
 
   useEffect(() => {
@@ -104,8 +111,10 @@ export function useSlashCommands({
           setStatus(null)
           return 'cancelled'
         }
+        // `busy` here means Claude is working (the same code means "too many uploads" elsewhere).
         const busy = e instanceof ApiError && e.code === 'busy'
-        setStatus({ kind: busy ? 'busy' : 'failed', text: body, error: errorText(e, '명령을 보내지 못했습니다.') })
+        const error = busy ? SESSION_BUSY : errorText(e, '명령을 보내지 못했습니다.')
+        setStatus({ kind: busy ? 'busy' : 'failed', text: body, error })
         return 'failed'
       }
     },
