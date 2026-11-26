@@ -229,6 +229,88 @@ def test_shell_deny(command):
     assert reason
 
 
+# Bypasses from the security review: layer 1 must deny them in every profile.
+LAYER1_BYPASSES = [
+    # git push / send-pack, however it is quoted or formatted
+    'git -c user.name="a b" push',
+    'git -C"." push',
+    "git -C'.' push origin main",
+    "git --git-dir=.git push",
+    "git send-pack origin main",
+    "git -C x send-pack origin",
+    "git-send-pack origin",
+    "git config alias.p push && git p",
+    # git -c with keys that run commands or replace subcommands
+    "git -c alias.p=push p",
+    "git -c alias.st='!sh -c id' st",
+    "git -c Alias.P=push P",
+    "git -c core.pager='sh -c id' log",
+    "git -c core.sshCommand='sh -c id' fetch",
+    "git -c core.sshcommand=x fetch",
+    "git -c core.hooksPath=hooks commit -m x",
+    "git -c core.editor=vi commit",
+    "git -c core.fsmonitor='sh -c id' status",
+    "git -c credential.helper='!sh -c id' fetch",
+    "git --config-env=alias.p=P p",
+    "git -calias.p=push p",
+    # upload-pack / receive-pack run a command
+    "git fetch --upload-pack='sh -c id' origin",
+    "git ls-remote --upload-pack 'sh -c id' origin",
+    "git clone --upload-pack=x a b",
+    "git fetch --receive-pack=x",
+    # git config setting an alias
+    "git config alias.st status",
+    "git config --global alias.p push",
+    "git config --add Alias.x '!sh'",
+    # privilege escalation
+    "/bin/su",
+    "/bin/su root -c id",
+    "/usr/bin/su -",
+    "sudoedit /etc/hosts",
+    "/usr/bin/sudoedit x",
+    "pkexec ls",
+    "/usr/bin/pkexec ls",
+    "doas ls",
+    "ls && doas -u root id",
+    # every tee target is checked
+    "tee a ~/.bashrc",
+    "echo x | tee a ~/.bashrc",
+    "echo x | tee a b /etc/hosts",
+    "echo x | tee -a a ../x",
+    "echo x | tee -- a /etc/x",
+    "echo x | tee a $HOME/.zshrc",
+]
+
+
+@pytest.mark.parametrize("command", LAYER1_BYPASSES)
+def test_layer1_closes_reported_bypasses(command):
+    assert perm.builtin_deny(command), command
+    shell = REG.get("shell")
+    for p in ("read-only", "workspace-write", "full"):
+        assert gate(p).check(sh(command), shell) is D, (p, command)
+
+
+@pytest.mark.parametrize("command", [
+    "git commit -m push",        # accepted false positive: the safe side
+    "git log --grep push",
+])
+def test_layer1_git_push_rule_is_broad(command):
+    assert perm.builtin_deny(command) == "git push", command
+
+
+@pytest.mark.parametrize("command", [
+    "git log --oneline",
+    "git -c color.ui=never log",
+    "git config user.name",
+    "echo x | tee a b",
+    "tee -a out.log",
+    "echo surge",
+    "ls subdir",
+])
+def test_layer1_does_not_deny_safe_forms(command):
+    assert perm.builtin_deny(command) is None, command
+
+
 ASK_COMMANDS = [
     "pip install requests",
     "pip3 install -r requirements.txt",
@@ -267,7 +349,6 @@ ALLOW_COMMANDS = [
     "python3 -m pytest tests/ -q",
     "git status",
     "git diff HEAD~1",
-    "git commit -m 'push the fix'",
     'git commit -m "reset --hard is dangerous"',
     "git log --oneline | head",
     "git reset HEAD~1",

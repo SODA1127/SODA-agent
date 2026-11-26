@@ -43,8 +43,11 @@ again after quotes, backslashes and ``$IFS`` are removed (so ``s''udo``,
 - cwd changes: ``cd / && rm -rf usr``; relative paths are taken as inside
   the workspace;
 - writes outside the workspace by ``cp``, ``mv``, ``ln``, ``sed -i``,
-  ``touch``, ``mkdir`` and the like (only ``rm``, ``>``, ``tee`` are checked);
-- aliases, functions and git aliases (``git p`` for ``git push``);
+  ``touch``, ``mkdir`` and the like (only ``rm``, ``>`` and every ``tee``
+  file are checked);
+- aliases and functions. Git aliases are covered only where they are set:
+  ``git -c alias.*``, ``git config alias.*`` (and ``push``/``send-pack`` as
+  any word after ``git`` is DENY, so ``git commit -m push`` is DENY too);
 - a process that leaves the process group with ``setsid`` (see shell.py).
 
 It also has false positives: a pattern inside a quoted string is still a
@@ -125,17 +128,30 @@ _GIT = r"\bgit(?:\s+(?:-C|-c|--git-dir|--work-tree|--namespace)(?:\s+|=)\S+|\s+-
 # a path outside the workspace: absolute, home, or parent; /dev/null & co. are fine
 _OUTSIDE = r"(?!/dev/(?:null|stdout|stderr|tty|fd/\d+)\b)(?:/|~|\$\{?HOME\b|\.\.(?:/|\s|$))"
 
+# git config keys that run a command or replace a subcommand (git keys ignore case)
+_GIT_EXEC_KEYS = r"(?i:alias\.|core\.(?:pager|sshcommand|hookspath|editor|fsmonitor)\b|credential\.)"
+# `git` and anything up to the end of its simple command
+_GIT_CMD = r"\bgit\b[^;&|\n]*"
+
 DENY_RULES: list[tuple[str, re.Pattern[str]]] = [(label, re.compile(rx)) for label, rx in [
-    ("sudo", r"\bsudo\b"),
+    ("sudo", r"\bsudo(?:edit)?\b"),
     ("doas", r"\bdoas\b"),
-    ("su", r"(?:^|[\s;&|(`])su(?:\s|$)"),
+    ("pkexec", r"\bpkexec\b"),
+    ("runuser", r"\brunuser\b"),
+    ("su", r"(?:^|[\s;&|(`])(?:\S*/)?su(?:\s|$)"),
     ("download piped to a shell", rf"\b(?:curl|wget)\b[^;&]*?\|\s*(?:sudo\s+)?(?:\S*/)?{_INTERPRETERS}\b"),
     ("download run by a shell", rf"\b(?:eval|{_SHELLS}\s+-c)\s+\$\(\s*(?:curl|wget)\b"),
     ("download run by a shell", rf"(?:\bsource|(?:^|[\s;&|(])\.|\b{_SHELLS})\s+<\(\s*(?:curl|wget)\b"),
-    ("git push", _GIT + r"\s+push\b"),
+    # Any `push`/`send-pack` word after `git` in the same simple command, so
+    # quoting and global options do not matter. Also hits `git commit -m push`:
+    # the safe side.
+    ("git push", _GIT_CMD + r"\s(?:push|send-pack)\b"),
+    ("git push", r"\bgit-(?:send-pack|receive-pack)\b"),
+    ("git -c with a command key", _GIT_CMD + r"\s(?:-c\s*|--config-env[=\s]\s*)" + _GIT_EXEC_KEYS),
+    ("git --upload-pack/--receive-pack", _GIT_CMD + r"\s--(?:upload|receive)-pack\b"),
+    ("git config alias", _GIT_CMD + r"\sconfig\b[^;&|\n]*\s(?i:alias\.)"),
     ("git reset --hard", _GIT + r"\s+reset\b[^;&|\n]*\s--hard\b"),
     ("redirect outside the workspace", r">\|?\s*" + _OUTSIDE),
-    ("tee outside the workspace", r"\btee\b(?:\s+-\S+)*\s+" + _OUTSIDE),
     ("mkfs", r"\bmkfs(?:\.\w+)?\b"),
     ("dd to a device", r"\bdd\b[^;&|]*\bof=/dev/"),
     ("shutdown/reboot", r"\b(?:shutdown|reboot|halt|poweroff)\b"),
@@ -160,8 +176,10 @@ ASK_RULES: list[tuple[str, re.Pattern[str]]] = [(label, re.compile(rx)) for labe
     ("pipe into a shell", rf"\|\s*(?:\S*/)?{_SHELLS}\b"),
 ]]
 
-# rm and its arguments up to the end of the simple command
-_RM = re.compile(r"(?:^|[\s;&|(`{!])(?:\S*/)?rm\s+([^;&|`()<>\n]*)")
+# rm / tee and their arguments up to the end of the simple command
+_ARGS_END = r"\s+([^;&|`()<>\n]*)"
+_RM = re.compile(r"(?:^|[\s;&|(`{!])(?:\S*/)?rm" + _ARGS_END)
+_TEE = re.compile(r"(?:^|[\s;&|(`{!])(?:\S*/)?tee" + _ARGS_END)
 _IFS = re.compile(r"\$\{?IFS\}?")
 _UNSIMPLE = re.compile(r"[;&|`<>\n]|\$\(")
 
@@ -180,8 +198,9 @@ def _outside_target(arg: str) -> bool:
     return norm == ".." or norm.startswith("../")
 
 
-def _rm_outside(text: str) -> bool:
-    for m in _RM.finditer(text):
+def _args_outside(rx: re.Pattern[str], text: str) -> bool:
+    """True if any file argument of a command matched by ``rx`` is outside."""
+    for m in rx.finditer(text):
         only_paths = False
         for tok in m.group(1).split():
             if tok == "--" and not only_paths:
@@ -204,8 +223,10 @@ def _first_match(rules: list[tuple[str, re.Pattern[str]]], forms: list[str]) -> 
 def builtin_deny(command: str) -> str | None:
     """Label of the built-in deny rule the command hits, or None."""
     forms = _command_forms(command)
-    if any(_rm_outside(f) for f in forms):
+    if any(_args_outside(_RM, f) for f in forms):
         return "rm outside the workspace"
+    if any(_args_outside(_TEE, f) for f in forms):
+        return "tee outside the workspace"
     return _first_match(DENY_RULES, forms)
 
 
