@@ -106,6 +106,25 @@ def test_assistant_tool_only_has_no_empty_text_block(post):
     assert blocks == [{"type": "tool_use", "id": "t1", "name": "tree", "input": {}}]
 
 
+@pytest.mark.parametrize("text", ["\n\n", " ", "\t\n "])
+def test_whitespace_only_text_is_not_sent_with_tool_use(post, text):
+    rec = post(_ok([{"type": "text", "text": "x"}]))
+    _provider().complete([
+        Message("user", "hi"),
+        Message("assistant", text, tool_calls=[ToolCall("t1", "tree", {})]),
+        Message("tool", "r", tool_call_id="t1"),
+    ], [])
+    blocks = rec.last_json["messages"][1]["content"]
+    assert blocks == [{"type": "tool_use", "id": "t1", "name": "tree", "input": {}}]
+
+
+def test_whitespace_only_assistant_gets_placeholder_text(post):
+    rec = post(_ok([{"type": "text", "text": "x"}]))
+    _provider().complete([Message("user", "hi"), Message("assistant", "\n\n"), Message("user", "go")], [])
+    blocks = rec.last_json["messages"][1]["content"]
+    assert len(blocks) == 1 and blocks[0]["type"] == "text" and blocks[0]["text"].strip()
+
+
 def test_empty_assistant_gets_placeholder_text(post):
     rec = post(_ok([{"type": "text", "text": "x"}]))
     _provider().complete([Message("user", "hi"), Message("assistant", ""), Message("user", "go")], [])

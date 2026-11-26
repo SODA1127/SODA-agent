@@ -22,7 +22,8 @@ def _blocks(m: Message) -> list[dict]:
         return [{"type": "tool_result", "tool_use_id": m.tool_call_id,
                  "content": m.text, "is_error": not m.ok}]
     blocks: list[dict] = []
-    if m.text:
+    # The API rejects text blocks that are empty or only whitespace.
+    if m.text.strip():
         blocks.append({"type": "text", "text": m.text})
     for c in m.tool_calls:
         blocks.append({"type": "tool_use", "id": c.id, "name": c.name, "input": c.args})
