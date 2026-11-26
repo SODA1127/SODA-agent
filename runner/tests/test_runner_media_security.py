@@ -325,3 +325,73 @@ def test_sub_session_ids_cannot_fetch_and_sidechain_lines_make_no_refs():
         {"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": "/Users/me/p/a.png"}}]}}
     kinds = [e["kind"] for e in map_line(1, line, sidechain=True)]
     assert "media" not in kinds and "file" not in kinds and "message" in kinds
+
+
+# ---- re-review N1: more secret files (each one, and a case variant) ---------------------------
+
+N1_SECRETS = [
+    ".dev.vars", ".envrc", "local.properties", "keystore.properties", "gradle.properties", "prod.tfvars",
+    "terraform.tfstate", "terraform.tfstate.backup", "google-services.json", "GoogleService-Info.plist", ".mcp.json",
+    ".claude/settings.local.json", "service-account-prod.json", ".htpasswd", ".s3cfg", ".boto", "vault.kdbx",
+    "signing.asc", "secring.gpg", "dist.mobileprovision", "pip.conf", ".yarnrc.yml", "kubeconfig", "kubeconfig-prod.yaml",
+    "key.p8", "cert.cer", "cert.der", "server.crt", "AuthKey_ABC123.p8",
+]
+
+
+@pytest.mark.parametrize("name", N1_SECRETS)
+def test_n1_denylist(name):
+    from sodarun.mediarefs import is_sensitive
+    assert is_sensitive(f"/r/proj/{name}")
+    assert is_sensitive(f"/r/proj/{name.upper()}")
+    assert is_sensitive(f"/r/proj/{name}".replace("/r/proj/", "/r/proj/sub/"))
+
+
+@pytest.mark.parametrize("name", N1_SECRETS)
+def test_n1_files_are_refused_inside_a_root(tmp_path, name):
+    root = tmp_path / "git"
+    p = root / "proj" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("FAKE\n")
+    with pytest.raises(MediaRefused) as e:
+        open_download(str(p), download_dirs([str(root)], None, home=tmp_path / "home")).close()
+    assert e.value.code == "sensitive"
+
+
+@pytest.mark.parametrize("name", ["settings.json", "build.gradle", "main.tf", "Info.plist", "package.json", "pyproject.toml"])
+def test_n1_ordinary_project_files_still_pass(name):
+    from sodarun.mediarefs import is_sensitive
+    assert not is_sensitive(f"/r/proj/{name}")
+
+
+# ---- re-review N4: errors log the exception type and exit codes only ------------------------
+
+def test_n4_unexpected_errors_log_the_type_only(tmp_path, caplog, monkeypatch):
+    root = tmp_path / "git"
+    (root / "p").mkdir(parents=True)
+    f = root / "p" / "private-name.txt"
+    f.write_text("x")
+
+    def boom(*_a, **_k):
+        raise OSError(2, "No such file", str(f))  # an error whose text carries a path
+    rig = Rig(tmp_path, [str(root)], root / "p", [read(f)])
+    monkeypatch.setattr(M, "open_download", boom)
+    monkeypatch.setattr(M, "open_media_file", boom)
+    with caplog.at_level(logging.DEBUG):
+        assert rig.go(path_ref(str(f))) == "runner_error"
+        rig.go(path_ref(str(f)), "fetch_media")
+    assert "private-name" not in caplog.text and "failed: FileNotFoundError" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_n4_attachment_tools_log_exit_codes_only(tmp_path, caplog):
+    from sodarun.attachments import Attachments
+
+    async def failing(argv, timeout=0):
+        return 1, "", f"cannot open {argv[-1]} near /Users/me/.ssh/id_rsa"
+    a = Attachments(roots=lambda: [], sessions=lambda: [], disable_file=tmp_path / "x", audit=AuditLog(tmp_path / "a.jsonl"),
+                    state_file=tmp_path / "s.json", run=failing, ffmpeg="/opt/homebrew/bin/ffmpeg")
+    video = tmp_path / "private-clip.mp4"
+    video.write_bytes(MP4)
+    with caplog.at_level(logging.DEBUG):
+        assert asyncio.run(a.frames(video)) == []
+    assert ".ssh" not in caplog.text and "private-clip" not in caplog.text and "exited 1" in caplog.text

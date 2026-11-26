@@ -188,6 +188,11 @@ SENSITIVE_NAMES = (
     ".netrc", ".npmrc", ".pypirc", "*cred*", "*secret*", "*token*", ".claude.json",
     "*_history", ".git-credentials", ".pgpass", "auth.json", "oauth*", "cookies*", "login data",
     "*.db", "*.sqlite*", "*.keychain*",
+    # re-review N1: project and tool config that carries keys or passwords
+    ".dev.vars", ".envrc", "local.properties", "keystore.properties", "gradle.properties", "*.tfvars", "*.tfstate*",
+    "google-services.json", "googleservice-info.plist", ".mcp.json", "service-account*.json", ".htpasswd", ".s3cfg",
+    ".boto", "*.kdbx", "*.asc", "secring.gpg", "*.mobileprovision", "pip.conf", ".yarnrc.yml", "kubeconfig*",
+    "*.p8", "*.cer", "*.der", "*.crt",
 )
 #: A component equal to one of these: everything below it.
 SENSITIVE_DIRS = frozenset({
@@ -195,7 +200,7 @@ SENSITIVE_DIRS = frozenset({
     ".gcloud", ".password-store",
 })
 #: Two components in a row: everything below them.
-SENSITIVE_PAIRS = frozenset({("library", "keychains"), (".claude", "projects")})
+SENSITIVE_PAIRS = frozenset({("library", "keychains"), (".claude", "projects"), (".claude", "settings.local.json")})
 
 
 def is_sensitive(path: str) -> bool:

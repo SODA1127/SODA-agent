@@ -590,7 +590,7 @@ class MediaServer:
         except asyncio.CancelledError:
             self.audit.write("fetch_media", ref, "cancelled", detail=detail)
         except Exception as e:  # noqa: BLE001
-            log.exception("fetch_media failed")
+            log.error("fetch_media failed: %s", type(e).__name__)  # never the message or traceback: they name paths
             await self.send(media_frame("media_error", req, reason="runner_error"))
             self.audit.write("fetch_media", ref, "error", detail=f"{detail} {type(e).__name__}")
         finally:
@@ -623,7 +623,7 @@ class MediaServer:
         except asyncio.CancelledError:
             self.audit.write("fetch_file", ref, "cancelled", detail=detail)
         except Exception as e:  # noqa: BLE001
-            log.exception("fetch_file failed")
+            log.error("fetch_file failed: %s", type(e).__name__)
             await self.send(media_frame("media_error", req, reason="runner_error"))
             self.audit.write("fetch_file", ref, "error", detail=f"{detail} {type(e).__name__}")
         finally:
@@ -717,7 +717,7 @@ class MediaServer:
                 code, text, _ = await self.run(sips_size_argv(self.sips, src), timeout=SIPS_TIMEOUT_SECONDS)
                 dims = parse_sips_size(text) if code == 0 else None
             resize = dims is None or max(dims) > DOWNSCALE_SIDE
-            code, _o, err = await self.run(sips_downscale_argv(self.sips, src, out, resize=resize),
+            code, _o, _err = await self.run(sips_downscale_argv(self.sips, src, out, resize=resize),
                                            timeout=SIPS_TIMEOUT_SECONDS)
             if code != 0 or not out.is_file() or out.is_symlink():
                 log.warning("sips exited %s", code)  # never stderr: it names paths

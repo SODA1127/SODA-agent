@@ -281,7 +281,7 @@ class Attachments:
                 self.audit.write(t, uid, "refused", detail=e.code)
             return False, None, e.code
         except Exception as e:  # noqa: BLE001
-            log.exception("%s failed", t)
+            log.error("%s failed: %s", t, type(e).__name__)  # never the message or traceback: they name paths
             if uid in self.uploads:
                 self._drop(self.uploads[uid], "error", detail=type(e).__name__)
             return False, None, "runner_error"
@@ -403,9 +403,9 @@ class Attachments:
             if not self.sips:
                 raise RemoteError("convert_failed", "sips is missing: cannot convert HEIC")
             jpg = final.with_suffix(".jpg")
-            code, _o, err = await self.run(sips_argv(self.sips, final, jpg), timeout=SIPS_TIMEOUT_SECONDS)
+            code, _o, _err = await self.run(sips_argv(self.sips, final, jpg), timeout=SIPS_TIMEOUT_SECONDS)
             if code != 0 or not jpg.is_file():
-                log.warning("sips exited %s: %s", code, err.strip()[:200])
+                log.warning("sips exited %s", code)  # never stderr: it names paths
                 _unlink(jpg)
                 raise RemoteError("convert_failed", "HEIC to JPEG failed")
             _unlink(final)
@@ -428,11 +428,11 @@ class Attachments:
         out_paths: list[Path] = []
         for i, at in enumerate(frame_times(duration), start=1):
             out = video.with_name(f"{video.stem}-f{i}.jpg")
-            code, _o, err = await self.run(ffmpeg_frame_argv(self.ffmpeg, video, at, out), timeout=FFMPEG_TIMEOUT_SECONDS)
+            code, _o, _err = await self.run(ffmpeg_frame_argv(self.ffmpeg, video, at, out), timeout=FFMPEG_TIMEOUT_SECONDS)
             if code == 0 and out.is_file() and not out.is_symlink():
                 out_paths.append(out)
             else:
-                log.warning("ffmpeg frame %d exited %s: %s", i, code, err.strip()[:200])
+                log.warning("ffmpeg frame %d exited %s", i, code)
                 _unlink(out)
         return out_paths
 
