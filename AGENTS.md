@@ -104,6 +104,8 @@ soda-agent/
 - MCP·ACP 부분집합은 손으로 구현했다(`jsonrpc.py`). `mcp` SDK 2.x는 1.x와 API가 다르고 프로세스 생성을 직접 쥐어서 그룹 kill·env 화이트리스트를 못 건다. SDK는 상호운용 테스트에만 쓴다(없으면 skip).
 - soda-mcp: cwd = 실행 디렉토리, `SODA_PROFILE`(기본 workspace-write), 무인(ASK=DENY), sandbox 기본 켬(`SODA_SANDBOX=0`은 full에서만). read-only면 read-only 도구만 목록에 낸다.
 - soda-acp: `initialize`, `session/new{cwd, mcpServers}`(cwd는 존재하는 절대경로 디렉토리), `session/prompt`, `session/cancel`(알림) → `session/update`(`agent_message_chunk`, `tool_call`, `tool_call_update`), ASK → `session/request_permission`(allow_once/reject_once, 120초 무응답·취소·오류 = DENY). stopReason: `end_turn | max_turn_requests | max_tokens | cancelled`, 루프 오류는 JSON-RPC 오류. 세션 = 그 cwd에서 도는 ToolLoopAgent(worktree·planner·judge 없음, 대화는 세션 안에서 이어짐), 세션당 prompt 1개. 보내는 페이로드는 `redact_args` + 길이 절단.
+- `SODA_ACP_ROOTS`: 콜론으로 나눈 절대경로 목록. 설정되면 `session/new`의 cwd(resolve 후)가 그 안이어야 한다. 기본은 미설정(존재하는 절대경로 디렉토리면 허용). 에디터용으로 띄우는 runner가 설정한다.
+- `run()`은 `finally`에서 정리한다: EOF·연결 끊김·예외·SIGINT·SIGTERM 모두 세션 취소, MCP 프로세스 그룹 kill, 세션 임시 폴더 삭제. 답을 보내기 전에 세션의 `running`을 내린다. 보내는 텍스트는 자르기 전에 가린다(redact → compact).
 - 테스트 훅: `SODA_TEST_MODE=1` + `SODA_SCRIPTED_PROVIDER=<json>` → ScriptedProvider. `SODA_ACP_PERMISSION_TIMEOUT`로 대기 시간 조정.
 
 ### 출력 모드 (스킬 `output:`)

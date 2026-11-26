@@ -26,6 +26,16 @@ Everything sent is redacted (``redact_args``) and long strings are cut
 (tool input/output 2000 chars, agent messages 100 000). Inbound frames over
 4 MiB close the connection (exit 1). Logs go to stderr.
 
+``SODA_ACP_ROOTS``: a colon-separated list of absolute directories. When set,
+``session/new`` ``cwd`` must resolve inside one of them (``-32602``
+otherwise). Unset (the default): any existing absolute directory. A runner
+that launches soda-acp for an editor sets it to the projects it may touch.
+
+Lifecycle: :meth:`AcpServer.run` cleans up in ``finally``: on EOF, a broken
+connection, an exception, SIGINT (KeyboardInterrupt) or SIGTERM it cancels
+every session, kills the MCP process groups and removes the session temp
+dirs.
+
 Provider: ``SODA_BACKEND`` / ``SODA_MODEL`` (``core.llm.provider_for``).
 Tests: with ``SODA_TEST_MODE=1``, ``SODA_SCRIPTED_PROVIDER=<json file>`` loads
 ``tests.fakes.ScriptedProvider`` (see :func:`load_scripted_provider`).
@@ -37,6 +47,7 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -190,6 +201,7 @@ class AcpServer:
         permission_timeout_s: float = PERMISSION_TIMEOUT_S,
         audit_path: Path | None = None,
         loop_config: LoopConfig | None = None,
+        roots: tuple[Path, ...] | None = None,
     ) -> None:
         self.provider_factory = provider_factory
         self.profile = profile
@@ -197,6 +209,8 @@ class AcpServer:
         self.permission_timeout_s = permission_timeout_s
         self.audit_path = audit_path
         self.loop_config = loop_config or LoopConfig()
+        # SODA_ACP_ROOTS, resolved once; None = any absolute directory
+        self.roots = None if roots is None else tuple(Path(os.path.realpath(r)) for r in roots)
         self.sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
         self.peer = Peer(rfile, wfile, on_request=self.handle, on_notification=self.on_notification,
@@ -205,12 +219,20 @@ class AcpServer:
     # ── lifecycle ────────────────────────────────────────────────────────
 
     def run(self) -> int:
-        """Serve until EOF. Returns 0 at EOF, 1 when the connection broke."""
-        self.peer.start()
-        self.peer.wait_closed()
-        reason = self.peer.close_reason
-        self.shutdown()
-        self.peer.join_writer(SHUTDOWN_JOIN_S)
+        """Serve until EOF. Returns 0 at EOF, 1 when the connection broke.
+        Sessions, MCP servers and temp dirs are cleaned up in ``finally``,
+        also on an exception or KeyboardInterrupt (which then propagates)."""
+        reason = "error"
+        try:
+            self.peer.start()
+            self.peer.wait_closed()
+            reason = self.peer.close_reason
+        finally:
+            try:
+                self.shutdown()
+            finally:
+                self.peer.close("shutdown")  # no-op after EOF; stops the writer otherwise
+                self.peer.join_writer(SHUTDOWN_JOIN_S)
         return 0 if reason == "eof" else 1
 
     def shutdown(self) -> None:
@@ -220,11 +242,15 @@ class AcpServer:
         for s in sessions:
             s.cancel.set()
         for s in sessions:
-            if s.thread is not None:
-                s.thread.join(SHUTDOWN_JOIN_S)
-            if s.mcp is not None:
-                s.mcp.close()
-            shutil.rmtree(s.tmp_dir, ignore_errors=True)
+            try:
+                if s.thread is not None:
+                    s.thread.join(SHUTDOWN_JOIN_S)
+                if s.mcp is not None:
+                    s.mcp.close()
+            except Exception:  # noqa: BLE001 — clean up the other sessions too
+                logger.exception("[%s] shutdown failed", s.id)
+            finally:
+                shutil.rmtree(s.tmp_dir, ignore_errors=True)
 
     # ── inbound ──────────────────────────────────────────────────────────
 
@@ -264,6 +290,10 @@ class AcpServer:
         cwd = Path(cwd_raw)
         if not cwd.is_dir():
             raise JsonRpcError(INVALID_PARAMS, f"cwd is not an existing directory: {cwd_raw}")
+        if self.roots is not None:
+            real = cwd.resolve()
+            if not any(real == r or real.is_relative_to(r) for r in self.roots):
+                raise JsonRpcError(INVALID_PARAMS, f"cwd is outside SODA_ACP_ROOTS: {cwd_raw}")
         specs = mcp_specs(params.get("mcpServers"))
         with self._lock:
             if len(self.sessions) >= MAX_SESSIONS:
@@ -321,6 +351,7 @@ class AcpServer:
     # ── prompt turn ──────────────────────────────────────────────────────
 
     def _run_prompt(self, session: Session, req_id: Any, text: str) -> None:
+        answer: dict | JsonRpcError | None = None
         try:
             agent = ToolLoopAgent(session.provider, session.registry, session.ctx, gate=session.gate,
                                   config=self.loop_config, cancel=session.cancel,
@@ -329,16 +360,22 @@ class AcpServer:
             session.history = [m for m in result.transcript if m.role != "system"]
             reason = stop_reason(result)
             if reason is None:
-                self.peer.respond_error(req_id, JsonRpcError(
-                    INTERNAL_ERROR, redact_secrets(f"agent error: {result.error or result.stop_reason}")))
+                answer = JsonRpcError(INTERNAL_ERROR,
+                                      redact_secrets(f"agent error: {result.error or result.stop_reason}"))
             else:
-                self.peer.respond(req_id, {"stopReason": reason})
+                answer = {"stopReason": reason}
         except Exception as e:  # noqa: BLE001 — the client must always get an answer
             logger.exception("[%s] prompt failed", session.id)
-            self.peer.respond_error(req_id, JsonRpcError(INTERNAL_ERROR, redact_secrets(f"agent error: {e}")))
+            answer = JsonRpcError(INTERNAL_ERROR, redact_secrets(f"agent error: {e}"))
         finally:
+            # free the session first: a client may send the next prompt as
+            # soon as it reads the answer
             with session.lock:
                 session.running = False
+            if isinstance(answer, JsonRpcError):
+                self.peer.respond_error(req_id, answer)
+            elif answer is not None:
+                self.peer.respond(req_id, answer)
 
     def _update(self, session: Session, update: dict) -> None:
         self.peer.notify("session/update", {"sessionId": session.id, "update": redact_args(update)})
@@ -349,18 +386,20 @@ class AcpServer:
             text = d.get("text") or ""
             if text:
                 self._update(session, {"sessionUpdate": "agent_message_chunk",
-                                       "content": {"type": "text", "text": compact(text, MESSAGE_MAX_CHARS)}})
+                                       "content": {"type": "text",
+                                                   "text": compact(redact_secrets(text), MESSAGE_MAX_CHARS)}})
         elif ev.kind == "tool_call":
             name = str(d.get("name", ""))
             self._update(session, {"sessionUpdate": "tool_call", "toolCallId": d.get("id"),
                                    "title": tool_title(name, d.get("args")), "kind": tool_kind(name),
-                                   "status": "pending", "rawInput": compact(d.get("args"))})
+                                   "status": "pending", "rawInput": compact(redact_args(d.get("args")))})
         elif ev.kind == "tool_update":
             self._update(session, {
                 "sessionUpdate": "tool_call_update", "toolCallId": d.get("id"),
                 "status": "completed" if d.get("ok") else "failed",
                 "content": [{"type": "content",
-                             "content": {"type": "text", "text": compact(str(d.get("text", "")))}}],
+                             "content": {"type": "text",
+                                         "text": compact(redact_secrets(str(d.get("text", ""))))}}],
             })
         else:
             logger.debug("[%s] %s %s", session.id, ev.kind, d)
@@ -444,6 +483,27 @@ def permission_timeout_from_env(env: Mapping[str, str]) -> float:
     return value
 
 
+def acp_roots_from_env(env: Mapping[str, str]) -> tuple[Path, ...] | None:
+    """``SODA_ACP_ROOTS`` (colon-separated absolute dirs), or None when unset."""
+    raw = env.get("SODA_ACP_ROOTS")
+    if not raw:
+        return None
+    roots = []
+    for part in raw.split(":"):
+        if not part:
+            continue
+        if not os.path.isabs(part):
+            raise ValueError(f"SODA_ACP_ROOTS entry {part!r} is not an absolute path")
+        roots.append(Path(os.path.normpath(part)))
+    if not roots:
+        raise ValueError("SODA_ACP_ROOTS is set but lists no directory")
+    return tuple(roots)
+
+
+def _raise_interrupt(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
 def main(env: Mapping[str, str] | None = None) -> int:
     import sys
 
@@ -453,10 +513,16 @@ def main(env: Mapping[str, str] | None = None) -> int:
         profile, sandbox = settings_from_env(env)
         factory = provider_factory_from_env(env)
         timeout = permission_timeout_from_env(env)
+        roots = acp_roots_from_env(env)
     except ValueError as e:
         sys.stderr.write(f"soda-acp: {e}\n")
         return 2
     logger.info("soda-acp: profile=%s sandbox=%s", profile, sandbox)
     server = AcpServer(rfile, wfile, factory, profile=profile, sandbox=sandbox,
-                       permission_timeout_s=timeout, audit_path=audit_path_from_env(env))
-    return server.run()
+                       permission_timeout_s=timeout, audit_path=audit_path_from_env(env), roots=roots)
+    signal.signal(signal.SIGTERM, _raise_interrupt)  # clean up like Ctrl-C
+    try:
+        return server.run()
+    except KeyboardInterrupt:
+        logger.info("soda-acp: interrupted; sessions cleaned up")
+        return 130

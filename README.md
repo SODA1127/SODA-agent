@@ -96,7 +96,9 @@ Skills are isolated directories containing:
      Unattended: anything the gate would ask about is denied.
    - Same as `python cli.py acp` / `python cli.py mcp`. Settings: `SODA_PROFILE`,
      `SODA_SANDBOX=0` (only with `full`), `SODA_BACKEND`/`SODA_MODEL` (acp),
-     `SODA_AUDIT_LOG`, `SODA_LOG_LEVEL`.
+     `SODA_AUDIT_LOG`, `SODA_LOG_LEVEL`, `SODA_ACP_ROOTS` (acp: colon-separated
+     absolute dirs a session `cwd` must be inside; unset = any directory. The runner
+     that launches soda-acp sets it).
    - Skills can list `mcp_servers:`; repo sprints offer their tools as
      `<server>__<tool>`. **MCP servers run outside the OS sandbox**, so sprints start
      them only under profile `full`. They run with cwd `/` (never the worktree), and

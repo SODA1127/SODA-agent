@@ -306,3 +306,133 @@ def test_session_sandbox_roots_are_resolved_once(tmp_path: Path, ws: Path):
     tmp.mkdir()
     m = McpToolServer(ws, "workspace-write", True, audit_path=tmp_path / "a.jsonl", tmp_dir=tmp)
     assert m.ctx.sandbox_roots.paths == (str(ws.resolve()), str(tmp.resolve()))
+
+
+# ── I4: run() cleans up on EOF, errors and SIGINT ────────────────────────
+
+def _pid_dead(pid: int, timeout: float = 5.0) -> bool:
+    from tests.protocols.test_mcp_client import wait_dead
+
+    return wait_dead(pid, timeout)
+
+
+def test_sigint_cancels_sessions_kills_mcp_and_removes_tmp(tmp_path: Path, ws: Path):
+    import signal
+
+    from tests.protocols.test_mcp_client import FAKE
+
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    starts = tmp_path / "starts.txt"
+    c = start(tmp_path, [{"text": "slow", "delay": 30}], TMPDIR=str(tmp))
+    try:
+        sid = handshake(c, ws, mcpServers=[{"name": "f", "command": sys.executable,
+                                            "args": ["-I", FAKE, "--start-count", str(starts)]}])
+        assert [p.name for p in tmp.iterdir() if p.name.startswith("soda-acp-")]
+        mcp_pid = int(starts.read_text().split()[0])
+        c.send({"jsonrpc": "2.0", "id": 900, "method": "session/prompt",
+                "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}})
+        import time
+        time.sleep(0.3)
+        os.kill(c.proc.pid, signal.SIGINT)
+        code = c.proc.wait(timeout=15)
+        assert code != 0
+        assert _pid_dead(mcp_pid), "the MCP process group survived"
+        assert not [p for p in tmp.iterdir() if p.name.startswith("soda-acp-")], "session tmp dir left behind"
+    finally:
+        c.close()
+
+
+def test_run_cleans_up_when_the_reader_dies(tmp_path: Path, ws: Path, monkeypatch):
+    import io
+
+    from core.protocols.acp_server import AcpServer
+    from tests.fakes import ScriptedProvider
+
+    srv = AcpServer(io.BytesIO(), io.BytesIO(), lambda: ScriptedProvider([]))
+    sid = srv._new_session({"cwd": str(ws), "mcpServers": []})["sessionId"]
+    tmp_dir = srv.sessions[sid].tmp_dir
+
+    def boom(timeout=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(srv.peer, "wait_closed", boom)
+    with pytest.raises(KeyboardInterrupt):
+        srv.run()
+    assert not tmp_dir.exists() and not srv.sessions
+
+
+def test_acp_roots_limit_session_cwd(tmp_path: Path):
+    allowed = tmp_path / "allowed"
+    (allowed / "proj").mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    (allowed / "escape").symlink_to(other)
+    c = start(tmp_path, [], SODA_ACP_ROOTS=f"{tmp_path / 'nope'}:{allowed}")
+    try:
+        c.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        assert "result" in c.request("session/new", {"cwd": str(allowed / "proj"), "mcpServers": []})
+        assert "result" in c.request("session/new", {"cwd": str(allowed), "mcpServers": []})
+        for bad in (other, allowed / "escape", tmp_path):
+            r = c.request("session/new", {"cwd": str(bad), "mcpServers": []})
+            assert r["error"]["code"] == -32602, bad
+    finally:
+        assert c.close() == 0
+
+
+def test_acp_roots_parse():
+    from core.protocols.acp_server import acp_roots_from_env
+
+    assert acp_roots_from_env({}) is None
+    assert acp_roots_from_env({"SODA_ACP_ROOTS": "/a:/b/"}) == (Path("/a"), Path("/b"))
+    with pytest.raises(ValueError):
+        acp_roots_from_env({"SODA_ACP_ROOTS": "/a:rel"})
+
+
+# ── minor ────────────────────────────────────────────────────────────────
+
+def test_running_is_cleared_before_the_answer(ws: Path):
+    import io
+
+    from core.llm.types import Completion
+    from core.protocols.acp_server import AcpServer
+    from tests.fakes import ScriptedProvider
+
+    srv = AcpServer(io.BytesIO(), io.BytesIO(), lambda: ScriptedProvider([Completion("done", [], "stop")]))
+    sid = srv._new_session({"cwd": str(ws), "mcpServers": []})["sessionId"]
+    session = srv.sessions[sid]
+    seen = []
+    srv.peer.respond = lambda rid, result: seen.append(session.running) or True
+    session.running = True
+    srv._run_prompt(session, 1, "hi")
+    assert seen == [False]  # a client may send the next prompt as soon as it has the answer
+    srv.shutdown()
+
+
+def test_updates_are_redacted_before_they_are_cut(ws: Path):
+    import io
+
+    from core.agents.events import EVENT_TEXT_MAX_CHARS, AgentEvent
+    from core.protocols.acp_server import MESSAGE_MAX_CHARS, AcpServer
+    from tests.fakes import ScriptedProvider
+
+    srv = AcpServer(io.BytesIO(), io.BytesIO(), lambda: ScriptedProvider([]))
+    sid = srv._new_session({"cwd": str(ws), "mcpServers": []})["sessionId"]
+    session = srv.sessions[sid]
+    sent = []
+    srv.peer.notify = lambda method, params=None: sent.append(params) or True
+
+    def straddle(limit: int) -> str:
+        # the cut keeps the last limit//2 chars, starting inside "token="
+        tail = "en=SUPERSECRETVALUE123" + "b" * (limit // 2 - len("en=SUPERSECRETVALUE123"))
+        return "a" * (limit * 2) + "tok" + tail
+
+    srv._on_event(session, AgentEvent("tool_update", {"id": "c1", "ok": True,
+                                                      "text": straddle(EVENT_TEXT_MAX_CHARS)}))
+    srv._on_event(session, AgentEvent("tool_call", {"id": "c2", "name": "shell",
+                                                    "args": {"command": straddle(EVENT_TEXT_MAX_CHARS)}}))
+    srv._on_event(session, AgentEvent("message", {"text": straddle(MESSAGE_MAX_CHARS)}))
+    assert len(sent) == 3
+    for params in sent:
+        assert "SUPERSECRETVALUE123" not in json.dumps(params)
+    srv.shutdown()
