@@ -3,7 +3,10 @@
 The command runs in its own session (process group). On timeout, interrupt
 or error the whole group gets SIGKILL, so grandchildren do not survive.
 Limit: a grandchild that calls setsid() starts its own session and escapes
-killpg. That is inherent to process groups; later sandboxing must handle it.
+killpg. That is inherent to process groups.
+
+With ``ctx.sandbox`` the command runs under ``sandbox-exec`` (see
+core/tools/sandbox.py): no network, writes only in the workspace and temp dirs.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import subprocess
 
 from core.tools.base import Tool, ToolContext, ToolResult
 from core.tools.process import Capture, kill_group, reap, wait_for_exit
+from core.tools.sandbox import wrap_argv
 
 ENV_WHITELIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR")
 DEFAULT_TIMEOUT_S = 120
@@ -65,8 +69,11 @@ class ShellTool(Tool):
             return ToolResult(False, f"shell: command too long (> {MAX_COMMAND_BYTES} bytes)")
         timeout_s = _clamp_timeout(args.get("timeout_s"))
 
+        argv = ["/bin/bash", "-c", command]
+        if ctx.sandbox:
+            argv = wrap_argv(argv, ctx.cwd, ctx.sandbox_extra_writes)
         proc = subprocess.Popen(
-            ["/bin/bash", "-c", command],
+            argv,
             cwd=ctx.cwd,
             env=_child_env(),
             stdin=subprocess.DEVNULL,

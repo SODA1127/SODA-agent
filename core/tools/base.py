@@ -20,6 +20,9 @@ class ToolContext:
     cwd: Path  # workspace directory (absolute, already resolved)
     max_result_bytes: int = MAX_RESULT_BYTES
     state: dict[str, Any] = field(default_factory=dict)  # session state (todo, ...)
+    # Run shell commands under the OS sandbox (core/tools/sandbox.py).
+    sandbox: bool = False
+    sandbox_extra_writes: tuple[Path, ...] = ()  # more writable dirs, e.g. a build cache
 
 
 class Tool(ABC):
