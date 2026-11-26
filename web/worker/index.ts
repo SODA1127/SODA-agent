@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
   verifySession,
 } from './auth'
-import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
+import { ASK_ID_RE, MEDIA_REF_RE, parseConsoleCommand, SESSION_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
 import { clearStepUpCookie, signStepUp, STEPUP_COOKIE, STEPUP_TTL_SECONDS, stepUpCookie, verifyStepUp } from './stepup'
 import { verifyTotp } from './totp'
 
@@ -152,6 +152,7 @@ const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
 const SLASH_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/slash$/
 const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
 const SESSION_ACTION_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(trust|close)$/
+const DOWNLOAD_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/downloads$/
 const ATTACH_BEGIN_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/attachments$/
 const ATTACH_STEP_PATH = /^\/api\/cmux\/attachments\/([^/]+)\/(chunks|end|abort)$/
 
@@ -184,6 +185,25 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!SESSION_ID_RE.test(slash[1])) return json({ error: 'bad_session_id' }, 400)
     return writeCommand(request, env, url, nowMs, 'send_slash', { sessionId: slash[1] })
+  }
+  // Downloads of a file Claude referenced: "a file leaves the Mac", so same origin + step-up like a
+  // write. The answer is a one-use ticket for the stream socket's fetch_file (see cmux/mediaRelay.ts).
+  const dl = DOWNLOAD_PATH.exec(url.pathname)
+  if (dl) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(dl[1])) return json({ error: 'bad_session_id' }, 400)
+    if (!strictSameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+    if ((await stepUpExpiry(request, env, nowMs)) === null) return json({ error: 'stepup_required' }, 401)
+    const body = await readJson(request)
+    if (body instanceof Response) return body
+    const ref = (body as { ref?: unknown } | null)?.ref
+    if (typeof ref !== 'string' || !MEDIA_REF_RE.test(ref)) return json({ error: 'bad_request' }, 400)
+    const res = await hub(env).fetch('https://hub/download_grant', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: dl[1], ref }),
+    })
+    return withHeaders(res, { 'cache-control': 'no-store' })
   }
   // Attachments: begin → chunks (one POST per 512 KiB, each forwarded to the runner at once, never
   // stored) → end, or abort. Every step is a write: same origin + step-up, like messages.

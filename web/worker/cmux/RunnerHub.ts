@@ -6,6 +6,8 @@
 // step used. Transcript events stay in memory (last 500 per session) and are lost on
 // hibernation or eviction; the hub then asks the runner for a backlog again.
 //
+// Downloads: `POST /download_grant` (step-up checked by the worker) gives a one-use ticket that a
+// stream socket's `fetch_file` must carry; only then is `stepUp: true` sent to the runner.
 // Media: a session stream socket may send `fetch_media` / `media_ack` / `media_cancel`; the
 // runner's media_* frames go back to that socket only (mediaRelay.ts). Never stored.
 //
@@ -20,6 +22,7 @@ import {
   byteLength,
   eventFrames,
   MAX_FRAME_BYTES,
+  MEDIA_REF_RE,
   parseConsoleCommand,
   parseMediaRequest,
   parseConsoleStreamMessage,
@@ -156,6 +159,8 @@ export class RunnerHub {
     this.now = now
     this.media = new MediaRelay({
       runner: () => this.runner(),
+      consoles: () => this.ctx.getWebSockets(CONSOLE_TAG).filter((w) => !this.ctx.getTags(w).includes(LIVE_TAG)),
+      storage: this.ctx.storage,
       toRunner: (runner, msg) => this.toRunner(runner, msg),
       sendRaw,
       now,
@@ -179,6 +184,14 @@ export class RunnerHub {
       if ('error' in cmd) return jsonResponse({ ok: false, error: cmd.error }, 400)
       const result = await this.command(cmd)
       return jsonResponse(result, commandStatus(result))
+    }
+    if (url.pathname === '/download_grant' && request.method === 'POST') {
+      // The worker checked the session, same origin and the step-up before it came here.
+      const { sessionId, ref } = ((await request.json().catch(() => ({}))) ?? {}) as { sessionId?: unknown; ref?: unknown }
+      if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId) || typeof ref !== 'string' || !MEDIA_REF_RE.test(ref)) {
+        return jsonResponse({ ok: false, error: 'bad_request' }, 400)
+      }
+      return jsonResponse(await this.media.grant(sessionId, ref))
     }
     if (url.pathname === '/stepup/claim' && request.method === 'POST') {
       const { step } = ((await request.json().catch(() => ({}))) ?? {}) as { step?: unknown }
@@ -295,7 +308,7 @@ export class RunnerHub {
       if (typeof message === 'string') {
         const session = tags.find((t) => t.startsWith('s:'))
         const media = session ? parseMediaRequest(message) : null
-        if (session && media) this.media.fromConsole(ws, session.slice(2), media)
+        if (session && media) await this.media.fromConsole(ws, session.slice(2), media)
         else this.historyRequest(ws, tags, message)
       }
       return

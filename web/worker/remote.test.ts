@@ -352,3 +352,24 @@ describe('/api/stepup', () => {
     ])
   })
 })
+
+describe('download route (Claude → console files)', () => {
+  const path = `/api/cmux/sessions/${SID}/downloads`
+  const REF = 'p:0123456789abcdef'
+
+  it('needs the step-up, same origin and a valid ref; then asks the hub for a ticket', async () => {
+    const noStep = await handle(post(path, { ref: REF }, { cookie: await cookies({ stepUpAt: null }) }), env, NOW)
+    expect(noStep.status).toBe(401)
+    expect(await noStep.json()).toEqual({ error: 'stepup_required' })
+    const cookie = await cookies()
+    expect((await handle(post(path, { ref: REF }, { cookie, origin: 'https://evil.example' }), env, NOW)).status).toBe(403)
+    expect((await handle(post(path, { ref: '/Users/me/.env' }, { cookie }), env, NOW)).status).toBe(400)
+    expect((await handle(post('/api/cmux/sessions/..%2Fx/downloads', { ref: REF }, { cookie }), env, NOW)).status).toBe(400)
+    expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+    const ok = await handle(post(path, { ref: REF }, { cookie }), env, NOW)
+    expect(ok.status).toBe(200)
+    const [input, init] = env.RUNNER_HUB.stub.fetch.mock.calls[0] as [string, RequestInit]
+    expect(String(input)).toBe('https://hub/download_grant')
+    expect(JSON.parse(String(init.body))).toEqual({ sessionId: SID, ref: REF })
+  })
+})

@@ -10,6 +10,13 @@ const SID2 = '30e0516d-0000-4000-8000-000000000002'
 class FakeSocket {
   sent: string[] = []
   readyState = 1
+  att: unknown = null
+  serializeAttachment(v: unknown) {
+    this.att = structuredClone(v)
+  }
+  deserializeAttachment() {
+    return structuredClone(this.att)
+  }
   send(s: string) {
     if (this.readyState !== 1) throw new Error('closed')
     this.sent.push(s)
@@ -50,7 +57,9 @@ describe('media protocol', () => {
     expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/png', size: 10 }))).toEqual({
       type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/png', size: 10,
     })
-    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/svg+xml', size: 10 }))).toBeNull()
+    // Any well-formed type parses (downloads); the relay holds previews to image/video.
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/svg+xml', size: 10 }))).toMatchObject({ mime: 'image/svg+xml' })
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'text/html; x=<b>', size: 10 }))).toBeNull()
     expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '/etc/x', mime: 'image/png', size: 10 }))).toBeNull()
     expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'video/mp4', size: 101 * 2 ** 20 }))).toBeNull()
     const full = b64(ATTACH_CHUNK_B64_CHARS)
@@ -192,5 +201,75 @@ describe('RunnerHub media relay', () => {
     await hub.webSocketClose(asWs(runner), 1006, '')
     expect(b.messages()).toContainEqual({ type: 'media_error', reqId: 'console-4', reason: 'runner_offline' })
     expect(hub.media.activeCount).toBe(0)
+  })
+})
+
+describe('RunnerHub downloads and hibernation', () => {
+  let state: ReturnType<typeof fakeState>
+  let hub: RunnerHub
+  const now = 1_000_000
+
+  beforeEach(() => {
+    state = fakeState()
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+  })
+
+  async function setup() {
+    const runner = new FakeSocket()
+    await hub.acceptRunner(asWs(runner))
+    await hub.webSocketMessage(asWs(runner), '{"type":"hello","version":"0.1.0"}')
+    const ws = new FakeSocket()
+    hub.acceptConsole(asWs(ws), SID, 0)
+    return { runner, ws }
+  }
+  const grant = async (ref: string, sessionId = SID) =>
+    (await (await hub.fetch(new Request('https://hub/download_grant', { method: 'POST', body: JSON.stringify({ sessionId, ref }) }))).json()) as { ticket: string }
+  const fileMsg = (reqId: string, ref: string, ticket: string) => JSON.stringify({ type: 'fetch_file', reqId, sessionId: SID, ref, ticket })
+  const REF = 'p:0123456789abcdef'
+
+  it('fetch_file needs a one-use ticket for that session and ref; only then stepUp: true goes out', async () => {
+    const { runner, ws } = await setup()
+    await hub.webSocketMessage(asWs(ws), fileMsg('dl-000001', REF, 'a'.repeat(32)))
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'dl-000001', reason: 'stepup_required' })
+    const other = await grant('p:ffffffffffffffff')
+    await hub.webSocketMessage(asWs(ws), fileMsg('dl-000002', REF, other.ticket))
+    expect(ws.messages().at(-1)).toMatchObject({ reason: 'stepup_required' })
+    const { ticket } = await grant(REF)
+    await hub.webSocketMessage(asWs(ws), fileMsg('dl-000003', REF, ticket))
+    const sent = runner.messages().at(-1)!
+    expect(sent).toMatchObject({ type: 'fetch_file', sessionId: SID, ref: REF, stepUp: true })
+    expect(sent).not.toHaveProperty('ticket')
+    await hub.webSocketMessage(asWs(ws), fileMsg('dl-000004', REF, ticket)) // spent
+    expect(ws.messages().at(-1)).toMatchObject({ reqId: 'dl-000004', reason: 'stepup_required' })
+    // A console can never set stepUp itself.
+    const before = runner.messages().length
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_file', reqId: 'dl-000005', sessionId: SID, ref: REF, stepUp: true }))
+    expect(runner.messages().length).toBe(before)
+    // Any type may come back for a download (not for a preview).
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_begin', reqId: sent.reqId, ref: REF, mime: 'application/pdf', size: 3 }))
+    expect(ws.messages().at(-1)).toMatchObject({ type: 'media_begin', reqId: 'dl-000003', mime: 'application/pdf' })
+  })
+
+  it('a preview that answers with another type is cut off', async () => {
+    const { runner, ws } = await setup()
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_media', reqId: 'pv-000001', sessionId: SID, ref: '3:0' }))
+    const req = runner.messages().at(-1)!.reqId
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_begin', reqId: req, ref: '3:0', mime: 'text/html', size: 3 }))
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'pv-000001', reason: 'bad_type' })
+    expect(runner.messages().at(-1)).toEqual({ type: 'media_cancel', reqId: req })
+  })
+
+  it('a frame after the hub woke up (new instance, same sockets) still reaches the asking socket', async () => {
+    const { runner, ws } = await setup()
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_media', reqId: 'pv-000002', sessionId: SID, ref: '3:0' }))
+    const req = runner.messages().at(-1)!.reqId as string
+    const woken = new RunnerHub(state as unknown as HubState, {}, () => now) // in-memory maps gone
+    await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_begin', reqId: req, ref: '3:0', mime: 'image/png', size: 3 }))
+    expect(ws.messages().at(-1)).toMatchObject({ type: 'media_begin', reqId: 'pv-000002' })
+    await woken.webSocketMessage(asWs(ws), JSON.stringify({ type: 'media_ack', reqId: 'pv-000002', index: 0 }))
+    expect(runner.messages().at(-1)).toEqual({ type: 'media_ack', reqId: req, index: 0 })
+    await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_end', reqId: req, sha256: 'a'.repeat(64) }))
+    expect(ws.messages().at(-1)).toMatchObject({ type: 'media_end', reqId: 'pv-000002' })
+    expect(ws.att).toEqual({ media: {} })
   })
 })

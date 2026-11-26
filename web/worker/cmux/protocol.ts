@@ -27,6 +27,15 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
       /** The tool call this media belongs to. */
       toolId?: string
     }
+  | {
+      /** Any other file the session referenced: a download chip (step-up). */
+      kind: 'file'
+      ref: string
+      name: string
+      /** Lower-case extension, '' when none. */
+      ext: string
+      toolId?: string
+    }
   | { kind: 'tasks'; items: CmuxTask[] }
 )
 
@@ -35,6 +44,10 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
 // runner ─media_begin → media_chunk × N → media_end | media_error─▶ hub ─(console's reqId)─▶ console
 // console ─media_ack{reqId, index}─▶ hub ─▶ runner (the runner keeps at most 4 chunks ahead of the last ack)
 // The hub forwards and never stores. Read-only: the password session is enough (no step-up).
+// Downloads (any referenced file, the original bytes): POST /api/cmux/sessions/:id/downloads {ref}
+// needs the step-up and returns a one-use ticket (60 s); the console then sends
+// fetch_file{reqId, sessionId, ref, ticket} on its stream socket and the hub forwards
+// fetch_file{…, stepUp: true} — the only way that flag reaches the runner. Same media_* frames back.
 
 export const MEDIA_REF_RE = /^(?:\d{1,9}:\d{1,4}|p:[0-9a-f]{16})$/
 /** reqId the console picks; unique per stream socket. */
@@ -45,6 +58,9 @@ const MEDIA_EVENT_MIMES = new Set([
 /** What the runner sends (HEIC is converted to JPEG on the Mac). */
 export const MEDIA_SERVED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime', 'video/webm'])
 export const MEDIA_MAX_BYTES = 100 * 1024 * 1024
+export const DOWNLOAD_TICKET_RE = /^[a-f0-9]{32}$/
+export const DOWNLOAD_TICKET_MS = 60_000
+const MIME_RE = /^[a-z]+\/[a-z0-9.+-]{1,100}$/
 /** Raw bytes per media chunk (as for attachments). */
 export const MEDIA_CHUNK_BYTES = 512 * 1024
 
@@ -59,6 +75,10 @@ export type MediaRequest =
   | { type: 'fetch_media'; reqId: string; sessionId: string; ref: string; variant?: 'poster' }
   | { type: 'media_ack'; reqId: string; index: number }
   | { type: 'media_cancel'; reqId: string }
+  | { type: 'fetch_file'; reqId: string; sessionId: string; ref: string; ticket: string }
+
+/** Hub → runner: a download the console passed the step-up for. */
+export type FileFetch = { type: 'fetch_file'; reqId: string; sessionId: string; ref: string; stepUp: true }
 
 /**
  * A background task of the session (runner/sodarun/tasks.py). A `tasks` event is a full
@@ -216,7 +236,8 @@ export type HubToRunner =
   | { type: 'unsubscribe'; sessionId: string }
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
-  | MediaRequest
+  | Exclude<MediaRequest, { type: 'fetch_file' }>
+  | FileFetch
   | { type: 'history'; reqId: string; sessionId: string; beforeSeq: number; limit: number }
 
 /** Page info of an older-history frame (runner → hub → the one console that asked). */
@@ -333,6 +354,16 @@ function toEvent(v: unknown): CmuxEvent | null {
       source: v.source,
       role: v.role,
       ...(isStr(v.name) && v.name ? { name: v.name.slice(0, 200) } : {}),
+      ...(isStr(v.toolId) && v.toolId ? { toolId: v.toolId.slice(0, 128) } : {}),
+    }
+  }
+  if (v.kind === 'file' && isStr(v.ref) && MEDIA_REF_RE.test(v.ref) && isStr(v.name) && v.name) {
+    return {
+      ...base,
+      kind: 'file',
+      ref: v.ref,
+      name: v.name.slice(0, 200),
+      ext: isStr(v.ext) && /^[a-z0-9]{0,12}$/.test(v.ext) ? v.ext : '',
       ...(isStr(v.toolId) && v.toolId ? { toolId: v.toolId.slice(0, 128) } : {}),
     }
   }
@@ -685,7 +716,8 @@ function toMediaFrame(v: Record<string, unknown>): MediaFrame | null {
   const reqId = v.reqId
   switch (v.type) {
     case 'media_begin':
-      if (!isStr(v.ref) || !MEDIA_REF_RE.test(v.ref) || !isStr(v.mime) || !MEDIA_SERVED_MIMES.has(v.mime)) return null
+      // Media transfers are held to MEDIA_SERVED_MIMES by the relay; a download may be any type.
+      if (!isStr(v.ref) || !MEDIA_REF_RE.test(v.ref) || !isStr(v.mime) || !MIME_RE.test(v.mime)) return null
       if (!Number.isSafeInteger(v.size) || (v.size as number) < 0 || (v.size as number) > MEDIA_MAX_BYTES) return null
       return { type: 'media_begin', reqId, ref: v.ref, mime: v.mime, size: v.size as number }
     case 'media_chunk':
@@ -720,6 +752,10 @@ export function parseMediaRequest(text: string): MediaRequest | null {
       return { type: 'media_ack', reqId: v.reqId, index: v.index as number }
     case 'media_cancel':
       return { type: 'media_cancel', reqId: v.reqId }
+    case 'fetch_file':
+      if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId) || !isStr(v.ref) || !MEDIA_REF_RE.test(v.ref)) return null
+      if (!isStr(v.ticket) || !DOWNLOAD_TICKET_RE.test(v.ticket)) return null
+      return { type: 'fetch_file', reqId: v.reqId, sessionId: v.sessionId, ref: v.ref, ticket: v.ticket }
     default:
       return null
   }
