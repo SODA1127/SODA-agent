@@ -126,6 +126,10 @@ export type ConsoleCommand =
   | { type: 'permission_decision'; askId: string; allow: boolean }
   | { type: 'trust_folder'; sessionId: string }
   | { type: 'close_session'; sessionId: string }
+  | { type: 'attach_begin'; uploadId: string; sessionId: string; name: string; mime: string; size: number; sha256: string }
+  | { type: 'attach_chunk'; uploadId: string; index: number; data: string }
+  | { type: 'attach_end'; uploadId: string }
+  | { type: 'attach_abort'; uploadId: string }
 
 /** Hub → runner. */
 export type HubToRunner =
@@ -200,6 +204,16 @@ function toSession(v: unknown): CmuxSessionItem | null {
 }
 
 export const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const UPLOAD_ID_RE = /^[a-f0-9]{32}$/
+/** Raw bytes per attachment chunk; base64 of it plus framing stays well under MAX_FRAME_BYTES. */
+export const ATTACH_CHUNK_BYTES = 512 * 1024
+export const ATTACH_CHUNK_B64_CHARS = Math.ceil(ATTACH_CHUNK_BYTES / 3) * 4
+const ATTACH_MIMES = new Set([
+  'image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/heic', 'image/heif',
+  'image/heic-sequence', 'image/heif-sequence', 'video/mp4', 'video/quicktime',
+])
+const ATTACH_MAX_BYTES = 200 * 1024 * 1024
+const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/
 export const ASK_ID_RE = /^[a-f0-9]{24}$/
 export const MAX_TEXT_BYTES = 16 * 1024
 export const MAX_NAME_CHARS = 64
@@ -342,6 +356,31 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
       const { askId, allow } = body
       if (!isStr(askId) || !ASK_ID_RE.test(askId) || typeof allow !== 'boolean') return { error: 'bad_request' }
       return { type, askId, allow }
+    }
+    case 'attach_begin': {
+      const { uploadId, sessionId, name, mime, size, sha256 } = body
+      if (!isStr(uploadId) || !UPLOAD_ID_RE.test(uploadId)) return { error: 'bad_request' }
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      if (!isStr(mime) || !ATTACH_MIMES.has(mime.toLowerCase())) return { error: 'bad_type' }
+      if (!Number.isSafeInteger(size) || (size as number) <= 0) return { error: 'bad_input' }
+      if ((size as number) > ATTACH_MAX_BYTES) return { error: 'too_large' }
+      if (!isStr(sha256) || !/^[a-f0-9]{64}$/.test(sha256)) return { error: 'bad_input' }
+      // The file name is only for the runner's eyes (it never uses it in a path or a log).
+      const safeName = isStr(name) ? name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200) : ''
+      return { type, uploadId, sessionId, name: safeName, mime: mime.toLowerCase(), size: size as number, sha256 }
+    }
+    case 'attach_chunk': {
+      const { uploadId, index, data } = body
+      if (!isStr(uploadId) || !UPLOAD_ID_RE.test(uploadId)) return { error: 'bad_request' }
+      if (!Number.isSafeInteger(index) || (index as number) < 0 || (index as number) > 1000) return { error: 'bad_input' }
+      if (!isStr(data) || !data || data.length > ATTACH_CHUNK_B64_CHARS || !B64_RE.test(data)) return { error: 'bad_input' }
+      return { type, uploadId, index: index as number, data }
+    }
+    case 'attach_end':
+    case 'attach_abort': {
+      const { uploadId } = body
+      if (!isStr(uploadId) || !UPLOAD_ID_RE.test(uploadId)) return { error: 'bad_request' }
+      return { type, uploadId }
     }
   }
 }

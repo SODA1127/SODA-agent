@@ -393,6 +393,27 @@ describe('RunnerHub remote control', () => {
     expect(await pending).toEqual({ ok: false, error: 'runner_offline' })
   })
 
+  it('forwards attachment chunks to the runner at once and stores nothing', async () => {
+    const runner = await connectRunner()
+    const uploadId = 'ab'.repeat(16)
+    const data = 'A'.repeat(Math.ceil((512 * 1024) / 3) * 4)
+    const putsBefore = state.storage.put.mock.calls.length
+    const sent = hub.command({ type: 'attach_chunk', uploadId, index: 2, data })
+    const frame = runner.messages().at(-1)!
+    expect(frame).toMatchObject({ type: 'attach_chunk', uploadId, index: 2, data })
+    expect(JSON.stringify(frame).length).toBeLessThan(MAX_FRAME_BYTES)
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: frame.reqId, ok: true, data: { received: 3 } }))
+    expect(await sent).toEqual({ ok: true, data: { received: 3 } })
+    expect(state.storage.put.mock.calls.slice(putsBefore).map(([k]) => k)).not.toContainEqual(expect.stringContaining(uploadId))
+    expect(JSON.stringify([...state.stored.values()])).not.toContain(data.slice(0, 64))
+    const ended = hub.command({ type: 'attach_end', uploadId })
+    const end = runner.messages().at(-1)!
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: end.reqId, ok: false, error: 'sha_mismatch' }))
+    expect(await ended).toEqual({ ok: false, error: 'sha_mismatch' })
+    expect(commandStatus({ ok: false, error: 'sha_mismatch' })).toBe(400)
+    expect(commandStatus({ ok: false, error: 'bad_type' })).toBe(415)
+  })
+
   it('times out a command the runner never answers', async () => {
     vi.useFakeTimers()
     try {

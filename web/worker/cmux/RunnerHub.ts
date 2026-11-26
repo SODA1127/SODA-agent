@@ -48,6 +48,11 @@ const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   permission_decision: 15_000,
   trust_folder: 20_000,
   close_session: 20_000,
+  attach_begin: 20_000,
+  attach_chunk: 30_000,
+  // HEIC conversion and video frames run before the answer.
+  attach_end: 180_000,
+  attach_abort: 15_000,
 }
 
 export interface CommandResult {
@@ -65,7 +70,16 @@ export function commandStatus(r: CommandResult): number {
     case 'bad_path':
     case 'bad_request':
     case 'bad_session_id':
+    case 'size_mismatch':
+    case 'sha_mismatch':
       return 400
+    case 'bad_type':
+      return 415
+    case 'unknown_upload':
+      return 404
+    case 'out_of_order':
+    case 'busy':
+      return 409
     case 'too_large':
       return 413
     case 'outside_roots':

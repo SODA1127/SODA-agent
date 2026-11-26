@@ -153,6 +153,7 @@ function post(path: string, body: unknown, { cookie = '', origin = ORIGIN as str
   return new Request(ORIGIN + path, { method: 'POST', headers, body: JSON.stringify(body) })
 }
 
+const UPLOAD = '0123456789abcdef0123456789abcdef'
 const WRITES: [string, unknown][] = [
   ['/api/cmux/sessions', { projectPath: '/Users/me/Documents/git/alpha', prompt: 'hi' }],
   [`/api/cmux/sessions/${SID}/messages`, { text: 'hello' }],
@@ -160,6 +161,10 @@ const WRITES: [string, unknown][] = [
   [`/api/cmux/permissions/${ASK}`, { decision: 'allow' }],
   [`/api/cmux/sessions/${SID}/trust`, {}],
   [`/api/cmux/sessions/${SID}/close`, {}],
+  [`/api/cmux/sessions/${SID}/attachments`, { uploadId: UPLOAD, name: 'a.png', mime: 'image/png', size: 10, sha256: 'f'.repeat(64) }],
+  [`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 0, data: 'iVBORw0KGgo=' }],
+  [`/api/cmux/attachments/${UPLOAD}/end`, {}],
+  [`/api/cmux/attachments/${UPLOAD}/abort`, {}],
 ]
 
 describe('write endpoints', () => {
@@ -216,6 +221,27 @@ describe('write endpoints', () => {
       { type: 'trust_folder', sessionId: SID },
     ])
     expect(env.RUNNER_HUB.commands[5]).toEqual({ type: 'close_session', sessionId: SID })
+    expect(env.RUNNER_HUB.commands.slice(6, 10)).toEqual([
+      { type: 'attach_begin', uploadId: UPLOAD, sessionId: SID, name: 'a.png', mime: 'image/png', size: 10, sha256: 'f'.repeat(64) },
+      { type: 'attach_chunk', uploadId: UPLOAD, index: 0, data: 'iVBORw0KGgo=' },
+      { type: 'attach_end', uploadId: UPLOAD },
+      { type: 'attach_abort', uploadId: UPLOAD },
+    ])
+  })
+
+  it('attachment chunks: up to 512 KiB of base64 passes, bigger or malformed is refused', async () => {
+    const cookie = await cookies()
+    const full = 'A'.repeat(Math.ceil((512 * 1024) / 3) * 4)
+    expect((await handle(post(`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 3, data: full }, { cookie }), env, NOW)).status).toBe(200)
+    expect((await handle(post(`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 3, data: full + 'AAAA' }, { cookie }), env, NOW)).status).toBe(400)
+    expect((await handle(post(`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 0, data: 'x'.repeat(800_000) }, { cookie }), env, NOW)).status).toBe(413)
+    expect((await handle(post(`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 0, data: '<script>' }, { cookie }), env, NOW)).status).toBe(400)
+    expect((await handle(post('/api/cmux/attachments/NOT-AN-ID/end', {}, { cookie }), env, NOW)).status).toBe(400)
+    const svg = { uploadId: UPLOAD, name: 'x.svg', mime: 'image/svg+xml', size: 10, sha256: 'f'.repeat(64) }
+    expect((await handle(post(`/api/cmux/sessions/${SID}/attachments`, svg, { cookie }), env, NOW)).status).toBe(400)
+    const huge = { ...svg, mime: 'video/mp4', size: 201 * 1024 * 1024 }
+    expect((await handle(post(`/api/cmux/sessions/${SID}/attachments`, huge, { cookie }), env, NOW)).status).toBe(400)
+    expect(env.RUNNER_HUB.commands).toHaveLength(1)
   })
 
   it('rejects bad bodies before the hub', async () => {

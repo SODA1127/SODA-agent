@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
   verifySession,
 } from './auth'
-import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, type ConsoleCommand } from './cmux/protocol'
+import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
 import { clearStepUpCookie, signStepUp, STEPUP_COOKIE, STEPUP_TTL_SECONDS, stepUpCookie, verifyStepUp } from './stepup'
 import { verifyTotp } from './totp'
 
@@ -37,6 +37,8 @@ const MIN_RUNNER_TOKEN_CHARS = 32
 const MAX_LOGIN_BODY = 4096
 /** Write bodies: a 16 KiB message or prompt plus JSON overhead. */
 const MAX_WRITE_BODY = 64 * 1024
+/** One attachment chunk: 512 KiB as base64 plus JSON framing. */
+const MAX_CHUNK_BODY = 720 * 1024
 
 /**
  * Files served before sign-in: the SPA bundle (the login screen is part of it) and what a
@@ -149,6 +151,8 @@ const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
 const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
 const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
 const SESSION_ACTION_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(trust|close)$/
+const ATTACH_BEGIN_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/attachments$/
+const ATTACH_STEP_PATH = /^\/api\/cmux\/attachments\/([^/]+)\/(chunks|end|abort)$/
 
 /** Cookie-authed cmux routes. Returns null when the path is not one of them. */
 async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Promise<Response | null> {
@@ -172,6 +176,21 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!SESSION_ID_RE.test(msg[1])) return json({ error: 'bad_session_id' }, 400)
     return writeCommand(request, env, url, nowMs, 'send_message', { sessionId: msg[1] })
+  }
+  // Attachments: begin → chunks (one POST per 512 KiB, each forwarded to the runner at once, never
+  // stored) → end, or abort. Every step is a write: same origin + step-up, like messages.
+  const attach = ATTACH_BEGIN_PATH.exec(url.pathname)
+  if (attach) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(attach[1])) return json({ error: 'bad_session_id' }, 400)
+    return writeCommand(request, env, url, nowMs, 'attach_begin', { sessionId: attach[1] })
+  }
+  const step = ATTACH_STEP_PATH.exec(url.pathname)
+  if (step) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!UPLOAD_ID_RE.test(step[1])) return json({ error: 'bad_request' }, 400)
+    const type = step[2] === 'chunks' ? 'attach_chunk' : step[2] === 'end' ? 'attach_end' : 'attach_abort'
+    return writeCommand(request, env, url, nowMs, type, { uploadId: step[1] }, (b) => b, type === 'attach_chunk' ? MAX_CHUNK_BODY : MAX_WRITE_BODY)
   }
   const action = SESSION_ACTION_PATH.exec(url.pathname)
   if (action) {
@@ -240,11 +259,11 @@ export async function stepUpExpiry(request: Request, env: Env, nowMs: number): P
   }
 }
 
-async function readJson(request: Request): Promise<unknown | Response> {
+async function readJson(request: Request, maxBody = MAX_WRITE_BODY): Promise<unknown | Response> {
   const length = Number(request.headers.get('content-length') ?? '0')
-  if (length > MAX_WRITE_BODY) return json({ error: 'too_large' }, 413)
+  if (length > maxBody) return json({ error: 'too_large' }, 413)
   const text = await request.text()
-  if (text.length > MAX_WRITE_BODY) return json({ error: 'too_large' }, 413)
+  if (text.length > maxBody) return json({ error: 'too_large' }, 413)
   try {
     return JSON.parse(text) as unknown
   } catch {
@@ -264,10 +283,11 @@ async function writeCommand(
   type: ConsoleCommand['type'],
   fromPath: Record<string, unknown>,
   mapBody: (body: Record<string, unknown>) => Record<string, unknown> | null = (b) => b,
+  maxBody = MAX_WRITE_BODY,
 ): Promise<Response> {
   if (!strictSameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
   if ((await stepUpExpiry(request, env, nowMs)) === null) return json({ error: 'stepup_required' }, 401)
-  const body = await readJson(request)
+  const body = await readJson(request, maxBody)
   if (body instanceof Response) return body
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return json({ error: 'bad_request' }, 400)
   const mapped = mapBody(body as Record<string, unknown>)
