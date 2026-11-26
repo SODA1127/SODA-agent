@@ -11,11 +11,14 @@ Event shapes (all text redacted and size-capped here, before it leaves the Mac):
     {seq, sub, ts, kind: "tool_call", id, name, input}      # input: summary ≤ 2 KiB
     {seq, sub, ts, kind: "tool_result", id, ok, text}       # text: first + last 4 KiB
     {seq, sub, ts, kind: "media", ref, mime, source: "inline" | "file", role, name?, toolId?}
+    {seq, sub, ts, kind: "file", ref, name, ext, toolId?}   # any other file: a download chip
 
 Media events never carry bytes (see ``mediarefs.py`` for the refs). ``inline``: a base64 image
 block (a user's pasted image, or one inside tool_result content, nested or not). ``file``: an
 image or video path in a Read/Write/Edit ``file_path``, a Bash command or its output, or assistant
 text, once per path per line (at most 8). The console fetches the bytes with ``fetch_media``.
+``file``: any other path from the same places that looks like a file (an extension, or a
+``file_path`` input); no file system check here. Downloads use ``fetch_file`` (step-up).
 
 Not sent: thinking, system lines, meta/sidechain/compact-summary user lines,
 attachments, API bookkeeping lines, image data.
@@ -33,15 +36,16 @@ from pathlib import Path
 from typing import Any
 
 from .mediarefs import (
-    FILE_TOOLS, MAX_PATHS_PER_LINE, ext_mime, find_paths, inline_ref, iter_images, normalize_path, path_ref,
+    FILE_TOOLS, MAX_PATHS_PER_LINE, ext_mime, file_ext, find_file_paths, find_paths, inline_ref, iter_images,
+    normalize_file_path, normalize_path, path_ref,
 )
 from .redact import (
     MESSAGE_EDGE_BYTES,
     TOOL_RESULT_EDGE_BYTES,
     cut_head,
     redact_secrets,
-    safe_text,
-    tool_input_summary,
+    safe_text as _safe_text,
+    tool_input_summary as _tool_input_summary,
 )
 
 IMAGE_PLACEHOLDER = "[이미지]"
@@ -108,7 +112,7 @@ def _cmux_events(text: str) -> list[dict[str, Any]] | None:
     return [{
         "kind": "message",
         "role": "user",
-        "text": safe_text(body, MESSAGE_EDGE_BYTES),
+        "text": _safe_text(body, MESSAGE_EDGE_BYTES),
         "via": "cmux",
         "from": cut_head(redact_secrets(sender), _FROM_BYTES),
         "messageId": cut_head(mid, _ID_BYTES),
@@ -152,14 +156,21 @@ def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
 
 def media_targets(seq: int, obj: Any) -> list[tuple[str, tuple[str, Any]]]:
     """``(ref, target)`` for each media event of a line. Target: ``("inline", index)`` or ``("file", path)``."""
-    return [(e["ref"], e["_target"]) for e in _map_line(seq, obj) if e.get("kind") == "media"]
+    return [(e["ref"], e["_target"]) for e in _map_line(seq, obj, refs_only=True) if e.get("kind") in ("media", "file")]
+
+
+def _no_text(*_a: Any) -> str:
+    return ""
 
 
 def _media_name(path: str) -> str:
     return cut_head(redact_secrets(path.rsplit("/", 1)[-1]), 200)
 
 
-def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
+def _map_line(seq: int, obj: Any, refs_only: bool = False) -> list[dict[str, Any]]:
+    """``refs_only``: texts are not redacted or cut (the caller keeps only the media refs)."""
+    safe_text = _no_text if refs_only else _safe_text
+    tool_input_summary = _no_text if refs_only else _tool_input_summary
     if not isinstance(obj, dict):
         return []
     kind = obj.get("type")
@@ -186,7 +197,9 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     pending_text: list[str] = []
     text_paths: list[str] = []
+    text_files: list[str] = []
     paths_seen: set[str] = set()
+    files_seen: set[str] = set()
 
     def inline_media(b: dict[str, Any], role: str, tool_id: str | None = None) -> dict[str, Any]:
         i = image_index[id(b)]
@@ -207,6 +220,17 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
                 e["toolId"] = tool_id
             events.append(e)
 
+    def other_files(paths: list[str], tool_id: str | None = None) -> None:
+        for p in paths:
+            if p in files_seen or len(files_seen) >= MAX_PATHS_PER_LINE:
+                continue
+            files_seen.add(p)
+            e: dict[str, Any] = {"kind": "file", "ref": path_ref(p), "name": _media_name(p),
+                                 "ext": (file_ext(p) or "")[:12], "_target": ("file", p)}
+            if tool_id:
+                e["toolId"] = tool_id
+            events.append(e)
+
     def flush_text() -> None:
         if pending_text:
             text = "\n\n".join(pending_text)
@@ -215,6 +239,9 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
         if text_paths:
             file_media(text_paths, "assistant")
             text_paths.clear()
+        if text_files:
+            other_files(text_files)
+            text_files.clear()
 
     for b in blocks:
         if not isinstance(b, dict):
@@ -234,6 +261,7 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
                 pending_text.append(t)
                 if kind == "assistant":
                     text_paths.extend(find_paths(b["text"]))
+                    text_files.extend(find_file_paths(b["text"]))
         elif cmux_only:
             continue
         elif btype == "image" and kind == "user":
@@ -255,8 +283,11 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
             if name in FILE_TOOLS and (path := normalize_path(inp.get("file_path"))):
                 file_media([path], "assistant", tool_id)
+            elif name in FILE_TOOLS and (path := normalize_file_path(inp.get("file_path"), need_ext=False)):
+                other_files([path], tool_id)
             elif name == "Bash":
                 file_media(find_paths(inp.get("command")), "assistant", tool_id)
+                other_files(find_file_paths(inp.get("command")), tool_id)
         elif btype == "tool_result" and kind == "user":
             flush_text()
             tool_id = cut_head(str(b.get("tool_use_id") or ""), 128)
@@ -271,6 +302,7 @@ def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
                 events.append(inline_media(img, "assistant", tool_id))
             if bash_output:
                 file_media(find_paths(text), "assistant", tool_id)
+                other_files(find_file_paths(text), tool_id)
         # thinking, redacted_thinking, server tool blocks …: not sent
     flush_text()
     return _number(seq, obj, events)

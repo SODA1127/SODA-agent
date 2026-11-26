@@ -284,7 +284,7 @@ class Runner:
                 await self.run_attach(msg)  # in order, one at a time
             elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
                 asyncio.create_task(self.run_attach(msg))
-            elif self.media and msg["type"] == "fetch_media":
+            elif self.media and msg["type"] in ("fetch_media", "fetch_file"):
                 self.media.start(msg)
             elif self.media and msg["type"] == "media_ack":
                 self.media.ack(msg["reqId"], msg["index"])

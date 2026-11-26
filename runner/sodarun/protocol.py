@@ -39,6 +39,7 @@ Hub → runner::
     {"type": "fetch_media", "reqId", "sessionId", "ref", "variant"?: "poster"}
     {"type": "media_ack", "reqId", "index"}
     {"type": "media_cancel", "reqId"}
+    {"type": "fetch_file", "reqId", "sessionId", "ref", "stepUp": true}   # download; the hub sets stepUp
 
 Media (media.py; viewing, no reply but the frames below)::
 
@@ -193,6 +194,11 @@ def _parse_media(msg: dict[str, Any]) -> dict[str, Any] | None:
         if variant is not None and variant != "poster":
             return None
         out.update(sessionId=sid, ref=ref, **({"variant": variant} if variant else {}))
+    elif t == "fetch_file":
+        sid, ref = msg.get("sessionId"), msg.get("ref")
+        if not isinstance(sid, str) or not SESSION_ID_RE.match(sid) or not is_ref(ref):
+            return None
+        out.update(sessionId=sid, ref=ref, stepUp=msg.get("stepUp") is True)
     elif t == "media_ack":
         index = msg.get("index")
         if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= 10_000:
@@ -228,7 +234,7 @@ def parse_hub_message(raw: str | bytes) -> dict[str, Any] | None:
         return {"type": "pong"}
     if t in _COMMAND_FIELDS:
         return _parse_command(msg)
-    if t in ("fetch_media", "media_ack", "media_cancel"):
+    if t in ("fetch_media", "fetch_file", "media_ack", "media_cancel"):
         return _parse_media(msg)
     if t in ("subscribe", "unsubscribe"):
         sid = msg.get("sessionId")

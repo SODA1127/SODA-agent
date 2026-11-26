@@ -10,6 +10,7 @@ Hub → runner::
     {"type": "fetch_media", "reqId", "sessionId", "ref", "variant"?: "poster"}
     {"type": "media_ack", "reqId", "index"}      # the console has chunk ``index``
     {"type": "media_cancel", "reqId"}
+    {"type": "fetch_file", "reqId", "sessionId", "ref", "stepUp": true}   # a download
 
 Runner → hub::
 
@@ -28,6 +29,13 @@ from the transcript line itself. Big images (> 1.5 MB or > 2048 px) and HEIC bec
 1600 px longest side (``sips``, argv list, timeout, temp files). Videos go as they are; a poster
 frame comes from ``ffmpeg`` (``variant: "poster"``), and without ffmpeg the answer is
 ``no_poster``. Each fetch writes one audit line: ref, mime, size, result. Never the content.
+
+Downloads (``fetch_file``) send any referenced file as it is, up to 100 MB. The hub sets
+``stepUp: true`` only after the console passed the TOTP step-up for that ref; without it the
+answer is ``stepup_required``. They also count toward 500 MB per hour (``quota_exceeded``). The
+denylist (``mediarefs.is_sensitive``: ``.env``, keys, ``.git/``, ``.ssh/``, ``*token*``…) refuses
+a path before it is opened, for previews and downloads alike (``sensitive``). Audit: ref, ext,
+size, sha256 prefix, result.
 """
 
 from __future__ import annotations
@@ -45,12 +53,13 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .attachments import FFMPEG_CANDIDATES, SIPS, Sniffed, find_tool, sniff
-from .mediarefs import INLINE_REF_RE, family_of, ext_mime, inline_image, is_ref
+from .mediarefs import INLINE_REF_RE, ext_mime, family_of, file_ext, inline_image, is_ref, is_sensitive
 from .remote import AuditLog, real_roots, remote_disabled
 from .transcript import media_targets
 
@@ -64,6 +73,11 @@ ACK_TIMEOUT_SECONDS = 30.0
 MAX_ACTIVE = 6
 IMAGE_MAX_BYTES = 20 * 1024 * 1024
 VIDEO_MAX_BYTES = 100 * 1024 * 1024
+#: Any download (``fetch_file``).
+FILE_MAX_BYTES = 100 * 1024 * 1024
+#: Downloads per rolling hour, over all consoles.
+DOWNLOAD_BUDGET_BYTES = 500 * 1024 * 1024
+DOWNLOAD_WINDOW_SECONDS = 3600.0
 DOWNSCALE_OVER_BYTES = 1536 * 1024
 DOWNSCALE_OVER_SIDE = 2048
 DOWNSCALE_SIDE = 1600
@@ -72,14 +86,12 @@ SIPS_TIMEOUT_SECONDS = 30.0
 FFMPEG_TIMEOUT_SECONDS = 30.0
 #: Places outside the roots where tools write screenshots and recordings.
 TMP_DIRS = ("/private/tmp", "/private/var/folders")
-#: A path through one of these folders is refused even inside an allowed place (e.g. a cwd of ~).
-SENSITIVE_PARTS = frozenset({
-    ".ssh", ".gnupg", ".aws", ".azure", ".gcloud", ".kube", ".docker", ".password-store", ".config",
-    "Keychains", ".netrc",
-})
+#: More credential folders, refused for previews and downloads on top of ``is_sensitive``.
+SENSITIVE_PARTS = frozenset({".azure", ".gcloud", ".kube", ".docker", ".password-store"})
 VARIANTS = ("poster",)
 _HEAD_BYTES = 256 * 1024
-_MAYBE_MEDIA = re.compile(rb'"image"|\.(?:png|jpe?g|webp|gif|heic|mp4|mov|webm)', re.IGNORECASE)
+# Lines that may hold a ref: an image block, a file_path input, or a path with an extension.
+_MAYBE_MEDIA = re.compile(rb'"image"|"file_path"|/[^\s"/]+\.[A-Za-z]')
 
 Runner = Callable[..., Awaitable[tuple[int, str, str]]]
 
@@ -307,8 +319,8 @@ class OpenedFile:
             self.fd = -1
 
 
-def open_media_file(path: str, allowed: list[Path]) -> OpenedFile:
-    """Every file check. Raises MediaRefused; on success the caller owns ``fd``."""
+def check_path(path: str, allowed: list[Path]) -> Path:
+    """No symlink, inside an allowed place, not on the denylist. Nothing is opened. Returns the realpath."""
     if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
         raise MediaRefused("bad_path")
     if os.path.islink(path):
@@ -316,8 +328,39 @@ def open_media_file(path: str, allowed: list[Path]) -> OpenedFile:
     real = Path(os.path.realpath(path))
     if not any(real != d and real.is_relative_to(d) for d in allowed):
         raise MediaRefused("outside_roots")
-    if any(part in SENSITIVE_PARTS for part in real.parts):
-        raise MediaRefused("outside_roots")
+    if is_sensitive(path) or is_sensitive(str(real)) or any(part.lower() in SENSITIVE_PARTS for part in real.parts):
+        raise MediaRefused("sensitive")
+    return real
+
+
+def _open_regular(real: Path) -> tuple[int, os.stat_result]:
+    try:
+        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        raise MediaRefused("not_found") from None
+    except OSError as e:
+        raise MediaRefused("symlink" if e.errno == errno.ELOOP else "not_found") from None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise MediaRefused("not_regular")
+    return fd, st
+
+
+def open_download(path: str, allowed: list[Path]) -> OpenedFile:
+    """A file to download: every check of :func:`check_path`, a regular file, at most 100 MB."""
+    real = check_path(path, allowed)
+    fd, st = _open_regular(real)
+    if st.st_size > FILE_MAX_BYTES:
+        os.close(fd)
+        raise MediaRefused("too_large")
+    mime = ext_mime(str(real)) or "application/octet-stream"
+    return OpenedFile(fd, real, st.st_size, Sniffed("file", mime, file_ext(str(real)) or ""), b"", (st.st_dev, st.st_ino))
+
+
+def open_media_file(path: str, allowed: list[Path]) -> OpenedFile:
+    """Every file check. Raises MediaRefused; on success the caller owns ``fd``."""
+    real = check_path(path, allowed)
     claimed = ext_mime(str(real)) or ext_mime(path)
     if claimed is None:
         raise MediaRefused("bad_type")
@@ -394,6 +437,9 @@ class MediaServer:
     tmp_dirs: tuple[str, ...] = TMP_DIRS
     ack_timeout: float = ACK_TIMEOUT_SECONDS
     transfers: dict[str, Transfer] = field(default_factory=dict)
+    #: (monotonic time, bytes) of recent downloads, for the hourly budget.
+    downloads: list[tuple[float, int]] = field(default_factory=list)
+    clock: Callable[[], float] = time.monotonic
 
     @classmethod
     def with_tools(cls, **kw: Any) -> "MediaServer":
@@ -429,7 +475,16 @@ class MediaServer:
             if t.task:
                 t.task.cancel()
 
+    def reserve_download(self, size: int) -> None:
+        now = self.clock()
+        self.downloads = [(t, n) for t, n in self.downloads if now - t < DOWNLOAD_WINDOW_SECONDS]
+        if sum(n for _, n in self.downloads) + size > DOWNLOAD_BUDGET_BYTES:
+            raise MediaRefused("quota_exceeded")
+        self.downloads.append((now, size))
+
     async def fetch(self, msg: dict[str, Any], t: Transfer | None = None) -> None:
+        if msg.get("type") == "fetch_file":
+            return await self.fetch_file(msg, t)
         req, sid, ref = msg["reqId"], msg["sessionId"], msg["ref"]
         variant = msg.get("variant")
         if t is None:
@@ -456,6 +511,62 @@ class MediaServer:
             if payload:
                 payload.close()
             self.transfers.pop(req, None)
+
+    async def fetch_file(self, msg: dict[str, Any], t: Transfer | None = None) -> None:
+        """A download: the file as it is, after step-up (marked by the hub, never by the console)."""
+        req, sid, ref = msg["reqId"], msg["sessionId"], msg["ref"]
+        if t is None:
+            t = self.transfers.setdefault(req, Transfer(req))
+        payload: Payload | None = None
+        detail = "download"
+        try:
+            if msg.get("stepUp") is not True:
+                raise MediaRefused("stepup_required")
+            if len(self.transfers) > MAX_ACTIVE:
+                raise MediaRefused("busy")
+            payload, ext = await self.file_payload(sid, ref)
+            detail = f"download ext={ext or '-'} size={payload.size}"
+            self.reserve_download(payload.size)
+            sha = await self.stream(t, ref, payload)
+            self.audit.write("fetch_file", ref, "ok", detail=f"{detail} sha256={sha[:12]}")
+        except MediaRefused as e:
+            await self.send(media_frame("media_error", req, reason=e.code))
+            self.audit.write("fetch_file", ref, "refused", detail=f"{detail} code={e.code}")
+        except asyncio.CancelledError:
+            self.audit.write("fetch_file", ref, "cancelled", detail=detail)
+        except Exception as e:  # noqa: BLE001
+            log.exception("fetch_file failed")
+            await self.send(media_frame("media_error", req, reason="runner_error"))
+            self.audit.write("fetch_file", ref, "error", detail=f"{detail} {type(e).__name__}")
+        finally:
+            if payload:
+                payload.close()
+            self.transfers.pop(req, None)
+
+    async def file_payload(self, sid: str, ref: str) -> tuple[Payload, str]:
+        if not is_ref(ref):
+            raise MediaRefused("bad_request")
+        cwd = self.session_cwd(sid)
+        if cwd is None:
+            raise MediaRefused("unknown_session")
+        index = await self.index_for(sid)
+        if index is None:
+            raise MediaRefused("no_transcript")
+        target = await asyncio.to_thread(index.lookup, ref)
+        if target is None:
+            raise MediaRefused("unknown_ref")
+        if target.kind == "inline":  # the original image of a chat preview
+            raw = await asyncio.to_thread(index.inline_bytes, target.seq, target.index)
+            if raw is None:
+                raise MediaRefused("gone")
+            sniffed = sniff_media(raw[:4096])
+            if sniffed is None:
+                raise MediaRefused("bad_type")
+            return Payload(mime=sniffed.mime, size=len(raw), data=raw), sniffed.ext
+        if remote_disabled(self.disable_file):
+            raise MediaRefused("remote_disabled")
+        f = await asyncio.to_thread(open_download, target.path, allowed_dirs(self.roots(), cwd, self.tmp_dirs))
+        return Payload(mime=f.sniffed.mime, size=f.size, file=f), f.sniffed.ext
 
     # ---- resolving -----------------------------------------------------------------------
 
@@ -553,7 +664,7 @@ class MediaServer:
 
     # ---- sending -------------------------------------------------------------------------
 
-    async def stream(self, t: Transfer, ref: str, p: Payload) -> None:
+    async def stream(self, t: Transfer, ref: str, p: Payload) -> str:
         await self.send(media_frame("media_begin", t.req, ref=ref, mime=p.mime, size=p.size))
         sha = hashlib.sha256()
         sent = index = 0
@@ -573,3 +684,4 @@ class MediaServer:
             sent += n
             index += 1
         await self.send(media_frame("media_end", t.req, sha256=sha.hexdigest()))
+        return sha.hexdigest()

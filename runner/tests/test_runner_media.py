@@ -262,7 +262,7 @@ def test_every_refusal(tmp_path, place):
     assert h.error(path_ref(str(fake))) == "bad_type"
     assert h.error(path_ref(str(video_named_png))) == "bad_type"
     assert h.error(path_ref(str(big))) == "too_large"
-    assert h.error(path_ref(str(ssh))) == "outside_roots"
+    assert h.error(path_ref(str(ssh))) == "sensitive"
     assert h.error(path_ref(str(folder))) == "not_regular"
     assert h.error(path_ref(str(proj / "missing.png"))) == "not_found"
     assert assemble(h.fetch(path_ref(str(real)))) == PNG_1x1

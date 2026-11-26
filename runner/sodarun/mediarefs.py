@@ -1,4 +1,4 @@
-"""Media references in transcript lines: inline images and image/video file paths.
+"""Media and file references in transcript lines: inline images, image/video paths, other file paths.
 
 Pure helpers shared by the mapper (``transcript.py``) and the media server (``media.py``).
 No bytes ever go into chat events: an event only carries a ``ref``.
@@ -6,6 +6,7 @@ No bytes ever go into chat events: an event only carries a ``ref``.
 * Inline image: ``"<line>:<index>"``. ``index`` counts the base64 image blocks of the line's
   ``message.content`` depth first (tool_result content included), so the same line always gives
   the same refs.
+* Any other file path (``kind: "file"``, a download chip) uses the same ``p:`` ref.
 * File path: ``"p:" + sha1(normalized path)[:16]``. The path is normalized (``~`` expanded,
   ``..`` folded) but never resolved, so a ref does not depend on the file system.
 """
@@ -125,3 +126,78 @@ def inline_image(obj: Any, index: int) -> tuple[str, str] | None:
         if i == index:
             return b["source"]["media_type"], b["source"]["data"]
     return None
+
+
+# ---- other files (download chips) ----------------------------------------------------------
+
+#: Last path component with an extension that has a letter (``report.pdf``, ``a.tar.gz``; not ``python3.11``).
+_FILE_EXT = re.compile(r"\.([A-Za-z0-9]{0,11}[A-Za-z][A-Za-z0-9]{0,11})\Z")
+_BARE_ANY = re.compile(r"(?<![\w.~/:\\-])(~?/[^\s'\"`<>|;,()\[\]{}*?=\\]+)")
+_QUOTED_ANY = re.compile(r"([\"'])(~?/[^\"'\n]+)\1")
+
+
+def file_ext(path: str) -> str | None:
+    """Lower-case extension of the base name when it looks like a file, else None."""
+    m = _FILE_EXT.search(path.rsplit("/", 1)[-1])
+    return m.group(1).lower() if m else None
+
+
+def normalize_file_path(path: Any, *, need_ext: bool = True) -> str | None:
+    """Like :func:`normalize_path` for any file. ``need_ext``: only paths that look like files."""
+    if not isinstance(path, str) or not path or len(path) > MAX_PATH_CHARS or "\x00" in path or path.endswith("/"):
+        return None
+    p = os.path.expanduser(path) if path.startswith("~/") else path
+    if not p.startswith("/"):
+        return None
+    p = "/" + os.path.normpath(p).lstrip("/")
+    if p == "/" or (need_ext and not file_ext(p)):
+        return None
+    return p
+
+
+def find_file_paths(text: Any) -> list[str]:
+    """Normalized paths of files (with an extension) that are not images or videos."""
+    if not isinstance(text, str) or "/" not in text:
+        return []
+    found: list[tuple[int, str]] = []
+    taken: list[tuple[int, int]] = []
+    for m in _QUOTED_ANY.finditer(text):
+        found.append((m.start(2), m.group(2)))
+        taken.append((m.start(2), m.end(2)))
+    for m in _BARE_ANY.finditer(text):
+        if any(s <= m.start(1) < e for s, e in taken):
+            continue
+        found.append((m.start(1), m.group(1).rstrip(".:")))
+    out: list[str] = []
+    for _, raw in sorted(found):
+        p = normalize_file_path(raw)
+        if p and not ext_mime(p) and p not in out:
+            out.append(p)
+    return out
+
+
+# ---- what never leaves the Mac -------------------------------------------------------------
+
+#: Matched (fnmatch, lower case) against every path component, the base name included.
+SENSITIVE_NAMES = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks",
+    "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.ppk",
+    ".netrc", ".npmrc", ".pypirc", "credentials*", ".credentials*", "*secret*", "*token*", ".claude.json",
+)
+#: A component equal to one of these: everything below it.
+SENSITIVE_DIRS = frozenset({".git", ".ssh", ".aws", ".gnupg"})
+#: Two components in a row: everything below them.
+SENSITIVE_PAIRS = frozenset({(".config", "gh"), ("library", "keychains"), (".config", "soda-console"), (".config", "cmux")})
+
+
+def is_sensitive(path: str) -> bool:
+    """True when any component of ``path`` matches the denylist (case-insensitive)."""
+    from fnmatch import fnmatchcase
+
+    parts = [p.lower() for p in path.split("/") if p]
+    for i, part in enumerate(parts):
+        if part in SENSITIVE_DIRS or any(fnmatchcase(part, pat) for pat in SENSITIVE_NAMES):
+            return True
+        if i and (parts[i - 1], part) in SENSITIVE_PAIRS:
+            return True
+    return False
