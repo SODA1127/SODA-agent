@@ -241,6 +241,13 @@ class PermissionGate:
 
 Tests: 프로필×도구 판정표, shell 패턴 표(parametrize), overrides 우선순위, 무인 ASK→DENY, 감사 로그 기록, 루프에서 거부 후 계속.
 
+구현 메모 (Phase 3 완료):
+- `authorize(call, tool) -> AuthResult(allowed, reason, decision)`. `decision`은 ASK 해소 전 정책 판정이다. 루프는 `decision is ASK`면 asker 응답 뒤 `permission_ask`(`id, name, args, reason, allowed`)를 낸다. 튜플을 돌려주는 게이트는 거부로 처리한다.
+- `asker(call, reason) -> bool`. 예외는 거부다. 기본은 `console_asker`이고, 5C ACP가 `session/request_permission` asker로 바꾼다.
+- 프로필: read-only는 `read_only` 도구만 허용한다. workspace-write는 `str_replace`와 shell 규칙을 따르고, 그 밖의 쓰기 도구는 ASK다. full은 모두 허용하지만 shell 거부 규칙은 남는다.
+- shell 거부 규칙은 모든 프로필에 적용되고 overrides로 풀 수 없다. `rm`은 작업 디렉토리 밖 대상(절대경로, `~`, `$HOME`, `..`)을 모두 거부한다. overrides는 shell에만 적용되고, `allow`는 단순 명령(`; & | ` $( < >`·줄바꿈 없음)에만 쓰인다.
+- `overrides_path`, `audit_path`의 기본값은 저장소의 `config/permissions.yaml`, `logs/permissions.jsonl`이다. `None`을 주면 끈다.
+
 ### Task 11: 컨텍스트 handoff
 
 **Files:** Create `core/agents/handoff.py`. Modify `core/agents/tool_loop.py`. Test `tests/agents/test_handoff.py`.
@@ -257,6 +264,11 @@ def truncate_oldest(messages, max_context_tokens) -> list[Message]  # system+첫
 루프 연결: 매 라운드 전 `should_handoff`면 요약→rebuild, `handoffs+=1`, 이벤트 `handoff`. `ContextOverflowError` → 강제 handoff 후 같은 라운드 재시도. `handoffs >= MAX_HANDOFFS` → `truncate_oldest`; 그래도 overflow면 `context_exhausted`. 요약 호출 자체가 overflow면 `truncate_oldest` 후 재시도 1회.
 
 Tests: 임계 판정 / rebuild 구조(원래 과제 4 KiB 절단, todo 포함) / truncate가 짝을 깨지 않음 / 루프에서 선제 handoff 발생 / overflow 후 복구 / 상한 소진 → context_exhausted.
+
+구현 메모 (Phase 3 완료):
+- 훅은 `ContextOutcome = "handoff" | "truncated" | None`을 돌려준다. `handoffs`에는 요약만 센다. 절단 횟수는 `LoopResult.truncations`에 따로 센다. 이벤트는 둘 다 `handoff`이고 `mode`가 `summary` 또는 `truncated`다.
+- `should_handoff(messages, max_ctx, reserve_tokens)`: 예약분은 `max_output_tokens`와 도구 스키마다.
+- overflow가 나면 `max_handoffs`(기본 5, `LoopConfig`)까지 강제 handoff를 한다. 그 뒤에는 라운드당 절단을 1회 한다(추정치가 틀렸으므로 절반 이하로 줄인다). 같은 라운드에 또 overflow가 나면 `context_exhausted`다. 요약 실패는 절단으로 대체한다.
 
 ---
 
