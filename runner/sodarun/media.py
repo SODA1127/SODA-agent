@@ -19,23 +19,30 @@ Runner → hub::
     {"type": "media_end", "reqId", "sha256"}             # of all bytes sent
     {"type": "media_error", "reqId", "reason"}
 
-At most :data:`WINDOW` chunks are ahead of the last ack, so a slow phone never makes the hub
-buffer a whole video. File checks (every one must pass): the ref is in the map, the path is not a
-symlink, its realpath is inside an allowed root, the session cwd, ``/private/tmp`` or
-``/private/var/folders`` and outside credential folders (``.ssh``…), it is a regular file
-(opened with ``O_NOFOLLOW``, checked on the open fd), its magic bytes are an image or video of the
-family its extension claims, and it is at most 20 MB (image) or 100 MB (video). Inline images come
-from the transcript line itself. Big images (> 1.5 MB or > 2048 px) and HEIC become JPEG with a
-1600 px longest side (``sips``, argv list, timeout, temp files). Videos go as they are; a poster
-frame comes from ``ffmpeg`` (``variant: "poster"``), and without ffmpeg the answer is
-``no_poster``. Each fetch writes one audit line: ref, mime, size, result. Never the content.
+At most :data:`WINDOW` chunks are ahead of the last ack, and an ack is capped at the last chunk
+sent, so a console cannot make the runner (or the hub) buffer a whole video.
 
-Downloads (``fetch_file``) send any referenced file as it is, up to 100 MB. The hub sets
-``stepUp: true`` only after the console passed the TOTP step-up for that ref; without it the
-answer is ``stepup_required``. They also count toward 500 MB per hour (``quota_exceeded``). The
-denylist (``mediarefs.is_sensitive``: ``.env``, keys, ``.git/``, ``.ssh/``, ``*token*``…) refuses
-a path before it is opened, for previews and downloads alike (``sensitive``). Audit: ref, ext,
-size, sha256 prefix, result.
+Where files may come from (an allowlist; security review 2026-11-26):
+
+* downloads (``fetch_file``): the configured ``roots`` only. ``/``, the home folder and its
+  ancestors never count, whatever ``runner.json`` or the session cwd say;
+* previews (``fetch_media``): the same roots, plus Claude's scratch ``/private/tmp/claude-<uid>``,
+  ``~/Desktop`` and ``~/Pictures/Screenshots``, images and videos only (magic bytes).
+
+Inside those places a name denylist (``mediarefs.is_sensitive``) is a second layer. The file is
+opened with ``O_NOFOLLOW_ANY`` (no symlink in any component), then every check runs again on the
+fd: its kernel path (``F_GETPATH``), a regular file, ``st_nlink == 1`` (a hardlink may be a secret
+from elsewhere), the size cap. ffmpeg reads the checked fd as ``/dev/fd/N``; tool stderr is never
+logged (it names paths). Inline images come from the transcript line itself. Big images (> 1.5 MB
+or > 2048 px) and HEIC become JPEG with a 1600 px longest side (``sips``, argv list, timeout, temp
+files). Videos go as they are; a poster frame comes from ``ffmpeg`` (``variant: "poster"``), and
+without ffmpeg the answer is ``no_poster``. Each fetch writes one audit line: ref, mime, size,
+result. Never the content.
+
+Downloads (``fetch_file``) send the file as it is, up to 100 MB. The hub sets ``stepUp: true``
+only after the console passed the TOTP step-up for that ref; without it the answer is
+``stepup_required``. ``remote.disabled`` refuses every download. They also count toward 500 MB
+per hour (``quota_exceeded``). Audit: ref, ext, size, sha256 prefix, result.
 """
 
 from __future__ import annotations
@@ -44,6 +51,7 @@ import asyncio
 import base64
 import binascii
 import errno
+import fcntl
 import hashlib
 import json
 import logging
@@ -51,6 +59,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -84,10 +93,8 @@ DOWNSCALE_SIDE = 1600
 POSTER_SIDE = 640
 SIPS_TIMEOUT_SECONDS = 20.0  # below the hub idle limit (25 s): an answer always comes
 FFMPEG_TIMEOUT_SECONDS = 20.0
-#: Places outside the roots where tools write screenshots and recordings.
-TMP_DIRS = ("/private/tmp", "/private/var/folders")
-#: More credential folders, refused for previews and downloads on top of ``is_sensitive``.
-SENSITIVE_PARTS = frozenset({".azure", ".gcloud", ".kube", ".docker", ".password-store"})
+#: No symlink in any component (macOS), so a directory swapped after the check cannot redirect the open.
+O_NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0x20000000 if sys.platform == "darwin" else 0)
 VARIANTS = ("poster",)
 _HEAD_BYTES = 256 * 1024
 # Lines that may hold a ref: an image block, a file_path input, or a path with an extension.
@@ -291,13 +298,41 @@ class MediaIndex:
 
 # ---- file checks -------------------------------------------------------------------------
 
-def allowed_dirs(roots: list[str], cwd: str | None, tmp_dirs: tuple[str, ...] = TMP_DIRS) -> list[Path]:
-    out = list(real_roots(roots))
-    if cwd and os.path.isabs(cwd) and not os.path.islink(cwd):
-        c = Path(os.path.realpath(cwd))
-        if c != Path("/"):
-            out.append(c)
-    out.extend(Path(os.path.realpath(d)) for d in tmp_dirs)
+def claude_scratch() -> str:
+    """Claude Code's own scratch area for this user (screenshots and recordings land there)."""
+    return f"/private/tmp/claude-{os.getuid()}"
+
+
+def _home(home: Path | str | None) -> Path:
+    return Path(os.path.realpath(home if home is not None else Path.home()))
+
+
+def _too_wide(p: Path, home: Path) -> bool:
+    """``/``, the home folder or one of its ancestors: never a place files may come from."""
+    return p == Path("/") or p == home or home.is_relative_to(p)
+
+
+def download_dirs(roots: list[str], cwd: str | None = None, *, home: Path | str | None = None) -> list[Path]:
+    """Downloads: the configured runner roots only (``runner.json`` ``roots``).
+
+    The session cwd adds nothing: it counts only when it lies inside a root, which the root covers.
+    A root that is ``/``, the home folder or an ancestor of it is dropped.
+    """
+    h = _home(home)
+    return [r for r in real_roots(roots) if not _too_wide(r, h)]
+
+
+def preview_dirs(roots: list[str], cwd: str | None = None, *, home: Path | str | None = None,
+                 scratch: str | None = None, extras: tuple[str, ...] | list[str] | None = None) -> list[Path]:
+    """Previews (images and videos, magic bytes checked): the roots, plus Claude's scratch area,
+    ``~/Desktop`` and ``~/Pictures/Screenshots`` (``extras`` replaces those three in tests)."""
+    h = _home(home)
+    out = download_dirs(roots, cwd, home=h)
+    places = extras if extras is not None else (scratch or claude_scratch(), str(h / "Desktop"), str(h / "Pictures" / "Screenshots"))
+    for d in places:
+        p = Path(os.path.realpath(os.path.expanduser(d)))
+        if not _too_wide(p, h) and p not in out:
+            out.append(p)
     return out
 
 
@@ -319,6 +354,14 @@ class OpenedFile:
             self.fd = -1
 
 
+def check_location(real: Path, allowed: list[Path], original: str | None = None) -> None:
+    """Inside an allowed place (strictly), and no component on the denylist."""
+    if not any(real != d and real.is_relative_to(d) for d in allowed):
+        raise MediaRefused("outside_roots")
+    if is_sensitive(str(real)) or (original is not None and is_sensitive(original)):
+        raise MediaRefused("sensitive")
+
+
 def check_path(path: str, allowed: list[Path]) -> Path:
     """No symlink, inside an allowed place, not on the denylist. Nothing is opened. Returns the realpath."""
     if not isinstance(path, str) or not os.path.isabs(path) or "\x00" in path:
@@ -326,36 +369,64 @@ def check_path(path: str, allowed: list[Path]) -> Path:
     if os.path.islink(path):
         raise MediaRefused("symlink")
     real = Path(os.path.realpath(path))
-    if not any(real != d and real.is_relative_to(d) for d in allowed):
-        raise MediaRefused("outside_roots")
-    if is_sensitive(path) or is_sensitive(str(real)) or any(part.lower() in SENSITIVE_PARTS for part in real.parts):
-        raise MediaRefused("sensitive")
+    check_location(real, allowed, path)
     return real
 
 
-def _open_regular(real: Path) -> tuple[int, os.stat_result]:
+def fd_path(fd: int) -> str:
+    """The path the kernel has for an open fd (macOS ``F_GETPATH``; ``/proc`` elsewhere)."""
+    if hasattr(fcntl, "F_GETPATH"):
+        return fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+    return os.readlink(f"/proc/self/fd/{fd}")
+
+
+@dataclass
+class Handle:
+    fd: int
+    st: os.stat_result
+    real: Path
+
+    def close(self) -> None:
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def open_checked(real: Path, original: str, allowed: list[Path]) -> Handle:
+    """Opens ``real`` with no symlink in any component, then runs every check again on the fd:
+    its kernel path (allowlist and denylist), a regular file, one link only."""
     try:
-        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        # O_NOFOLLOW_ANY covers the last component too; macOS refuses it together with O_NOFOLLOW.
+        nofollow = O_NOFOLLOW_ANY or getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(real, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         raise MediaRefused("not_found") from None
     except OSError as e:
         raise MediaRefused("symlink" if e.errno == errno.ELOOP else "not_found") from None
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
+    try:
+        actual = Path(fd_path(fd))
+        check_location(actual, allowed, original)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise MediaRefused("not_regular")
+        if st.st_nlink > 1:
+            raise MediaRefused("hardlink")  # the same bytes may also live somewhere we would refuse
+        return Handle(fd, st, actual)
+    except BaseException:
         os.close(fd)
-        raise MediaRefused("not_regular")
-    return fd, st
+        raise
 
 
 def open_download(path: str, allowed: list[Path]) -> OpenedFile:
-    """A file to download: every check of :func:`check_path`, a regular file, at most 100 MB."""
-    real = check_path(path, allowed)
-    fd, st = _open_regular(real)
-    if st.st_size > FILE_MAX_BYTES:
-        os.close(fd)
+    """A file to download: every check of :func:`check_path` and :func:`open_checked`, at most 100 MB."""
+    h = open_checked(check_path(path, allowed), path, allowed)
+    if h.st.st_size > FILE_MAX_BYTES:
+        h.close()
         raise MediaRefused("too_large")
-    mime = ext_mime(str(real)) or "application/octet-stream"
-    return OpenedFile(fd, real, st.st_size, Sniffed("file", mime, file_ext(str(real)) or ""), b"", (st.st_dev, st.st_ino))
+    mime = ext_mime(str(h.real)) or "application/octet-stream"
+    return OpenedFile(h.fd, h.real, h.st.st_size, Sniffed("file", mime, file_ext(str(h.real)) or ""), b"",
+                      (h.st.st_dev, h.st.st_ino))
 
 
 def open_media_file(path: str, allowed: list[Path]) -> OpenedFile:
@@ -364,16 +435,9 @@ def open_media_file(path: str, allowed: list[Path]) -> OpenedFile:
     claimed = ext_mime(str(real)) or ext_mime(path)
     if claimed is None:
         raise MediaRefused("bad_type")
+    h = open_checked(real, path, allowed)
+    fd, st, real = h.fd, h.st, h.real
     try:
-        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
-        raise MediaRefused("not_found") from None
-    except OSError as e:
-        raise MediaRefused("symlink" if e.errno == errno.ELOOP else "not_found") from None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise MediaRefused("not_regular")
         head = os.pread(fd, _HEAD_BYTES, 0)
         sniffed = sniff_media(head[:4096])
         if sniffed is None or sniffed.family != family_of(claimed):
@@ -411,8 +475,22 @@ class Payload:
 class Transfer:
     req: str
     acked: int = -1
+    #: Chunks sent so far; an ack is never taken beyond the last one.
+    sent: int = 0
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[Any] | None = None
+
+
+async def run_with_fd(argv: list[str], fd: int, timeout: float) -> int:
+    """Runs ``argv`` with ``fd`` inherited (as /dev/fd/<fd>); output is discarded. Returns the exit code."""
+    proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.DEVNULL, pass_fds=(fd,))
+    try:
+        return await asyncio.wait_for(proc.wait(), timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return 124
 
 
 def media_frame(kind: str, req: str, **fields: Any) -> str:
@@ -434,7 +512,12 @@ class MediaServer:
     run: Runner
     sips: str | None = None
     ffmpeg: str | None = None
-    tmp_dirs: tuple[str, ...] = TMP_DIRS
+    #: Home folder (tests use a fake one); None: the real one.
+    home: Path | None = None
+    #: Preview places besides the roots; None: Claude's scratch, ~/Desktop, ~/Pictures/Screenshots.
+    preview_extra: tuple[str, ...] | None = None
+    #: Runs a tool with one inherited fd (ffmpeg reads the checked file as /dev/fd/N).
+    run_fd: Callable[[list[str], int, float], Awaitable[int]] | None = None
     ack_timeout: float = ACK_TIMEOUT_SECONDS
     transfers: dict[str, Transfer] = field(default_factory=dict)
     #: (monotonic time, bytes) of recent downloads, for the hourly budget.
@@ -461,7 +544,10 @@ class MediaServer:
 
     def ack(self, req: str, index: int) -> None:
         t = self.transfers.get(req)
-        if t and index > t.acked:
+        if not t:
+            return
+        index = min(index, t.sent - 1)  # a console cannot ack what was never sent
+        if index > t.acked:
             t.acked = index
             t.wake.set()
 
@@ -522,6 +608,8 @@ class MediaServer:
         try:
             if msg.get("stepUp") is not True:
                 raise MediaRefused("stepup_required")
+            if remote_disabled(self.disable_file):
+                raise MediaRefused("remote_disabled")  # nothing leaves the Mac while remote control is off
             if len(self.transfers) > MAX_ACTIVE:
                 raise MediaRefused("busy")
             payload, ext = await self.file_payload(sid, ref)
@@ -563,9 +651,7 @@ class MediaServer:
             if sniffed is None:
                 raise MediaRefused("bad_type")
             return Payload(mime=sniffed.mime, size=len(raw), data=raw), sniffed.ext
-        if remote_disabled(self.disable_file):
-            raise MediaRefused("remote_disabled")
-        f = await asyncio.to_thread(open_download, target.path, allowed_dirs(self.roots(), cwd, self.tmp_dirs))
+        f = await asyncio.to_thread(open_download, target.path, download_dirs(self.roots(), cwd, home=self.home))
         return Payload(mime=f.sniffed.mime, size=f.size, file=f), f.sniffed.ext
 
     # ---- resolving -----------------------------------------------------------------------
@@ -596,7 +682,8 @@ class MediaServer:
             return await self.image_payload(raw, sniffed)
         if remote_disabled(self.disable_file):
             raise MediaRefused("remote_disabled")  # files stay on the Mac while remote control is off
-        f = await asyncio.to_thread(open_media_file, target.path, allowed_dirs(self.roots(), cwd, self.tmp_dirs))
+        f = await asyncio.to_thread(open_media_file, target.path,
+                                    preview_dirs(self.roots(), cwd, home=self.home, extras=self.preview_extra))
         try:
             if variant == "poster":
                 if f.sniffed.family != "video":
@@ -633,7 +720,7 @@ class MediaServer:
             code, _o, err = await self.run(sips_downscale_argv(self.sips, src, out, resize=resize),
                                            timeout=SIPS_TIMEOUT_SECONDS)
             if code != 0 or not out.is_file() or out.is_symlink():
-                log.warning("sips exited %s: %s", code, err.strip()[:200])
+                log.warning("sips exited %s", code)  # never stderr: it names paths
                 raise MediaRefused("convert_failed")
             data = out.read_bytes()
             return Payload(mime="image/jpeg", size=len(data), data=data)
@@ -646,16 +733,12 @@ class MediaServer:
         tmp = Path(tempfile.mkdtemp(prefix="soda-media-"))
         try:
             out = tmp / "poster.jpg"
-            code, _o, err = await self.run(ffmpeg_poster_argv(self.ffmpeg, f.real, out), timeout=FFMPEG_TIMEOUT_SECONDS)
-            # ffmpeg opened the path again: it must still be the file that passed the checks.
-            try:
-                st = os.stat(f.real, follow_symlinks=False)
-                same = (st.st_dev, st.st_ino) == f.ident
-            except OSError:
-                same = False
-            if code != 0 or not same or not out.is_file() or out.is_symlink():
-                log.warning("ffmpeg poster exited %s: %s", code, err.strip()[:200])
-                raise MediaRefused("poster_failed" if same else "changed")
+            # ffmpeg reads the fd that passed the checks (/dev/fd/N), never the path again.
+            run_fd = self.run_fd or run_with_fd
+            code = await run_fd(ffmpeg_poster_argv(self.ffmpeg, Path(f"/dev/fd/{f.fd}"), out), f.fd, FFMPEG_TIMEOUT_SECONDS)
+            if code != 0 or not out.is_file() or out.is_symlink():
+                log.warning("ffmpeg poster exited %s", code)  # never stderr: it names paths
+                raise MediaRefused("poster_failed")
             data = out.read_bytes()
             return Payload(mime="image/jpeg", size=len(data), data=data)
         finally:
@@ -668,6 +751,7 @@ class MediaServer:
         await self.send(media_frame("media_begin", t.req, ref=ref, mime=p.mime, size=p.size))
         sha = hashlib.sha256()
         sent = index = 0
+        t.sent = 0
         while sent < p.size:
             while index > t.acked + WINDOW:
                 t.wake.clear()
@@ -683,5 +767,6 @@ class MediaServer:
             await self.send(media_frame("media_chunk", t.req, index=index, data=base64.b64encode(chunk).decode()))
             sent += n
             index += 1
+            t.sent = index
         await self.send(media_frame("media_end", t.req, sha256=sha.hexdigest()))
         return sha.hexdigest()

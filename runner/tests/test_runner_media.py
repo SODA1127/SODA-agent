@@ -15,7 +15,7 @@ import pytest
 from sodarun import media as media_mod
 from sodarun.media import (
     CHUNK_BYTES, DOWNSCALE_SIDE, WINDOW, MediaIndex, MediaRefused, MediaServer, Payload, Transfer,
-    ffmpeg_poster_argv, image_size, needs_downscale, open_media_file, allowed_dirs, sips_downscale_argv, sniff_media,
+    ffmpeg_poster_argv, image_size, needs_downscale, open_media_file, preview_dirs, sips_downscale_argv, sniff_media,
 )
 from sodarun.mediarefs import find_paths, normalize_path, path_ref
 from sodarun.protocol import parse_hub_message
@@ -182,7 +182,7 @@ class Harness:
 
         self.server = MediaServer(send=send, index_for=index_for, session_cwd=lambda s: str(cwd) if s == SID else None,
                                   roots=lambda: roots, disable_file=disable, audit=AuditLog(self.audit),
-                                  run=run or no_run, sips=sips, ffmpeg=ffmpeg, tmp_dirs=())
+                                  run=run or no_run, sips=sips, ffmpeg=ffmpeg, preview_extra=())
 
     def fetch(self, ref: str, variant: str | None = None) -> list[dict]:
         self.frames.clear()
@@ -290,14 +290,14 @@ def test_open_media_file_checks_on_its_own(tmp_path):
     d = tmp_path / "d"
     d.mkdir()
     (d / "a.webm").write_bytes(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm" + b"\x00" * 32)
-    f = open_media_file(str(d / "a.webm"), allowed_dirs([str(d)], None, ()))
+    f = open_media_file(str(d / "a.webm"), preview_dirs([str(d)], None, extras=()))
     assert f.sniffed.mime == "video/webm"
     f.close()
     with pytest.raises(MediaRefused) as e:
-        open_media_file(str(d / "a.webm"), allowed_dirs([str(tmp_path / "other")], None, ()))
+        open_media_file(str(d / "a.webm"), preview_dirs([str(tmp_path / "other")], None, extras=()))
     assert e.value.code == "outside_roots"
     with pytest.raises(MediaRefused):
-        open_media_file(str(d), allowed_dirs([str(d)], None, ()))  # the root itself, and no media extension
+        open_media_file(str(d), preview_dirs([str(d)], None, extras=()))  # the root itself, and no media extension
 
 
 # ---- downscale and poster ------------------------------------------------------------------

@@ -178,16 +178,24 @@ def find_file_paths(text: Any) -> list[str]:
 
 # ---- what never leaves the Mac -------------------------------------------------------------
 
+# A second layer: the first is the allowlist of places (media.download_dirs / preview_dirs), which
+# already keeps ~/Library and the top-level ~/.* folders out.
+
 #: Matched (fnmatch, lower case) against every path component, the base name included.
 SENSITIVE_NAMES = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks",
     "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.ppk",
-    ".netrc", ".npmrc", ".pypirc", "credentials*", ".credentials*", "*secret*", "*token*", ".claude.json",
+    ".netrc", ".npmrc", ".pypirc", "*cred*", "*secret*", "*token*", ".claude.json",
+    "*_history", ".git-credentials", ".pgpass", "auth.json", "oauth*", "cookies*", "login data",
+    "*.db", "*.sqlite*", "*.keychain*",
 )
 #: A component equal to one of these: everything below it.
-SENSITIVE_DIRS = frozenset({".git", ".ssh", ".aws", ".gnupg"})
+SENSITIVE_DIRS = frozenset({
+    ".git", ".ssh", ".aws", ".gnupg", ".config", ".codex", ".gemini", ".m2", ".kube", ".docker", ".azure",
+    ".gcloud", ".password-store",
+})
 #: Two components in a row: everything below them.
-SENSITIVE_PAIRS = frozenset({(".config", "gh"), ("library", "keychains"), (".config", "soda-console"), (".config", "cmux")})
+SENSITIVE_PAIRS = frozenset({("library", "keychains"), (".claude", "projects")})
 
 
 def is_sensitive(path: str) -> bool:

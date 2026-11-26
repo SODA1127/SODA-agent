@@ -82,7 +82,7 @@ def test_denylist(path):
     assert is_sensitive(path)
 
 
-@pytest.mark.parametrize("path", ["/r/p/report.pdf", "/r/p/env.md", "/r/p/keys.md", "/r/p/.config/app.toml", "/r/p/gitignore.txt"])
+@pytest.mark.parametrize("path", ["/r/p/report.pdf", "/r/p/env.md", "/r/p/keys.md", "/r/p/app.toml", "/r/p/gitignore.txt"])
 def test_denylist_lets_ordinary_files_through(path):
     assert not is_sensitive(path)
 
@@ -111,7 +111,7 @@ class Rig:
 
         self.server = MediaServer(send=send, index_for=index_for, session_cwd=lambda s: str(cwd) if s == SID else None,
                                   roots=lambda: roots, disable_file=tmp_path / "remote.disabled", audit=AuditLog(self.audit),
-                                  run=None, tmp_dirs=())
+                                  run=None, preview_extra=())
         if clock:
             self.server.clock = clock
 
