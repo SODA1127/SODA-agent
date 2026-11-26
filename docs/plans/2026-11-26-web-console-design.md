@@ -128,3 +128,29 @@ Mac에서 cmux로 띄운 Claude Code 세션을 콘솔에서 채팅 형태로 본
 ### 실행기 실행
 - `runner/soda_runner.py`, 설정 `~/.config/soda-console/runner.json`(`url`, `token`).
 - launchd 에이전트 `com.soda.runner`(로그인 시 시작, 죽으면 재시작). 설치 스크립트 `runner/install.sh`, 제거 `runner/uninstall.sh`.
+
+## 원격 제어: 메시지 보내기 · 세션 생성 · 프로젝트 생성 · 원격 승인 (2026-11-26 추가)
+
+cmux 보기(a) 위에 쓰기 기능을 얹는다. 모두 Mac에서 코드를 실행할 수 있는 기능이므로 같은 보호 계층을 쓴다.
+
+### 보호 계층
+1. 비밀번호 세션(기존).
+2. **TOTP step-up**: 쓰기 API는 `soda_stepup` 쿠키(HMAC, 15분, HttpOnly/Secure/SameSite=Strict)가 있어야 한다. `POST /api/stepup {code}`: RFC 6238(SHA-1, 30초, 6자리, ±1 step), Worker secret `TOTP_SECRET`(base32). 같은 time-step 재사용 거부(DO에 마지막 사용 step 저장). 시도 제한은 로그인과 같은 rate limiter.
+3. **실행기 측 강제**(Worker를 믿지 않는다):
+   - 경로 화이트리스트: `runner.json`의 `roots`(기본 `["~/Documents/git"]`). realpath가 root 안이어야 한다. 심볼릭 링크 탈출 거부.
+   - 원격 제어 스위치: `~/.config/soda-console/remote.disabled` 파일이 있으면 모든 쓰기 명령 거부(보기는 유지).
+   - 감사 로그: `~/Library/Logs/soda-runner-audit.jsonl`(시각, 명령, 대상, 결과).
+4. 콘솔 설정 화면: "원격 제어 상태", step-up 남은 시간, 즉시 잠금(step-up 쿠키 삭제) 버튼.
+
+### 기능
+- **메시지 보내기(b)**: 채팅 화면 입력창 → `send_message{sessionId, text}` → 실행기가 세션의 surface를 찾아 `cmux agent message <surface> -`(stdin으로 텍스트). 텍스트 최대 16 KiB.
+- **프로젝트 목록(실데이터)**: 실행기가 roots 아래 1단계 디렉토리 중 git 레포를 `projects{items:[{name, path, branch, dirty, lastCommitAt, sessions}]}`로 보낸다(30초 주기 + 요청 시). 콘솔 프로젝트 탭이 이것을 쓴다(스프린트 데이터는 계속 mock).
+- **프로젝트 생성**: `create_project{name, description?, initPrompt?}`. 이름 `^[a-z0-9][a-z0-9._-]{0,63}$`, 이미 있으면 거부. 실행기가 `~/Documents/git/<name>` 생성 → `git init -b main` → README.md(설명) → 첫 커밋. `initPrompt`가 있으면 바로 세션 생성으로 이어진다. GitHub 원격 생성은 하지 않는다.
+- **세션 생성**: `create_session{projectPath, prompt, name?}`. 실행기가 `cmux new-workspace --name <name> --cwd <path> --command <cmd>`로 연다. `cmd`는 실행기가 만든 래퍼 스크립트 경로 하나뿐이고, 프롬프트는 파일(600)로 넘긴다. 셸 문자열에 사용자 입력을 이어 붙이지 않는다. 래퍼는 `claude --settings <원격 세션용 settings.json> "$(cat prompt)"`를 실행하고 프롬프트 파일을 지운다.
+- **원격 승인**: 원격 세션용 settings.json에 Claude Code 권한 hook을 건다(정확한 hook 이름·입출력은 Claude Code 문서로 확인: PermissionRequest 또는 PreToolUse). hook 스크립트(`soda-hook`)는 실행기의 유닉스 소켓(`~/.config/soda-console/runner.sock`, 600)에 요청을 보내고 결정을 기다린다. 실행기 → DO → 콘솔 `PermissionSheet`(하네스와 같은 컴포넌트) → 결정 → 역방향. 120초 무응답·실행기 끊김·소켓 오류 → 거부. 사용자 전역 설정(`~/.claude/settings.json`)은 건드리지 않는다. 원격으로 만든 세션에만 적용.
+- 승인 시트에는 전체 명령을 보여준다(redaction 없음). 이벤트·감사 로그에는 redaction 적용.
+
+### 프로토콜 추가
+- DO → 실행기: `send_message`, `create_project`, `create_session`, `list_projects`, `permission_decision{askId, allow}`. 모든 명령에 `reqId`.
+- 실행기 → DO: `projects{items}`, `command_result{reqId, ok, error?, data?}`, `permission_ask{askId, sessionId, cwd, tool, input, reason}`, `permission_closed{askId, by}`.
+- 콘솔 API: `GET /api/projects`(실데이터), `POST /api/projects`, `POST /api/cmux/sessions`, `POST /api/cmux/sessions/:id/messages`, `POST /api/cmux/permissions/:askId`, `GET/POST /api/stepup`. 쓰기 API는 모두 step-up 필요 + same-origin 검사.
