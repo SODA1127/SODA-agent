@@ -43,15 +43,17 @@ export function sortSessions(sessions: CmuxSession[]): CmuxSession[] {
   return [...sessions].sort((a, b) => Number(b.pidExists) - Number(a.pidExists) || b.updated.localeCompare(a.updated))
 }
 
-type Alive = 'starting' | 'working' | 'idle' | 'ended'
+type Alive = 'trust' | 'starting' | 'working' | 'idle' | 'ended'
 
 export function aliveOf(s: CmuxSession): Alive {
   if (!s.pidExists) return 'ended'
+  if (s.status === 'needs_trust') return 'trust'
   if (s.status === 'starting') return 'starting'
   return s.status === 'running' ? 'working' : 'idle'
 }
 
 const ALIVE: Record<Alive, { label: string; cls: string; dot: string }> = {
+  trust: { label: '신뢰 확인 필요', cls: 'bg-warn/10 text-warn', dot: 'bg-warn' },
   starting: { label: '시작 중', cls: 'bg-run-soft text-run', dot: 'bg-run animate-soda-pulse' },
   working: { label: '작업 중', cls: 'bg-run-soft text-run', dot: 'bg-run animate-soda-pulse' },
   idle: { label: '살아 있음', cls: 'bg-ok-soft text-ok', dot: 'bg-ok' },

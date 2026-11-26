@@ -44,16 +44,28 @@ class Started:
     created: float
     workspace: str = ""
     workspace_ref: str = ""
+    #: Claude Code shows its folder trust prompt; only someone at the Mac can answer it.
+    needs_trust: bool = False
 
     def item(self) -> dict[str, Any]:
         it: dict[str, Any] = {
             "id": self.id, "agent": "claude", "cwd": self.cwd, "title": self.title,
             "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.created)),
-            "pidExists": True, "status": "starting",
+            "pidExists": True, "status": "needs_trust" if self.needs_trust else "starting",
         }
         if self.workspace_ref:
             it["workspaceRef"] = self.workspace_ref
         return it
+
+
+_TRUST_MARKERS = ("trust this folder", "quick safety check")
+TRUST_CHECK_AFTER_SECONDS = 4
+
+
+def screen_needs_trust(text: str) -> bool:
+    """Claude Code's workspace trust dialog is on screen (it blocks a new session until answered)."""
+    low = text.lower()
+    return any(m in low for m in _TRUST_MARKERS)
 
 
 def parse_new_workspace_output(text: str) -> tuple[str, str]:
@@ -105,6 +117,21 @@ class RemoteControl:
             if sid in listed_ids or now - st.created > STARTING_TTL_SECONDS:
                 self.started.pop(sid, None)
         return [st.item() for st in self.started.values()]
+
+    async def check_trust(self, now: float | None = None) -> bool:
+        """Reads the screen of sessions that are still starting. True when a flag changed."""
+        now = time.time() if now is None else now
+        cmux = self.cmux()
+        changed = False
+        for st in list(self.started.values()):
+            if not cmux or not st.workspace_ref or now - st.created < TRUST_CHECK_AFTER_SECONDS:
+                continue
+            code, out, _err = await self.runner([cmux, "read-screen", "--workspace", st.workspace_ref, "--lines", "40"])
+            flag = code == 0 and screen_needs_trust(out)
+            if flag != st.needs_trust:
+                st.needs_trust = flag
+                changed = True
+        return changed
 
     def title_of(self, session_id: str) -> str | None:
         for s in self.sessions():

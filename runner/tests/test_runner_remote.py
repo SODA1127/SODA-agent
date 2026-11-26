@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from sodarun.config import RunnerConfig
-from sodarun.control import RemoteControl, parse_new_workspace_output
+from sodarun.control import RemoteControl, parse_new_workspace_output, screen_needs_trust
 from sodarun.projects import attach_sessions, candidate_dirs, commit_time_iso, parse_git_status, scan_projects
 from sodarun.protocol import parse_hub_message
 from sodarun.remote import (
@@ -384,3 +384,15 @@ def test_scan_projects_on_real_repos(root):
     assert item["name"] == "alpha" and item["branch"] == "main" and item["lastCommitAt"] is None
     assert item["dirty"] is False  # untracked files do not count
     assert item["sessions"] == [SID]
+
+
+def test_trust_prompt_detection(tmp_path, root):
+    screen = "Accessing workspace:\n Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n"
+    assert screen_needs_trust(screen) and not screen_needs_trust("> pong")
+    ctl, fake, _ = make_control(tmp_path, root, results={"read-screen": (0, screen, "")})
+    ok, data, _ = run(ctl.execute({"type": "create_session", "reqId": "r" * 8, "projectPath": str(root / "alpha"), "prompt": "x"}))
+    st = ctl.started[data["sessionId"]]
+    assert run(ctl.check_trust(now=st.created + 1)) is False  # too early to look
+    assert run(ctl.check_trust(now=st.created + 10)) is True
+    assert fake.calls[-1]["argv"][1:4] == ["read-screen", "--workspace", "workspace:77"]
+    assert ctl.starting_items(set(), now=st.created + 10)[0]["status"] == "needs_trust"

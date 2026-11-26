@@ -31,6 +31,7 @@ export function composerBlock({
   if (runnerOnline === false) return 'Mac 실행기가 오프라인입니다'
   if (remote?.disabled) return 'Mac에서 원격 제어가 꺼져 있습니다'
   if (!session) return '세션 정보를 기다리는 중입니다'
+  if (session.status === 'needs_trust') return 'Mac의 cmux에서 폴더 신뢰를 먼저 확인하세요'
   if (session.status === 'starting') return '세션을 시작하는 중입니다'
   if (!session.pidExists) return '세션이 끝나 메시지를 보낼 수 없습니다'
   return undefined
@@ -140,7 +141,7 @@ export function CmuxChat({
           data-testid="cmux-scroll"
         >
           <div ref={content} className="mx-auto max-w-3xl space-y-3 px-4 py-4 lg:px-8 lg:py-6">
-            <ChatBody state={state} open={status === 'open'} />
+            <ChatBody state={state} open={status === 'open'} needsTrust={session?.status === 'needs_trust'} />
           </div>
         </div>
         {unseen > 0 && (
@@ -165,8 +166,16 @@ export function CmuxChat({
   )
 }
 
-function ChatBody({ state, open }: { state: CmuxChatState; open: boolean }) {
+function ChatBody({ state, open, needsTrust }: { state: CmuxChatState; open: boolean; needsTrust?: boolean }) {
   if (state.items.length === 0) {
+    if (needsTrust) {
+      return (
+        <EmptyState title="Mac에서 폴더 신뢰가 필요합니다">
+          Claude Code가 이 폴더를 처음 엽니다. Mac의 cmux에서 &ldquo;Yes, I trust this folder&rdquo;를 고르면 세션이 시작되고 대화가
+          여기에 나타납니다.
+        </EmptyState>
+      )
+    }
     if (state.unavailable === 'starting') {
       return (
         <div className="flex items-center gap-2 py-6 text-sm text-muted" role="status" data-testid="cmux-starting">

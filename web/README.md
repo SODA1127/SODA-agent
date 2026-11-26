@@ -165,8 +165,9 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
   `soda-hook`. It asks the runner on `~/.config/soda-console/runner.sock` (600 in a 700 folder; the peer uid is checked
   with `LOCAL_PEERCRED`) and waits. No answer in 120 s, a dropped hub link, a socket error or a crash → deny.
   `~/.claude/settings.json` is never changed.
-- Known limit: a folder Claude Code has never trusted shows its trust prompt first (new projects always do). Answer it
-  once in cmux on the Mac; the console shows the session as "시작하는 중" until then.
+- Known limit: a folder Claude Code has never trusted shows its trust prompt first (new projects always do). Only the Mac
+  can answer it (the runner does not edit `~/.claude.json`). The runner reads the new workspace's screen
+  (`cmux read-screen`) and the console shows "신뢰 확인 필요" until someone picks "Yes, I trust this folder" in cmux.
 
 ## PWA (home screen app)
 

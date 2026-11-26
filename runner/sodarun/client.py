@@ -114,6 +114,8 @@ class Runner:
                         self.workspaces = workspaces
                     items = join_titles(items, self.workspaces)
                 started_before = len(self.control.started) if self.control else 0
+                if self.control and self.control.started:
+                    await self.control.check_trust()
                 if items is not None and items != self.sessions:
                     self.sessions = items
                     log.info("sessions changed: %d", len(items))
