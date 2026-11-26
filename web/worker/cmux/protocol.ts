@@ -157,6 +157,10 @@ export type RunnerMessage =
 export type ConsoleCommand =
   | { type: 'send_message'; sessionId: string; text: string }
   | { type: 'send_slash'; sessionId: string; text: string }
+  /** The session's visible terminal screen (read only; still a step-up action). */
+  | { type: 'read_screen'; sessionId: string }
+  /** One allowed key to the session's surface: `escape` only. */
+  | { type: 'send_key'; sessionId: string; key: 'escape' }
   | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
   | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
   | { type: 'permission_decision'; askId: string; allow: boolean }
@@ -174,6 +178,8 @@ export type HubToRunner =
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
   | { type: 'history'; reqId: string; sessionId: string; beforeSeq: number; limit: number }
+  /** A fresh `/` menu for this session (a console asked: it had none). */
+  | { type: 'catalog'; sessionId: string }
 
 /** Page info of an older-history frame (runner → hub → the one console that asked). */
 export interface HistoryPage {
@@ -189,19 +195,28 @@ export interface HistoryPage {
 export const HISTORY_MAX_LIMIT = 200
 export const HISTORY_MAX_SEQ = 1e12
 
-/** Console → hub on its stream socket: the page of lines before `beforeSeq`. */
-export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number } | null {
+/** Console → hub on its stream socket. */
+export type ConsoleStreamRequest =
+  /** The page of lines before `beforeSeq` (`clientReqId` is echoed back on the answer). */
+  | { type: 'history'; beforeSeq: number; limit: number; clientReqId?: string }
+  /** The console has no `/` menu for this session (rate-limited by the hub). */
+  | { type: 'catalog_request' }
+
+export function parseConsoleStreamMessage(text: string): ConsoleStreamRequest | null {
   let v: unknown
   try {
     v = JSON.parse(text)
   } catch {
     return null
   }
+  if (isObj(v) && v.type === 'catalog_request') return { type: 'catalog_request' }
   if (!isObj(v) || v.type !== 'history') return null
   const { beforeSeq, limit } = v
   if (!Number.isSafeInteger(beforeSeq) || (beforeSeq as number) < 1 || (beforeSeq as number) > HISTORY_MAX_SEQ) return null
   if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > HISTORY_MAX_LIMIT) return null
-  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number }
+  const id = v.clientReqId
+  const clientReqId = typeof id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(id) ? id : undefined
+  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number, ...(clientReqId ? { clientReqId } : {}) }
 }
 
 /** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
@@ -219,7 +234,7 @@ export type ConsoleMessage =
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
   | { type: 'catalog'; items: SlashEntry[] }
-  | ({ type: 'history'; events: CmuxEvent[] } & Omit<HistoryPage, 'reqId'>)
+  | ({ type: 'history'; events: CmuxEvent[]; clientReqId?: string } & Omit<HistoryPage, 'reqId'>)
 
 const enc = new TextEncoder()
 
@@ -432,6 +447,17 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
       if (!isStr(text) || !text.trim() || hasNul(text)) return { error: 'bad_input' }
       if (utf8Len(text) > MAX_TEXT_BYTES) return { error: 'too_large' }
       return { type, sessionId, text }
+    }
+    case 'read_screen': {
+      const { sessionId } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      return { type, sessionId }
+    }
+    case 'send_key': {
+      const { sessionId, key } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      if (key !== 'escape') return { error: 'bad_key' }
+      return { type, sessionId, key }
     }
     case 'send_slash': {
       const { sessionId } = body

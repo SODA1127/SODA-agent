@@ -26,8 +26,9 @@ from .remote import (
     project_dir, replace_file, require_enabled, resolve_in_roots,
 )
 from .slash import (
-    SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS, check_slash, prompt_shows, send_text_argv,
-    sidebar_state_argv, slash_name, work_state,
+    INTERACTIVE_WAIT_SECONDS, KEY_SETTLE_SECONDS, SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS,
+    check_slash, clean_screen, key_argv, prompt_shows, screen_argv, send_text_argv, sidebar_state_argv, slash_name,
+    work_state,
 )
 from .trust import (
     check_surface_ref, check_workspace_ref, close_workspace_argv, list_surfaces_argv, parse_single_terminal_surface,
@@ -200,6 +201,8 @@ class RemoteControl:
         target = {
             "send_message": lambda: msg.get("sessionId", ""),
             "send_slash": lambda: msg.get("sessionId", ""),
+            "read_screen": lambda: msg.get("sessionId", ""),
+            "send_key": lambda: msg.get("sessionId", ""),
             "create_project": lambda: msg.get("name", ""),
             "create_session": lambda: msg.get("projectPath", ""),
             "trust_folder": lambda: msg.get("sessionId", ""),
@@ -211,6 +214,10 @@ class RemoteControl:
                 data = await self.send_message(msg["sessionId"], msg.get("text"))
             elif t == "send_slash":
                 data = await self.send_slash(msg["sessionId"], msg.get("text"))
+            elif t == "read_screen":
+                data = await self.read_screen(msg["sessionId"])
+            elif t == "send_key":
+                data = await self.send_key(msg["sessionId"], msg.get("key"))
             elif t == "trust_folder":
                 data = await self.trust_folder(msg["sessionId"])
             elif t == "close_session":
@@ -267,12 +274,11 @@ class RemoteControl:
         session = next((s for s in self.sessions() if s.get("id") == session_id), None)
         if session is None:
             raise RemoteError("unknown_session", "cmux does not list this session")
-        names = await asyncio.to_thread(self.catalog.names, str(session.get("cwd") or "") or None)
+        cwd = str(session.get("cwd") or "") or None
+        names = await asyncio.to_thread(self.catalog.names, cwd)
         text = check_slash(text, names)
-        if not session.get("pidExists"):
-            raise RemoteError("session_ended", "the session is not running")
-        surface = check_surface_ref(str(session.get("surface") or ""))
-        workspace = check_workspace_ref(str(session.get("workspace") or ""))
+        entry = self.catalog.entry(cwd, slash_name(text)) or {}
+        _session, workspace, surface = self._live_target(session_id)
         cmux = self._cmux()
         code, out, _err = await self.runner(sidebar_state_argv(cmux, workspace))
         state = work_state(parse_sidebar_state(out).get("statuses", [])) if code == 0 else "unknown"
@@ -289,6 +295,12 @@ class RemoteControl:
         if code != 0:
             log.warning("cmux send-key enter exited %s: %s", code, err.strip()[:200])
             raise RemoteError("cmux_failed", "cmux could not press Enter")
+        if entry.get("interactive"):
+            # A panel or picker: nothing reaches the transcript, so the console gets the screen.
+            await self.sleep(INTERACTIVE_WAIT_SECONDS)
+            shot = await self._read(cmux, workspace, surface)
+            return {"sessionId": session_id, "command": slash_name(text), "confirmed": not prompt_shows(shot, text),
+                    "screen": shot, "screenAt": _now_iso()}
         confirmed = False
         waited = 0.0
         while waited < SLASH_CONFIRM_SECONDS:
@@ -301,6 +313,42 @@ class RemoteControl:
                 confirmed = True
                 break
         return {"sessionId": session_id, "command": slash_name(text), "confirmed": confirmed}
+
+    def _live_target(self, session_id: str) -> tuple[dict[str, Any], str, str]:
+        """(session, workspace, surface) of a running listed session; its own surface only."""
+        session = next((s for s in self.sessions() if s.get("id") == session_id), None)
+        if session is None:
+            raise RemoteError("unknown_session", "cmux does not list this session")
+        if not session.get("pidExists"):
+            raise RemoteError("session_ended", "the session is not running")
+        surface = check_surface_ref(str(session.get("surface") or ""))
+        workspace = check_workspace_ref(str(session.get("workspace") or ""))
+        return session, workspace, surface
+
+    async def _read(self, cmux: str, workspace: str, surface: str) -> str:
+        code, out, _err = await self.runner(screen_argv(cmux, workspace, surface))
+        if code != 0:
+            raise RemoteError("cmux_failed", "cannot read the session screen")
+        return clean_screen(out)
+
+    async def read_screen(self, session_id: str) -> dict[str, Any]:
+        """The session's visible screen, redacted (≤ 120 lines, ≤ 16 KiB). Read only."""
+        _s, workspace, surface = self._live_target(session_id)
+        screen = await self._read(self._cmux(), workspace, surface)
+        return {"sessionId": session_id, "screen": screen, "screenAt": _now_iso()}
+
+    async def send_key(self, session_id: str, key: Any) -> dict[str, Any]:
+        """One allowed key (escape) to the session's own surface, then the screen again."""
+        _s, workspace, surface = self._live_target(session_id)
+        cmux = self._cmux()
+        argv = key_argv(cmux, workspace, surface, key if isinstance(key, str) else "")
+        code, _out, err = await self.runner(argv)
+        if code != 0:
+            log.warning("cmux send-key exited %s: %s", code, err.strip()[:200])
+            raise RemoteError("cmux_failed", "cmux could not send the key")
+        await self.sleep(KEY_SETTLE_SECONDS)
+        screen = await self._read(cmux, workspace, surface)
+        return {"sessionId": session_id, "key": key, "screen": screen, "screenAt": _now_iso()}
 
     # ---- folder trust ------------------------------------------------------------
 
@@ -463,11 +511,19 @@ def parse_message_result(text: str) -> dict[str, str]:
     return out
 
 
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def _summary(msg: dict[str, Any], data: dict[str, Any] | None = None) -> str:
     """Audit detail. Never the message text: its size and cmux message id only."""
     t = msg["type"]
     if t in ("trust_folder", "close_session"):
         return t
+    if t == "read_screen":
+        return f"{len(str((data or {}).get('screen', '')).encode())} bytes"
+    if t == "send_key":
+        return f"key={msg.get('key')}"
     if t == "send_slash":  # the command name, never its arguments
         text = str(msg.get("text", ""))
         return f"/{slash_name(text) or '?'} {len(text.encode())} bytes confirmed={(data or {}).get('confirmed')}"

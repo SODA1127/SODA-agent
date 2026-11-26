@@ -22,6 +22,7 @@ import {
   type RepoProjectList,
   type SentCmuxMessage,
   type SentCmuxSlash,
+  type CmuxScreen,
   type StepUpState,
   MAX_SLASH_BYTES,
   type AttachmentBegin,
@@ -31,7 +32,7 @@ import {
   ATTACH_VIDEO_MAX_BYTES,
   CONSOLE_SENDER,
 } from '../types'
-import { MOCK_CATALOG, mockSlashReply } from './slash'
+import { MOCK_CATALOG, mockPromptScreen, mockSlashReply, mockStatusScreen } from './slash'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
@@ -206,8 +207,12 @@ export interface MockCmuxOptions {
   eventFirst?: boolean
   /** The next this many slash commands answer `busy`. */
   slashBusy?: number
+  /** Streams send no catalog on subscribe; only `catalog()` does (a console that missed it). */
+  noCatalog?: boolean
   /** The home session gets a long transcript (about 1 300 lines) for paging back through history. */
   longHistory?: boolean | 'sparse'
+  historyDelayMs?: number
+  historyDrop?: number
   /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
   attachFailures?: number
 }
@@ -357,7 +362,10 @@ export class MockCmux {
   private replyCursor = 0
   private sendFailures: number
   private slashBusy: number
+  /** Sessions with a mock panel (/status …) open in the terminal. */
+  private readonly panelOpen = new Set<string>()
   private attachFailures: number
+  private historyDrop: number
   private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
@@ -370,6 +378,7 @@ export class MockCmux {
     this.sendFailures = opts.sendFailures ?? 0
     this.slashBusy = opts.slashBusy ?? 0
     this.attachFailures = opts.attachFailures ?? 0
+    this.historyDrop = opts.historyDrop ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
@@ -633,6 +642,30 @@ export class MockCmux {
     return { state, messageId }
   }
 
+  async readScreen(sessionId: string): Promise<CmuxScreen> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    const open = this.panelOpen.has(sessionId)
+    return { screen: open ? mockStatusScreen(rec.session.cwd, sessionId) : mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+  }
+
+  async sendKey(sessionId: string, key: string): Promise<CmuxScreen> {
+    await this.wait()
+    this.guardWrite()
+    if (key !== 'escape') throw new ApiError(400, 'bad_key', 'bad_key')
+    if (!this.records.has(sessionId)) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    this.panelOpen.delete(sessionId)
+    return { screen: mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+  }
+
+  /** The runner's answer to a catalog request, after a short delay. */
+  catalog(sessionId: string, cb: (m: CmuxStreamMessage) => void): void {
+    if (!this.records.has(sessionId)) return
+    this.later(() => cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) }), Math.max(this.opts.latency, 600 / this.opts.speed))
+  }
+
   /** Like the runner: a known `/name`, one plain line, and only while the session is not running. */
   async sendSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
     await this.wait()
@@ -648,6 +681,12 @@ export class MockCmux {
     if (this.slashBusy > 0 || rec.session.status === 'running') {
       this.slashBusy = Math.max(0, this.slashBusy - 1)
       throw new ApiError(409, 'busy', 'busy')
+    }
+    if (MOCK_CATALOG.find((e) => e.name === m[1])?.interactive) {
+      // A panel opens in the terminal; nothing reaches the transcript. The runner reads the screen.
+      await new Promise((r) => setTimeout(r, 300 / this.opts.speed))
+      this.panelOpen.add(sessionId)
+      return { command: m[1], confirmed: true, screen: mockStatusScreen(rec.session.cwd, sessionId), screenAt: new Date(this.opts.now()).toISOString() }
     }
     this.later(() => {
       this.push(rec, { body: { kind: 'message', role: 'user', text: t }, gap: 2 })
@@ -850,7 +889,7 @@ export class MockCmux {
         cb({ type: 'unavailable', reason: 'unknown_session' })
         return
       }
-      cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
+      if (!this.opts.noCatalog) cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
       rec.subs.add(sub)
       // Like the runner: no `since` → the last 200 lines only; older ones come with history().
       // Like the hub: the newest tasks snapshot goes along whatever `since` is.
@@ -869,6 +908,10 @@ export class MockCmux {
   /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
   history(id: string, beforeSeq: number, limit: number, cb: (m: CmuxStreamMessage) => void): void {
     const rec = this.records.get(id)
+    if (this.historyDrop > 0) {
+      this.historyDrop -= 1 // the reply is lost (hub evicted, runner reconnected …)
+      return
+    }
     this.later(() => {
       if (!rec) {
         cb({ type: 'history', events: [], fromSeq: 1, toSeq: 0, hasMore: false, final: true, error: 'no_transcript' })
@@ -878,7 +921,7 @@ export class MockCmux {
       const first = Math.max(1, last - Math.min(limit, 200) + 1)
       const events = rec.events.filter((e) => e.seq >= first && e.seq <= last && e.kind !== 'tasks') // history, not state
       cb({ type: 'history', events: structuredClone(events), fromSeq: first, toSeq: last, hasMore: first > 1, final: true })
-    }, Math.max(this.opts.latency, 350 / this.opts.speed))
+    }, (this.opts.historyDelayMs ?? 0) + Math.max(this.opts.latency, 350 / this.opts.speed))
   }
 
   /** Drops every open cmux stream for `ms`. */

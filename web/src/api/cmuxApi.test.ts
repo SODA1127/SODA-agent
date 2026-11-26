@@ -141,6 +141,22 @@ describe('HttpApi cmux', () => {
     await expect(http.sendCmuxSlash('abc-12345678', '/compact')).rejects.toMatchObject({ status: 409, code: 'busy' })
   })
 
+  it('reads the screen and sends Esc through their routes; a huge screen is cut', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { screen: 'x'.repeat(40_000), screenAt: '2026-11-26T12:00:00Z' } })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { key: 'escape', screen: '> ', screenAt: '2026-11-26T12:00:01Z' } })))
+    vi.stubGlobal('fetch', fetchMock)
+    const http = new HttpApi('https://console.example')
+    const s = await http.readCmuxScreen('abc-12345678')
+    expect(s.screen).toHaveLength(32_768)
+    expect(s.screenAt).toBe('2026-11-26T12:00:00Z')
+    expect(fetchMock.mock.calls[0][0]).toBe('https://console.example/api/cmux/sessions/abc-12345678/screen')
+    expect(await http.sendCmuxKey('abc-12345678', 'escape')).toEqual({ screen: '> ', screenAt: '2026-11-26T12:00:01Z' })
+    expect(fetchMock.mock.calls[1][0]).toBe('https://console.example/api/cmux/sessions/abc-12345678/key')
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ body: JSON.stringify({ key: 'escape' }) })
+  })
+
   it('opens wss with since, relays frames, pings, and reports closes', () => {
     vi.useFakeTimers()
     try {

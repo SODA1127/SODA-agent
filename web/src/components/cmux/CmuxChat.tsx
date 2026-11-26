@@ -16,6 +16,7 @@ import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
 import { Composer } from './Composer'
 import { TasksPanel } from './TasksPanel'
+import { TerminalScreenCard } from './slash/TerminalScreenCard'
 import { TrustCard } from './TrustCard'
 
 /** Distance from the bottom (px) that still counts as "following". */
@@ -229,6 +230,7 @@ export function CmuxChat({
             ) : (
               <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} />
             )}
+            <TerminalScreenCard sessionId={sessionId} />
           </div>
         </div>
         {unseen > 0 && (
@@ -359,7 +361,7 @@ function HistoryTop({ state, onLoad }: { state: CmuxChatState; onLoad: () => voi
         data-testid="history-more"
         className="inline-flex min-h-11 items-center rounded-full px-4 text-[13px] font-medium text-accent hover:bg-accent-soft"
       >
-        {state.historyError ? '불러오지 못했습니다 · 다시 시도' : '이전 대화 불러오기'}
+        {state.historyError ? '불러오지 못했어요 · 다시 시도' : '이전 대화 불러오기'}
       </button>
     </div>
   )

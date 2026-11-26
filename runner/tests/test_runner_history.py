@@ -122,3 +122,43 @@ def test_history_frames_and_hub_message_validation():
     assert parse_hub_message(json.dumps(ok)) == ok
     for bad in ({"limit": 201}, {"limit": 0}, {"beforeSeq": 0}, {"beforeSeq": "9"}, {"sessionId": "../x"}):
         assert parse_hub_message(json.dumps({**ok, **bad})) is None
+
+
+def _runner(tmp_path, sessions):
+    from sodarun.client import Runner
+    from sodarun.config import RunnerConfig
+    cfg = RunnerConfig("ws://127.0.0.1:9/runner/connect", "t" * 40, roots=(str(tmp_path),), socket=tmp_path / "s.sock",
+                       state_dir=tmp_path / "state", audit_log=tmp_path / "audit.jsonl",
+                       disable_file=tmp_path / "remote.disabled")
+    r = Runner(cfg, projects_dir=tmp_path / "projects")
+    r.sessions = sessions
+    sent = []
+
+    class WS:
+        async def send(self, text):
+            sent.append(json.loads(text))
+    r.ws = WS()
+    return r, sent
+
+
+def test_runner_answers_every_history_request_and_logs_no_content(tmp_path, caplog, monkeypatch):
+    import asyncio
+    import logging
+    import sodarun.client as client
+    (tmp_path / "projects" / "-p").mkdir(parents=True)
+    p = tmp_path / "projects" / "-p" / f"{SID}.jsonl"
+    write(p, 30)
+    r, sent = _runner(tmp_path, [{"id": SID, "cwd": "/x", "pidExists": True}])
+    caplog.set_level(logging.INFO, logger="soda-runner")
+    msg = {"type": "history", "reqId": "r" * 8, "sessionId": SID, "beforeSeq": 25, "limit": 200}
+    asyncio.run(r.history(msg))
+    assert sent[-1]["final"] and sent[-1]["fromSeq"] == 1 and sent[-1]["toSeq"] == 24 and len(sent[-1]["events"]) == 24
+    line = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("history ")][-1]
+    assert SID in line and "before=25" in line and "lines 1-24" in line and "m1" not in line
+    # A crash while reading still answers (final, with an error), so the console never waits.
+    monkeypatch.setattr(client, "history_page", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    asyncio.run(r.history(msg))
+    assert sent[-1]["final"] and sent[-1]["error"] == "read_failed" and sent[-1]["events"] == []
+    # Unknown session: answered too.
+    asyncio.run(r.history({**msg, "sessionId": "11111111-2222-4333-8444-555555555555"}))
+    assert sent[-1]["error"] == "no_transcript" and sent[-1]["final"]

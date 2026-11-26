@@ -56,8 +56,14 @@ export interface MockApiOptions {
   cmuxEventFirst?: boolean
   /** The next this many slash commands answer `busy`. */
   cmuxSlashBusy?: number
+  /** Chat streams send no `/` menu on subscribe (only when asked). */
+  cmuxNoCatalog?: boolean
   /** The home cmux session gets a long transcript (history paging). */
   cmuxLongHistory?: boolean | 'sparse'
+  /** Older pages answer this much later (ms). */
+  cmuxHistoryDelayMs?: number
+  /** The next this many older-page requests are never answered (a lost reply). */
+  cmuxHistoryDrop?: number
   /** The next this many attachment uploads fail half way (`runner_error`). */
   cmuxAttachFailures?: number
 }
@@ -122,7 +128,10 @@ export class MockApi implements ConsoleApi {
       sendFailures: opts.cmuxSendFailures,
       eventFirst: opts.cmuxEventFirst,
       slashBusy: opts.cmuxSlashBusy,
+      noCatalog: opts.cmuxNoCatalog,
       longHistory: opts.cmuxLongHistory,
+      historyDelayMs: opts.cmuxHistoryDelayMs,
+      historyDrop: opts.cmuxHistoryDrop,
       attachFailures: opts.cmuxAttachFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
@@ -272,10 +281,19 @@ export class MockApi implements ConsoleApi {
     }
   }
 
-  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+  requestCmuxCatalog(sessionId: string): boolean {
     const cb = this.cmuxStreams.get(sessionId)
     if (!cb) return false
-    this.cmux.history(sessionId, beforeSeq, limit, (m) => this.cmuxStreams.get(sessionId) === cb && cb(m))
+    this.cmux.catalog(sessionId, (m) => this.cmuxStreams.get(sessionId) === cb && cb(m))
+    return true
+  }
+
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean {
+    const cb = this.cmuxStreams.get(sessionId)
+    if (!cb) return false
+    this.cmux.history(sessionId, beforeSeq, limit, (m) => {
+      if (this.cmuxStreams.get(sessionId) === cb) cb(m.type === 'history' && clientReqId ? { ...m, clientReqId } : m)
+    })
     return true
   }
 
@@ -297,6 +315,14 @@ export class MockApi implements ConsoleApi {
 
   sendCmuxSlash(sessionId: string, text: string) {
     return this.cmux.sendSlash(sessionId, text)
+  }
+
+  readCmuxScreen(sessionId: string) {
+    return this.cmux.readScreen(sessionId)
+  }
+
+  sendCmuxKey(sessionId: string, key: 'escape') {
+    return this.cmux.sendKey(sessionId, key)
   }
 
   beginAttachment(sessionId: string, meta: AttachmentBegin) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CmuxEvent } from '../api/types'
-import { applyCmux, historyBefore, initialCmuxState, type CmuxChatState } from './cmuxReducer'
+import { applyCmux, historyBefore, initialCmuxState, type CmuxAction, type CmuxChatState } from './cmuxReducer'
 
 const m = (seq: number, text: string, role: 'user' | 'assistant' = 'assistant', sub = 0): CmuxEvent => ({
   seq,
@@ -170,5 +170,45 @@ describe('applyCmux tasks and history', () => {
     const after = applyCmux(s, { type: 'history', events: [m(5, 'y'), old], fromSeq: 1, toSeq: 49, hasMore: false, final: true })
     expect(after.tasks?.items).toEqual([])
     expect(after.items.map((i) => i.seq)).toEqual([5, 50])
+  })
+})
+
+describe('older history: request ids, timeouts, reconnects', () => {
+  const page = (clientReqId: string | undefined, extra: Partial<Extract<CmuxAction, { type: 'history' }>> = {}): CmuxAction => ({
+    type: 'history',
+    events: [m(50, 'old')],
+    fromSeq: 40,
+    toSeq: 99,
+    hasMore: true,
+    final: true,
+    ...(clientReqId ? { clientReqId } : {}),
+    ...extra,
+  })
+
+  it('only the reply to the current request ends loading; an older reply still adds its events', () => {
+    let s = applyCmux(fold([m(100, 'live')]), { type: 'history_request', clientReqId: 'a' })
+    s = applyCmux(s, { type: 'history_request', clientReqId: 'b' }) // replaced (retry)
+    s = applyCmux(s, page('a'))
+    expect(s.historyLoading).toBe(true)
+    expect(s.items.map((i) => i.seq)).toEqual([50, 100])
+    s = applyCmux(s, page('b', { events: [m(45, 'older')] }))
+    expect(s).toMatchObject({ historyLoading: false, historyReq: undefined, historyFrom: 40, hasMore: true })
+    // A reply without an id (older hub) is taken as the current one.
+    let t = applyCmux(fold([m(100, 'x')]), { type: 'history_request', clientReqId: 'c' })
+    t = applyCmux(t, page(undefined))
+    expect(t.historyLoading).toBe(false)
+  })
+
+  it('a timeout ends only its own request; a reconnect clears a stale spinner without an error', () => {
+    let s = applyCmux(fold([m(100, 'x')]), { type: 'history_request', clientReqId: 'a' })
+    expect(applyCmux(s, { type: 'history_failed', error: 'timeout', clientReqId: 'old' })).toBe(s)
+    const failed = applyCmux(s, { type: 'history_failed', error: 'timeout', clientReqId: 'a' })
+    expect(failed).toMatchObject({ historyLoading: false, historyError: 'timeout' })
+    s = applyCmux(s, { type: 'history_reset' })
+    expect(s).toMatchObject({ historyLoading: false, historyReq: undefined })
+    expect(s.historyError).toBeUndefined()
+    // An error reply for the current request.
+    s = applyCmux(applyCmux(s, { type: 'history_request', clientReqId: 'd' }), page('d', { events: [], error: 'runner_reconnected' }))
+    expect(s).toMatchObject({ historyLoading: false, historyError: 'runner_reconnected' })
   })
 })
