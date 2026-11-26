@@ -17,8 +17,19 @@
 // on the stream socket), the session, the ref and the step-up (its cookie hash and expiry).
 //
 // Limits: per socket MEDIA_MAX_ACTIVE at once and MEDIA_PER_MINUTE starts a minute; for the whole
-// hub HUB_MAX_ACTIVE and HUB_PER_MINUTE (M4) — all `rate_limited`. A transfer with no runner frame
-// for MEDIA_IDLE_MS ends with `timeout`.
+// hub HUB_MAX_ACTIVE and HUB_PER_MINUTE (M4) — all `rate_limited`. The minute counts live in the
+// socket attachment (`mstarts`) and DO storage (`media:starts`), so a wake does not reset them (N2).
+// A transfer with no runner frame for MEDIA_IDLE_MS ends with `timeout`.
+//
+// Outbound buffering (N3): Workers' WebSocket has no bufferedAmount, so the hub bounds what a socket
+// can have forwarded but not yet acked. Each socket has SOCKET_CREDIT chunks of credit; a new
+// transfer gets the free credit as its runner window (at least 1, so a small preview never waits),
+// and acks pass through one for one, so a socket never holds more than SOCKET_CREDIT + 2 chunks.
+// Each chunk is checked against its transfer's window and the socket's undelivered bytes.
+//
+// Step-up (N5): the worker records the current step-up of each login (`su:<login>`: cookie hash,
+// expiry) when it is verified and clears it on 즉시 잠금 and logout. A ticket is granted and redeemed
+// only while that record is the one it was made with, so a lock or an expiry voids every ticket.
 
 import { DOWNLOAD_TICKET_MS, MEDIA_SERVED_MIMES, SESSION_ID_RE, type HubToRunner, type MediaFrame, type MediaRequest } from './protocol'
 
@@ -28,6 +39,12 @@ export const HUB_MAX_ACTIVE = 6
 export const HUB_PER_MINUTE = 120
 /** Chunks the runner may send past the last ack (its own WINDOW). */
 export const MEDIA_WINDOW = 4
+/** Chunks one socket may have in flight, shared by its transfers (each still gets at least 1). */
+export const SOCKET_CREDIT = 4
+const CHUNK_RAW_MAX = 512 * 1024
+/** Undelivered bytes a socket may hold: the credit plus one chunk for each other transfer. */
+export const SOCKET_BUFFER_MAX = (SOCKET_CREDIT + MEDIA_MAX_ACTIVE - 1) * CHUNK_RAW_MAX
+const HUB_STARTS_KEY = 'media:starts'
 /** Below the console's own 30 s, so the console hears why. */
 export const MEDIA_IDLE_MS = 25_000
 export const CONSOLE_ID_RE = /^[a-f0-9]{64}$/
@@ -42,6 +59,10 @@ interface Transfer {
   sent: number
   /** Highest ack passed on to the runner. */
   acked: number
+  /** The runner window this transfer got from the socket's credit. */
+  window: number
+  /** Raw sizes of chunks forwarded and not yet acked, oldest first. */
+  sizes: number[]
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -56,12 +77,16 @@ interface Entry {
   k: Kind
   n?: number
   a?: number
+  w?: number
+  sz?: number[]
 }
 
 /** The relay's part of a console socket's attachment (other keys are kept as they are). */
 interface SocketAttachment {
   media?: Record<string, Entry>
   console?: string
+  /** Fetch start times of this socket in the last minute. */
+  mstarts?: number[]
   [k: string]: unknown
 }
 
@@ -119,12 +144,20 @@ const patchAtt = (ws: WebSocket, patch: Partial<SocketAttachment>): void => {
 }
 
 const ticketKey = (t: string) => `dl:${t}`
+const stepUpKey = (login: string) => `su:${login}`
+
+interface CurrentStepUp {
+  stepUp: string
+  exp: number
+}
+
+/** Raw bytes of a base64 chunk. */
+const rawSize = (b64: string) => Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
 
 export class MediaRelay {
   private readonly deps: MediaRelayDeps
   private readonly transfers = new Map<string, Transfer>()
   private readonly consoleStates = new Map<WebSocket, ConsoleMedia>()
-  private hubStarts: number[] = []
 
   constructor(deps: MediaRelayDeps) {
     this.deps = deps
@@ -139,8 +172,22 @@ export class MediaRelay {
     if (consoleId && CONSOLE_ID_RE.test(consoleId)) patchAtt(ws, { console: consoleId })
   }
 
-  /** A one-use download ticket, after the worker checked same origin and the step-up. */
-  async grant(g: GrantInput): Promise<{ ticket: string; expiresAt: string }> {
+  /** The worker verified (or cleared: `null`) a login's step-up. */
+  async setStepUp(login: string, current: CurrentStepUp | null): Promise<void> {
+    if (!CONSOLE_ID_RE.test(login)) return
+    if (current) await this.deps.storage.put(stepUpKey(login), current)
+    else await this.deps.storage.delete(stepUpKey(login))
+  }
+
+  /** Is `stepUp` (a cookie hash) the login's current, unexpired step-up? */
+  private async stepUpCurrent(login: string, stepUp: string): Promise<boolean> {
+    const cur = await this.deps.storage.get<CurrentStepUp>(stepUpKey(login))
+    return !!cur && cur.stepUp === stepUp && cur.exp >= this.deps.now()
+  }
+
+  /** A one-use download ticket, after the worker checked same origin and the step-up; null when that step-up is not current. */
+  async grant(g: GrantInput): Promise<{ ticket: string; expiresAt: string } | null> {
+    if (!(await this.stepUpCurrent(g.console, g.stepUp))) return null
     const ticket = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
     const now = this.deps.now()
     // Tickets nobody used: gone after they expire.
@@ -165,24 +212,26 @@ export class MediaRelay {
         if (t) await this.deps.storage.delete(ticketKey(msg.ticket))
         const owner = readAtt(ws).console
         const valid = t && t.exp >= this.deps.now() && t.sessionId === sessionId && t.ref === msg.ref && !!owner && t.console === owner
-        if (!valid) return fail('stepup_required')
+        if (!valid || !(await this.stepUpCurrent(t.console, t.stepUp))) return fail('stepup_required')
       }
       const runner = this.deps.runner()
       if (!runner) return fail('runner_offline')
       const now = this.deps.now()
-      state.starts = state.starts.filter((t) => now - t < 60_000)
-      this.hubStarts = this.hubStarts.filter((t) => now - t < 60_000)
-      if (state.active.size >= MEDIA_MAX_ACTIVE || state.starts.length >= MEDIA_PER_MINUTE) return fail('rate_limited')
-      if (this.hubActive() >= HUB_MAX_ACTIVE || this.hubStarts.length >= HUB_PER_MINUTE) return fail('rate_limited')
-      state.starts.push(now)
-      this.hubStarts.push(now)
+      const mine = (readAtt(ws).mstarts ?? []).filter((t) => now - t < 60_000)
+      const all = ((await this.deps.storage.get<number[]>(HUB_STARTS_KEY)) ?? []).filter((t) => now - t < 60_000)
+      if (state.active.size >= MEDIA_MAX_ACTIVE || mine.length >= MEDIA_PER_MINUTE) return fail('rate_limited')
+      if (this.hubActive() >= HUB_MAX_ACTIVE || all.length >= HUB_PER_MINUTE) return fail('rate_limited')
+      patchAtt(ws, { mstarts: [...mine, now] })
+      await this.deps.storage.put(HUB_STARTS_KEY, [...all, now])
       const hubReq = this.deps.newReqId()
       const kind: Kind = msg.type === 'fetch_file' ? 'file' : 'media'
-      this.track(hubReq, ws, msg.reqId, kind)
+      const window = Math.max(1, Math.min(MEDIA_WINDOW, SOCKET_CREDIT - this.creditUsed(ws)))
+      this.track(hubReq, ws, msg.reqId, kind, window)
       if (msg.type === 'fetch_file') {
-        this.deps.toRunner(runner, { type: 'fetch_file', reqId: hubReq, sessionId, ref: msg.ref, stepUp: true })
+        this.deps.toRunner(runner, { type: 'fetch_file', reqId: hubReq, sessionId, ref: msg.ref, stepUp: true, window })
       } else {
-        this.deps.toRunner(runner, { ...msg, reqId: hubReq })
+        const { type, ref, variant } = msg
+        this.deps.toRunner(runner, { type, reqId: hubReq, sessionId, ref, ...(variant ? { variant } : {}), window })
       }
       return
     }
@@ -193,6 +242,7 @@ export class MediaRelay {
     if (msg.type === 'media_ack') {
       // Only chunks this hub forwarded can be acked; anything else is dropped (I1).
       if (msg.index >= t.sent || msg.index <= t.acked) return
+      t.sizes = t.sizes.slice(msg.index - t.acked)
       t.acked = msg.index
       this.save(hubReq, t)
       if (runner) this.deps.toRunner(runner, { type: 'media_ack', reqId: hubReq, index: msg.index })
@@ -219,8 +269,11 @@ export class MediaRelay {
     }
     if (msg.type === 'media_begin' && t.kind === 'media' && !MEDIA_SERVED_MIMES.has(msg.mime)) return cut('bad_type')
     if (msg.type === 'media_chunk') {
-      if (msg.index !== t.sent || msg.index > t.acked + MEDIA_WINDOW) return cut('bad_frame')
+      if (msg.index !== t.sent || msg.index > t.acked + t.window) return cut('bad_frame')
+      const size = rawSize(msg.data)
+      if (this.undeliveredBytes(t.ws) + size > SOCKET_BUFFER_MAX) return cut('bad_frame')
       t.sent += 1
+      t.sizes = [...t.sizes, size]
       this.save(msg.reqId, t)
     }
     this.toConsole(t.ws, { ...msg, reqId: t.clientReq })
@@ -247,7 +300,21 @@ export class MediaRelay {
     }
   }
 
+  /** Bytes forwarded to this socket and not yet acked by it, over its transfers. */
+  undeliveredBytes(ws: WebSocket): number {
+    let n = 0
+    for (const e of Object.values(readAtt(ws).media ?? {})) for (const s of e.sz ?? []) n += s
+    return n
+  }
+
   // ---- bookkeeping ----------------------------------------------------------------------
+
+  /** Chunk credit the socket's open transfers hold. */
+  private creditUsed(ws: WebSocket): number {
+    let n = 0
+    for (const e of Object.values(readAtt(ws).media ?? {})) n += e.w ?? MEDIA_WINDOW
+    return n
+  }
 
   /** Open transfers over all sockets (the attachments survive a wake; memory may not). */
   private hubActive(): number {
@@ -267,9 +334,9 @@ export class MediaRelay {
     return s
   }
 
-  private track(hubReq: string, ws: WebSocket, clientReq: string, kind: Kind): void {
+  private track(hubReq: string, ws: WebSocket, clientReq: string, kind: Kind, window: number): void {
     this.consoleState(ws).active.set(clientReq, hubReq)
-    const t: Transfer = { ws, clientReq, kind, sent: 0, acked: -1, timer: this.idleTimer(hubReq) }
+    const t: Transfer = { ws, clientReq, kind, sent: 0, acked: -1, window, sizes: [], timer: this.idleTimer(hubReq) }
     this.transfers.set(hubReq, t)
     this.save(hubReq, t)
   }
@@ -277,7 +344,7 @@ export class MediaRelay {
   /** Writes one transfer's entry into its socket's attachment. */
   private save(hubReq: string, t: Transfer): void {
     const media = readAtt(t.ws).media ?? {}
-    patchAtt(t.ws, { media: { ...media, [hubReq]: { c: t.clientReq, k: t.kind, n: t.sent, a: t.acked } } })
+    patchAtt(t.ws, { media: { ...media, [hubReq]: { c: t.clientReq, k: t.kind, n: t.sent, a: t.acked, w: t.window, sz: t.sizes } } })
   }
 
   private findInAttachment(ws: WebSocket, clientReq: string): string | undefined {
@@ -292,7 +359,9 @@ export class MediaRelay {
     for (const ws of this.deps.consoles()) {
       const e = readAtt(ws).media?.[hubReq]
       if (!e) continue
-      const t: Transfer = { ws, clientReq: e.c, kind: e.k, sent: e.n ?? 0, acked: e.a ?? -1, timer: this.idleTimer(hubReq) }
+      const t: Transfer = {
+        ws, clientReq: e.c, kind: e.k, sent: e.n ?? 0, acked: e.a ?? -1, window: e.w ?? 1, sizes: e.sz ?? [], timer: this.idleTimer(hubReq),
+      }
       this.transfers.set(hubReq, t)
       this.consoleState(ws).active.set(e.c, hubReq)
       return t

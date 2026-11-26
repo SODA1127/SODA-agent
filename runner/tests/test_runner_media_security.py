@@ -395,3 +395,29 @@ def test_n4_attachment_tools_log_exit_codes_only(tmp_path, caplog):
     with caplog.at_level(logging.DEBUG):
         assert asyncio.run(a.frames(video)) == []
     assert ".ssh" not in caplog.text and "private-clip" not in caplog.text and "exited 1" in caplog.text
+
+
+# ---- re-review N3: the hub's per-transfer window ------------------------------------------
+
+def test_n3_the_runner_keeps_to_the_window_the_hub_gave():
+    from sodarun.protocol import parse_hub_message
+    base = {"type": "fetch_media", "reqId": "abcdef123456", "sessionId": SID, "ref": "1:0"}
+    assert parse_hub_message(json.dumps({**base, "window": 1}))["window"] == 1
+    assert parse_hub_message(json.dumps({**base, "window": 99}))["window"] == WINDOW  # never above WINDOW
+    assert "window" not in parse_hub_message(json.dumps(base))
+    assert parse_hub_message(json.dumps({**base, "type": "fetch_file", "stepUp": True, "window": 2}))["window"] == 2
+
+    async def main():
+        sent = []
+
+        async def send(s):
+            sent.append(json.loads(s))
+        srv = MediaServer(send=send, index_for=None, session_cwd=None, roots=list, disable_file=Path("/nope"),
+                          audit=AuditLog(Path("/dev/null")), run=None, ack_timeout=0.2)
+        t = Transfer("r1", window=1)
+        srv.transfers["r1"] = t
+        with pytest.raises(MediaRefused):
+            await srv.stream(t, "1:0", Payload("video/mp4", 10 * CHUNK_BYTES, data=b"\0" * (10 * CHUNK_BYTES)))
+        return sent
+
+    assert len([f for f in asyncio.run(main()) if f["type"] == "media_chunk"]) == 1

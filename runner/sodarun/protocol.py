@@ -230,6 +230,13 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _window(msg: dict[str, Any], out: dict[str, Any]) -> None:
+    """The hub's chunk credit for this transfer, 1..4 (more is cut to 4)."""
+    w = msg.get("window")
+    if isinstance(w, int) and not isinstance(w, bool) and w >= 1:
+        out["window"] = min(w, 4)
+
+
 def _parse_media(msg: dict[str, Any]) -> dict[str, Any] | None:
     t = msg["type"]
     req = msg.get("reqId")
@@ -243,11 +250,13 @@ def _parse_media(msg: dict[str, Any]) -> dict[str, Any] | None:
         if variant is not None and variant != "poster":
             return None
         out.update(sessionId=sid, ref=ref, **({"variant": variant} if variant else {}))
+        _window(msg, out)
     elif t == "fetch_file":
         sid, ref = msg.get("sessionId"), msg.get("ref")
         if not isinstance(sid, str) or not SESSION_ID_RE.match(sid) or not is_ref(ref):
             return None
         out.update(sessionId=sid, ref=ref, stepUp=msg.get("stepUp") is True)
+        _window(msg, out)
     elif t == "media_ack":
         index = msg.get("index")
         if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= 10_000:

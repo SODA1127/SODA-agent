@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { signSession } from './auth'
+import { sha256Hex } from './cmux/mediaRelay'
 import { parseConsoleCommand } from './cmux/protocol'
 import { handle, type Env } from './index'
 import { sessionBinding, signStepUp, STEPUP_TTL_SECONDS, verifyStepUp } from './stepup'
@@ -406,5 +407,27 @@ describe('download route refuses subagent chat ids', () => {
     const res = await handle(post(`/api/cmux/sessions/${SID}.agent.a1b2c3d4e5f6a7b8/downloads`, { ref: 'p:0123456789abcdef' }, { cookie: await cookies() }), env, NOW)
     expect(res.status).toBe(400)
     expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('step-up record for download tickets (re-review N5)', () => {
+  const key = base32Decode(RFC_SEED)
+  const hubCalls = (path: string) =>
+    env.RUNNER_HUB.stub.fetch.mock.calls
+      .map(([input, init]) => [String(input instanceof Request ? input.url : input), init] as [string, RequestInit | undefined])
+      .filter(([u]) => u === `https://hub${path}`)
+      .map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>)
+
+  it('a verified step-up records the login and the cookie hash; lock and logout clear it', async () => {
+    const res = await handle(post('/api/stepup', { code: await hotp(key, totpStep(NOW)) }, { cookie: `soda_session=${session}` }), env, NOW)
+    expect(res.status).toBe(200)
+    const token = /^soda_stepup=([^;]+)/.exec(res.headers.get('set-cookie')!)![1]
+    const [rec] = hubCalls('/stepup/current')
+    expect(rec).toEqual({ console: await sha256Hex(session), stepUp: await sha256Hex(token), exp: NOW + STEPUP_TTL_SECONDS * 1000 })
+    await handle(post('/api/stepup', { lock: true }, { cookie: `soda_session=${session}; soda_stepup=${token}` }), env, NOW)
+    expect(hubCalls('/stepup/current').at(-1)).toEqual({ console: await sha256Hex(session), clear: true })
+    await handle(post('/api/logout', {}, { cookie: `soda_session=${session}; soda_stepup=${token}` }), env, NOW)
+    expect(hubCalls('/stepup/current')).toHaveLength(3)
+    expect(hubCalls('/stepup/current').at(-1)).toEqual({ console: await sha256Hex(session), clear: true })
   })
 })

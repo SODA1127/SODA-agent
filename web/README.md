@@ -272,7 +272,12 @@ image/video paths (`p:<sha1(path)[:16]>`) in Read/Write/Edit `file_path`, Bash c
   minute; for the whole hub 6 at once and 120 a minute. 25 s without a runner frame ends a transfer in the hub, 30 s in
   the console. Open transfers live in the `media` field of each socket's attachment, so they survive hibernation.
 - **Tickets** are bound to the login (sha256 of the session cookie, put on the stream socket by the worker), the session,
-  the ref and the step-up (cookie hash; a ticket never outlives it).
+  the ref and the step-up (cookie hash; a ticket never outlives it). The hub keeps each login's current step-up (`su:<login>`,
+  recorded when a code is verified, cleared on 즉시 잠금 and logout): a ticket is granted and redeemed only under that
+  same step-up, so a lock or an expiry voids every outstanding ticket.
+- **Buffering**: Workers has no `bufferedAmount`, so each chat socket gets 4 chunks of credit; a transfer's runner
+  window is the free credit (at least 1), acks pass one for one, and undelivered bytes per socket are counted and capped.
+  The per-minute counts live in the socket attachment and DO storage, so a wake does not reset them.
 
 ## PWA (home screen app)
 

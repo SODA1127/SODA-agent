@@ -351,6 +351,21 @@ async function writeCommand(
   return withHeaders(res, { 'cache-control': 'no-store' })
 }
 
+/** Lock or logout: the hub forgets the login's step-up, so its download tickets stop working. */
+async function forgetStepUp(env: Env, request: Request): Promise<void> {
+  const token = sessionToken(request)
+  if (!token) return
+  try {
+    await hub(env).fetch('https://hub/stepup/current', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ console: await sha256Hex(token), clear: true }),
+    })
+  } catch {
+    // the cookie is cleared anyway; tickets also end with the step-up's own expiry
+  }
+}
+
 /** `GET /api/stepup`: state. `POST /api/stepup {code}`: verify a TOTP code. `POST {lock:true}`: forget it. */
 async function stepUp(request: Request, env: Env, url: URL, nowMs: number): Promise<Response> {
   if (request.method === 'GET') {
@@ -366,7 +381,10 @@ async function stepUp(request: Request, env: Env, url: URL, nowMs: number): Prom
   const body = await readJson(request)
   if (body instanceof Response) return body
   const { code, lock } = (body ?? {}) as { code?: unknown; lock?: unknown }
-  if (lock === true) return json({ ok: true, active: false }, 200, { 'set-cookie': clearStepUpCookie() })
+  if (lock === true) {
+    await forgetStepUp(env, request) // outstanding download tickets die with it
+    return json({ ok: true, active: false }, 200, { 'set-cookie': clearStepUpCookie() })
+  }
 
   const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
   const { success } = await env.LOGIN_LIMITER.limit({ key: `stepup:${ip}` })
@@ -389,6 +407,12 @@ async function stepUp(request: Request, env: Env, url: URL, nowMs: number): Prom
   if (!claim.ok) return json({ error: 'unavailable' }, 503)
   const token = await signStepUp(env.SESSION_SECRET, sessionToken(request)!, nowMs)
   const exp = (Math.floor(nowMs / 1000) + STEPUP_TTL_SECONDS) * 1000
+  // The hub only honours download tickets made under the login's current step-up (hashes only).
+  await hub(env).fetch('https://hub/stepup/current', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ console: await sha256Hex(sessionToken(request)!), stepUp: await sha256Hex(token), exp }),
+  })
   return json({ ok: true, active: true, expiresAt: new Date(exp).toISOString() }, 200, { 'set-cookie': stepUpCookie(token) })
 }
 
@@ -452,6 +476,7 @@ async function api(request: Request, env: Env, url: URL, nowMs: number): Promise
   if (pathname === '/api/logout') {
     if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!sameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+    await forgetStepUp(env, request)
     const out = json({ ok: true }, 200, { 'set-cookie': clearSessionCookie() })
     out.headers.append('set-cookie', clearStepUpCookie())
     return out

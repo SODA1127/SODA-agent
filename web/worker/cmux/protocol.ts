@@ -80,13 +80,14 @@ export type MediaFrame =
 
 /** Console → hub on the session stream socket. */
 export type MediaRequest =
-  | { type: 'fetch_media'; reqId: string; sessionId: string; ref: string; variant?: 'poster' }
+  /** `window` is set by the hub only (the socket's chunk credit); a console's own is never parsed. */
+  | { type: 'fetch_media'; reqId: string; sessionId: string; ref: string; variant?: 'poster'; window?: number }
   | { type: 'media_ack'; reqId: string; index: number }
   | { type: 'media_cancel'; reqId: string }
   | { type: 'fetch_file'; reqId: string; sessionId: string; ref: string; ticket: string }
 
 /** Hub → runner: a download the console passed the step-up for. */
-export type FileFetch = { type: 'fetch_file'; reqId: string; sessionId: string; ref: string; stepUp: true }
+export type FileFetch = { type: 'fetch_file'; reqId: string; sessionId: string; ref: string; stepUp: true; window: number }
 
 /**
  * A background task of the session (runner/sodarun/tasks.py). A `tasks` event is a full

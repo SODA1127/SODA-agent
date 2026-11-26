@@ -205,9 +205,21 @@ export class RunnerHub {
       ) {
         return jsonResponse({ ok: false, error: 'bad_request' }, 400)
       }
-      return jsonResponse(
-        await this.media.grant({ sessionId: b.sessionId, ref: b.ref, console: b.console as string, stepUp: b.stepUp as string, stepUpExp: b.stepUpExp as number }),
-      )
+      const granted = await this.media.grant({
+        sessionId: b.sessionId, ref: b.ref, console: b.console as string, stepUp: b.stepUp as string, stepUpExp: b.stepUpExp as number,
+      })
+      // Not the login's current step-up (locked, replaced, expired, or older than this record): do it again.
+      return granted ? jsonResponse(granted) : jsonResponse({ ok: false, error: 'stepup_required' }, 401)
+    }
+    if (url.pathname === '/stepup/current' && request.method === 'POST') {
+      // The worker: a step-up was verified ({console, stepUp, exp}) or locked / logged out ({console, clear}).
+      const b = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>
+      if (typeof b.console !== 'string' || !CONSOLE_ID_RE.test(b.console)) return jsonResponse({ ok: false }, 400)
+      if (b.clear === true) await this.media.setStepUp(b.console, null)
+      else if (typeof b.stepUp === 'string' && CONSOLE_ID_RE.test(b.stepUp) && Number.isSafeInteger(b.exp)) {
+        await this.media.setStepUp(b.console, { stepUp: b.stepUp, exp: b.exp as number })
+      } else return jsonResponse({ ok: false }, 400)
+      return jsonResponse({ ok: true })
     }
     if (url.pathname === '/stepup/claim' && request.method === 'POST') {
       const { step } = ((await request.json().catch(() => ({}))) ?? {}) as { step?: unknown }

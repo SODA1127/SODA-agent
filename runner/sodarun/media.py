@@ -477,6 +477,8 @@ class Transfer:
     acked: int = -1
     #: Chunks sent so far; an ack is never taken beyond the last one.
     sent: int = 0
+    #: Chunks that may be in flight: the hub's credit for this transfer (1..WINDOW).
+    window: int = WINDOW
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[Any] | None = None
 
@@ -538,7 +540,8 @@ class MediaServer:
         req = msg["reqId"]
         if req in self.transfers:
             return
-        t = Transfer(req)
+        w = msg.get("window")
+        t = Transfer(req, window=w if isinstance(w, int) and 1 <= w <= WINDOW else WINDOW)
         self.transfers[req] = t
         t.task = asyncio.create_task(self.fetch(msg, t))
 
@@ -753,7 +756,7 @@ class MediaServer:
         sent = index = 0
         t.sent = 0
         while sent < p.size:
-            while index > t.acked + WINDOW:
+            while index > t.acked + t.window:
                 t.wake.clear()
                 try:
                     await asyncio.wait_for(t.wake.wait(), self.ack_timeout)

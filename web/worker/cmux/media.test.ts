@@ -220,6 +220,8 @@ describe('RunnerHub downloads and hibernation', () => {
     await hub.webSocketMessage(asWs(runner), '{"type":"hello","version":"0.1.0"}')
     const ws = new FakeSocket()
     hub.acceptConsole(asWs(ws), SID, 0, 'a'.repeat(64))
+    // The worker recorded this login's step-up when it was verified.
+    await hub.fetch(new Request('https://hub/stepup/current', { method: 'POST', body: JSON.stringify({ console: 'a'.repeat(64), stepUp: 'f'.repeat(64), exp: now + 3_600_000 }) }))
     return { runner, ws }
   }
   const grant = async (ref: string, sessionId = SID) =>
@@ -278,7 +280,7 @@ describe('RunnerHub downloads and hibernation', () => {
     expect(runner.messages().at(-1)).toEqual({ type: 'media_ack', reqId: req, index: 0 })
     await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_end', reqId: req, sha256: 'a'.repeat(64) }))
     expect(ws.messages().at(-1)).toMatchObject({ type: 'media_end', reqId: 'pv-000002' })
-    expect(ws.att).toEqual({ console: 'a'.repeat(64), media: {} })
+    expect(ws.att).toMatchObject({ console: 'a'.repeat(64), media: {} })
   })
 })
 
@@ -370,6 +372,7 @@ describe('security review: hub side (I1, M1, M4)', () => {
     const r = await runner()
     const mine = viewer('a'.repeat(64))
     const other = viewer('b'.repeat(64))
+    await hub.fetch(new Request('https://hub/stepup/current', { method: 'POST', body: JSON.stringify({ console: 'a'.repeat(64), stepUp: 'f'.repeat(64), exp: now + 3_600_000 }) }))
     const grant = async (exp = now + 3_600_000) =>
       ((await (
         await hub.fetch(new Request('https://hub/download_grant', {
@@ -411,5 +414,132 @@ describe('subagent chats cannot fetch', () => {
     ])
     expect(r.messages().slice(before).filter((m) => m.type === 'fetch_media' || m.type === 'fetch_file')).toEqual([])
     expect(parseMediaRequest(JSON.stringify({ type: 'fetch_media', reqId: 'sub-00003', sessionId: sub, ref: '3:0' }))).toBeNull()
+  })
+})
+
+describe('re-review N2, N3, N5', () => {
+  let state: ReturnType<typeof fakeState>
+  let hub: RunnerHub
+  let now = 1_000_000
+  const LOGIN = 'a'.repeat(64)
+  const STEP = 'f'.repeat(64)
+  const REF = 'p:0123456789abcdef'
+
+  beforeEach(() => {
+    state = fakeState()
+    now = 1_000_000
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+  })
+
+  async function runner(h = hub) {
+    const r = new FakeSocket()
+    await h.acceptRunner(asWs(r))
+    await h.webSocketMessage(asWs(r), '{"type":"hello","version":"0.1.0"}')
+    return r
+  }
+  function viewer(h = hub) {
+    const ws = new FakeSocket()
+    h.acceptConsole(asWs(ws), SID, 0, LOGIN)
+    return ws
+  }
+  const preview = (reqId: string) => JSON.stringify({ type: 'fetch_media', reqId, sessionId: SID, ref: '3:0' })
+  const post = (h: RunnerHub, path: string, body: unknown) => h.fetch(new Request(`https://hub${path}`, { method: 'POST', body: JSON.stringify(body) }))
+  const finishAll = async (h: RunnerHub, r: FakeSocket, from: number) => {
+    for (const m of r.messages().slice(from)) {
+      if (m.type === 'fetch_media') await h.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_error', reqId: m.reqId, reason: 'not_found' }))
+    }
+  }
+
+  it('N2: the per-socket minute count survives hibernation', async () => {
+    const r = await runner()
+    const ws = viewer()
+    for (let i = 0; i < MEDIA_PER_MINUTE; i++) {
+      const from = r.messages().length
+      await hub.webSocketMessage(asWs(ws), preview(`min-${i}-xxxx`))
+      await finishAll(hub, r, from)
+    }
+    const woken = new RunnerHub(state as unknown as HubState, {}, () => now)
+    await woken.webSocketMessage(asWs(ws), preview('after-wake'))
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'after-wake', reason: 'rate_limited' })
+  })
+
+  it('N2: the hub-wide minute count survives hibernation', async () => {
+    const r = await runner()
+    let started = 0
+    while (started < HUB_PER_MINUTE) {
+      const ws = viewer()
+      for (let i = 0; i < 3 && started < HUB_PER_MINUTE; i++, started++) {
+        const from = r.messages().length
+        await hub.webSocketMessage(asWs(ws), preview(`hub-${started}-xx`))
+        await finishAll(hub, r, from)
+      }
+    }
+    const woken = new RunnerHub(state as unknown as HubState, {}, () => now)
+    const ws = viewer(woken)
+    await woken.webSocketMessage(asWs(ws), preview('hub-after-wake'))
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'hub-after-wake', reason: 'rate_limited' })
+    now += 61_000
+    await woken.webSocketMessage(asWs(ws), preview('next-minute'))
+    expect(r.messages().at(-1)).toMatchObject({ type: 'fetch_media' })
+  })
+
+  it('N3: a socket shares one credit of 4 chunks: the first transfer gets window 4, the next ones 1, enforced per chunk', async () => {
+    const r = await runner()
+    const ws = viewer()
+    for (const id of ['credit-01', 'credit-02', 'credit-03']) await hub.webSocketMessage(asWs(ws), preview(id))
+    const asks = r.messages().filter((m) => m.type === 'fetch_media')
+    expect(asks.map((m) => m.window)).toEqual([4, 1, 1])
+    const second = asks[1].reqId
+    await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_chunk', reqId: second, index: 0, data: 'AAAA' }))
+    await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_chunk', reqId: second, index: 1, data: 'AAAA' })) // before an ack
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'credit-02', reason: 'bad_frame' })
+    // Its credit is free again: a new transfer may take it.
+    await hub.webSocketMessage(asWs(ws), preview('credit-04'))
+    expect(r.messages().at(-1)).toMatchObject({ type: 'fetch_media', window: 1 })
+  })
+
+  it('N3: undelivered bytes per socket are counted and drop as the console acks', async () => {
+    const r = await runner()
+    const ws = viewer()
+    await hub.webSocketMessage(asWs(ws), preview('bytes-01'))
+    const req = r.messages().at(-1)!.reqId
+    const data = 'A'.repeat(4 * 1000)
+    for (const i of [0, 1, 2]) await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_chunk', reqId: req, index: i, data }))
+    expect(hub.media.undeliveredBytes(asWs(ws))).toBe(3 * 3000)
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'media_ack', reqId: 'bytes-01', index: 1 }))
+    expect(hub.media.undeliveredBytes(asWs(ws))).toBe(3000)
+  })
+
+  it('N5: a ticket needs the step-up that made it, still current; lock and expiry void it', async () => {
+    const r = await runner()
+    const ws = viewer()
+    const grant = async () => post(hub, '/download_grant', { sessionId: SID, ref: REF, console: LOGIN, stepUp: STEP, stepUpExp: now + 3_600_000 })
+    expect((await grant()).status).toBe(401) // no step-up recorded for this login
+    await post(hub, '/stepup/current', { console: LOGIN, stepUp: STEP, exp: now + 3_600_000 })
+    const use = async (reqId: string) => {
+      const res = await grant()
+      const { ticket } = (await res.json()) as { ticket: string }
+      return async () => hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_file', reqId, sessionId: SID, ref: REF, ticket }))
+    }
+    const ok = await use('dl-current')
+    await ok()
+    expect(r.messages().at(-1)).toMatchObject({ type: 'fetch_file', stepUp: true })
+
+    const locked = await use('dl-locked')
+    await post(hub, '/stepup/current', { console: LOGIN, clear: true }) // 즉시 잠금 or logout
+    await locked()
+    expect(ws.messages().at(-1)).toMatchObject({ reqId: 'dl-locked', reason: 'stepup_required' })
+
+    await post(hub, '/stepup/current', { console: LOGIN, stepUp: STEP, exp: now + 3_600_000 })
+    const replaced = await use('dl-replaced')
+    await post(hub, '/stepup/current', { console: LOGIN, stepUp: 'e'.repeat(64), exp: now + 3_600_000 }) // a new step-up
+    await replaced()
+    expect(ws.messages().at(-1)).toMatchObject({ reqId: 'dl-replaced', reason: 'stepup_required' })
+
+    await post(hub, '/stepup/current', { console: LOGIN, stepUp: STEP, exp: now + 1_000 })
+    const expiring = await use('dl-expired')
+    now += 2_000
+    await expiring()
+    expect(ws.messages().at(-1)).toMatchObject({ reqId: 'dl-expired', reason: 'stepup_required' })
   })
 })
