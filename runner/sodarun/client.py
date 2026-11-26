@@ -20,8 +20,9 @@ from typing import Any
 
 from . import VERSION
 from .backoff import backoff_delay, next_attempt
+from .attachments import Attachments
 from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, apply_cmux_password, load_config
-from .control import RemoteControl
+from .control import RemoteControl, run as run_argv
 from .hookserver import HookServer, PermissionBroker
 from .projects import scan_projects
 from .protocol import (
@@ -76,12 +77,18 @@ class Runner:
     disabled: bool | None = None
     control: RemoteControl | None = None
     broker: PermissionBroker | None = None
+    attachments: Attachments | None = None
     _projects_wakeup: asyncio.Event | None = None
 
     def __post_init__(self) -> None:
         audit = AuditLog(self.config.audit_log)
         self.control = RemoteControl(
             config=self.config, audit=audit, cmux=lambda: self.cmux_bin, sessions=lambda: list(self.sessions or []),
+        )
+        self.attachments = Attachments.with_tools(
+            roots=lambda: list(self.config.roots), sessions=lambda: list(self.sessions or []),
+            disable_file=self.config.disable_file, audit=audit,
+            state_file=self.config.state_dir / "uploads.json", run=run_argv,
         )
         self.broker = PermissionBroker(
             send=self.send_strict, connected=lambda: self.ws is not None, disable_file=self.config.disable_file,
@@ -103,6 +110,8 @@ class Runner:
         while True:
             cmux = cmux or resolve_cmux()
             self.cmux_bin = cmux
+            if self.attachments:
+                self.attachments.sweep()  # partial uploads with no chunk for 2 min
             disabled = remote_disabled(self.config.disable_file)
             if disabled != self.disabled:
                 self.disabled = disabled
@@ -136,6 +145,8 @@ class Runner:
         from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidStatus
 
+        if self.attachments and (n := self.attachments.cleanup_stale()):
+            log.info("removed %d partial uploads from a previous run", n)
         poller = asyncio.create_task(self.poll_sessions_forever())
         projects = asyncio.create_task(self.poll_projects_forever())
         assert self.broker is not None
@@ -258,6 +269,10 @@ class Runner:
                 await self.send(command_result(msg["reqId"], True))
             elif msg["type"] in ("send_message", "create_project", "create_session", "trust_folder", "close_session"):
                 asyncio.create_task(self.run_command(msg))
+            elif msg["type"] == "attach_chunk":
+                await self.run_attach(msg)  # in order, one at a time
+            elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
+                asyncio.create_task(self.run_attach(msg))
 
     async def run_command(self, msg: dict[str, Any]) -> None:
         assert self.control is not None
@@ -268,6 +283,11 @@ class Runner:
             await self.send(sessions_frame(self.sessions_for_hub()))
             if self._projects_wakeup:
                 self._projects_wakeup.set()
+
+    async def run_attach(self, msg: dict[str, Any]) -> None:
+        assert self.attachments is not None
+        ok, data, error = await self.attachments.execute(msg)
+        await self.send(command_result(msg["reqId"], ok, error=error, data=data))
 
     async def poll_projects_forever(self) -> None:
         self._projects_wakeup = asyncio.Event()
