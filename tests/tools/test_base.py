@@ -78,3 +78,26 @@ def test_run_truncates_to_ctx_limit(tmp_path: Path):
     assert r.ok is True
     assert len(r.text.encode()) <= 1000
     assert "elided" in r.text
+
+
+def test_truncate_lone_surrogate_does_not_raise():
+    out = truncate_middle("x\udc80y", 100)
+    out.encode("utf-8")
+    out = truncate_middle("a" * 500 + "\udc80" + "b" * 500, 100)
+    out.encode("utf-8")
+
+
+class _Surrogate(Tool):
+    name = "surr"
+    description = "returns a lone surrogate"
+    input_schema = {"type": "object"}
+
+    def _run(self, args: dict, ctx: ToolContext) -> ToolResult:
+        return ToolResult(True, "x\udc80y")
+
+
+def test_run_sanitizes_surrogates(tmp_path: Path):
+    r = _Surrogate().run({}, ToolContext(cwd=tmp_path))
+    assert r.ok
+    r.text.encode("utf-8")
+    assert r.text.startswith("x") and r.text.endswith("y")

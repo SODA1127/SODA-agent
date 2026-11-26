@@ -37,7 +37,11 @@ class Tool(ABC):
             r = self._run(args or {}, ctx)
         except Exception as e:  # noqa: BLE001 — tool boundary
             r = ToolResult(False, f"{self.name} error: {type(e).__name__}: {e}")
-        return ToolResult(r.ok, truncate_middle(r.text, ctx.max_result_bytes))
+        try:
+            text = truncate_middle(str(r.text), ctx.max_result_bytes)
+        except Exception as e:  # noqa: BLE001 — must never raise
+            text = f"{self.name} error: bad result text: {type(e).__name__}"
+        return ToolResult(bool(r.ok), text)
 
 
 def _is_continuation(byte: int) -> bool:
@@ -48,12 +52,14 @@ def truncate_middle(text: str, max_bytes: int) -> str:
     """Cut the middle of ``text`` so it fits in ``max_bytes`` UTF-8 bytes.
 
     Keeps the first and last halves and inserts ``\\n[...N bytes elided...]\\n``.
-    Cuts only on character boundaries, so no character is broken.
+    Cuts only on character boundaries, so no character is broken. Characters
+    that UTF-8 cannot encode (lone surrogates from non-UTF-8 file names or
+    output) become ``?``, so the result always encodes.
     """
-    data = text.encode("utf-8")
+    data = text.encode("utf-8", errors="replace")
     total = len(data)
     if total <= max_bytes:
-        return text
+        return data.decode("utf-8")
 
     elided = total
     marker = f"\n[...{elided} bytes elided...]\n"

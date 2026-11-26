@@ -102,3 +102,15 @@ def test_symlinked_dir_not_followed(ctx: ToolContext, tmp_path: Path):
 def test_not_a_directory(ctx: ToolContext):
     (ctx.cwd / "f.txt").write_text("")
     assert not TreeTool().run({"path": "f.txt"}, ctx).ok
+
+
+def test_non_utf8_filename(ctx: ToolContext):
+    name = os.fsencode(ctx.cwd) + b"/bad\xff.txt"
+    try:
+        fd = os.open(name, os.O_CREAT | os.O_WRONLY)
+    except OSError:
+        pytest.skip("filesystem rejects non-UTF-8 names")
+    os.close(fd)
+    r = TreeTool().run({}, ctx)
+    assert r.ok
+    r.text.encode("utf-8")

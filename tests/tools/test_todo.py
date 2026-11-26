@@ -78,3 +78,9 @@ def test_clear(ctx: ToolContext):
 def test_bad_action(ctx: ToolContext):
     assert not todo(ctx, action="explode").ok
     assert not todo(ctx).ok
+
+
+def test_surrogate_text_never_raises(ctx: ToolContext):
+    r = todo(ctx, action="add", text="x\udc80y")
+    assert r.ok
+    r.text.encode("utf-8")
