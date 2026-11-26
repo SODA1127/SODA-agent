@@ -101,6 +101,7 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `POST /api/logout` | clears the cookie |
 | `GET /api/session` | `{authenticated}` |
 | `GET /api/cmux/sessions` | `{runnerOnline, lastSeen, items, remote}` (cookie) |
+| `GET /api/cmux/workspaces` | cmux sidebar mirror `{runnerOnline, lastSeen, items}` (cookie) |
 | `WS /api/cmux/sessions/:id/stream?since=` | chat events of one session (cookie, same Origin required) |
 | `WS /api/cmux/live` | runner state + every open permission ask on connect, then updates (cookie, same Origin) |
 | `GET /api/projects` | `{runnerOnline, items:[{name, path, branch, dirty, lastCommitAt, sessions}], remote}` (cookie) |
@@ -165,9 +166,13 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
   `soda-hook`. It asks the runner on `~/.config/soda-console/runner.sock` (600 in a 700 folder; the peer uid is checked
   with `LOCAL_PEERCRED`) and waits. No answer in 120 s, a dropped hub link, a socket error or a crash → deny.
   `~/.claude/settings.json` is never changed.
-- Known limit: a folder Claude Code has never trusted shows its trust prompt first (new projects always do). Only the Mac
-  can answer it (the runner does not edit `~/.claude.json`). The runner reads the new workspace's screen
-  (`cmux read-screen`) and the console shows "신뢰 확인 필요" until someone picks "Yes, I trust this folder" in cmux.
+- Folder trust: a folder Claude Code never trusted (every new project) opens with its trust dialog. The runner reads
+  the new workspace's screen and the console shows "신뢰 확인 필요" with **이 폴더 신뢰** / **세션 닫기**
+  (`POST /api/cmux/sessions/:id/trust|close`, step-up). Trust re-reads that surface, checks it is the dialog for the
+  session's own folder, moves from "No, exit" to "Yes, I trust this folder" (one Down), presses one Enter and confirms
+  the dialog is gone within 3 s. Only for sessions the runner created; `~/.claude.json` is never edited by the runner.
+- cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
+  `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
 
 ## PWA (home screen app)
 
