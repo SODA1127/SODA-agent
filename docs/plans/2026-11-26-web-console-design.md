@@ -154,3 +154,10 @@ cmux 보기(a) 위에 쓰기 기능을 얹는다. 모두 Mac에서 코드를 실
 - DO → 실행기: `send_message`, `create_project`, `create_session`, `list_projects`, `permission_decision{askId, allow}`. 모든 명령에 `reqId`.
 - 실행기 → DO: `projects{items}`, `command_result{reqId, ok, error?, data?}`, `permission_ask{askId, sessionId, cwd, tool, input, reason}`, `permission_closed{askId, by}`.
 - 콘솔 API: `GET /api/projects`(실데이터), `POST /api/projects`, `POST /api/cmux/sessions`, `POST /api/cmux/sessions/:id/messages`, `POST /api/cmux/permissions/:askId`, `GET/POST /api/stepup`. 쓰기 API는 모두 step-up 필요 + same-origin 검사.
+
+### 구현 메모 (2026-11-26)
+- 권한 hook: `PermissionRequest`(exec form, `timeout` 135초, `onFailure: "block"`). 출력 `hookSpecificOutput.decision.behavior` = `allow`/`deny`. cmux 래퍼가 우리 `--settings`를 자기 hook 설정과 합친다(둘 다 남음).
+- 세션 id: 실행기가 UUID를 만들어 `claude --session-id <uuid>`로 넘긴다. 콘솔은 만들자마자 `/cmux/<uuid>`를 연다. cmux가 목록에 올리기 전까지 실행기가 `status: starting`으로 끼워 보낸다.
+- 열린 승인 요청은 콘솔 전역 `WS /api/cmux/live`로 받는다(접속할 때마다 열린 것 전부 재전송). 승인 요청은 닫힐 때까지 DO storage(`ask:<id>`)에 둔다.
+- 즉시 잠금은 `POST /api/stepup {lock:true}`. 로그아웃도 step-up 쿠키를 지운다.
+- 처음 여는 폴더(새 프로젝트 포함)는 Claude Code의 폴더 신뢰 창이 먼저 뜬다. Mac에서만 답할 수 있다. 실행기가 `cmux read-screen`으로 감지해 `needs_trust`로 알리고, `~/.claude.json`은 건드리지 않는다.
