@@ -11,11 +11,22 @@ soda-agent/
 ├── core/
 │   ├── agents/
 │   │   ├── base.py        ← BaseAgent (수정 금지 — 상속만 사용)
-│   │   ├── planner.py     ← PlannerAgent + SprintContract
-│   │   ├── generator.py   ← GeneratorAgent
-│   │   └── evaluator.py   ← EvaluatorAgent + EvaluationResult
-│   ├── harness.py         ← Harness 상태 머신 (HarnessState, SprintResult)
+│   │   ├── planner.py     ← PlannerAgent + SprintContract (verify_commands 포함)
+│   │   ├── generator.py   ← GeneratorAgent (generate: 텍스트, generate_in: 워크트리 도구 루프)
+│   │   ├── evaluator.py   ← EvaluatorAgent + EvaluationResult (sense / judge)
+│   │   ├── tool_loop.py   ← ToolLoopAgent — LLM ↔ 도구 루프, 상한·짝 보장
+│   │   ├── handoff.py     ← 컨텍스트 handoff (요약·절단)
+│   │   └── events.py      ← AgentEvent (UI·ACP 구독용)
+│   ├── llm/               ← 도구 호출 provider (openai_compat, anthropic, provider_for)
+│   ├── tools/             ← 도구 계층: shell, read_file, str_replace, rg, tree, todo
+│   │   ├── permission.py  ← PermissionGate (프로필, allowlist, 감사 로그)
+│   │   └── sandbox.py     ← macOS sandbox-exec 프로필 (네트워크·외부 쓰기 차단)
+│   ├── workspace.py       ← 스프린트별 git worktree (생성·diff·commit·discard)
+│   ├── sensors.py         ← 실측 센서 (diff, verify 명령, forbidden, 문법)
+│   ├── harness.py         ← Harness 상태 머신 (HarnessState, SprintResult, 이벤트)
+│   ├── config.py          ← HarnessConfig (repo, profile, sandbox, max_rounds …)
 │   ├── feedback.py        ← FeedbackLoop — Guide + Sensor
+│   ├── journal.py         ← 작업 일지
 │   ├── knowledge.py       ← KnowledgeRepository
 │   └── skill_manager.py   ← SkillManager + Skill
 ├── skills/                ← 도메인별 스킬 (SKILL.md + config.yaml)
@@ -47,17 +58,23 @@ soda-agent/
 - `core/agents/base.py` 직접 수정 금지 — 상속으로 확장할 것
 - `temp_`, `_new`, `_old`, `_backup`, `_fix` 접두/접미사 파일 생성 금지
 - `print()` 대신 `self._log_print()` 또는 Python `logging` 사용
-- LM Studio API 외 외부 LLM 직접 호출 금지 (BaseAgent.execute 사용)
+- 외부 LLM은 `BaseAgent.execute` 또는 `core/llm` provider로만 호출 (도구 루프는 `ToolLoopAgent.provider`)
 
 ## 하네스 4요소 매핑
 
 | 요소 | 구현 위치 |
 |------|-----------|
-| 지시 문서 | `AGENTS.md`, `skills/*/SKILL.md` |
-| 아키텍처 제약 | `core/feedback.py` → `_check_structure_drift`, `_check_doc_drift` |
+| 지시 문서 | `AGENTS.md`, `skills/*/SKILL.md`, 스킬 `config.yaml`의 `verify:` |
+| 아키텍처 제약 | `core/tools/permission.py` (권한 프로필), `core/tools/sandbox.py`, `core/workspace.py` (worktree 격리), `core/feedback.py` → `_check_structure_drift`, `_check_doc_drift` |
 | 피드백 루프 (Guide) | `core/agents/evaluator.py` → `EvaluatorAgent.guide()` |
-| 피드백 루프 (Sensor) | `core/feedback.py` → `FeedbackLoop.run_sensors()` |
+| 피드백 루프 (Sensor) | `core/sensors.py` → `run_real_sensors()` (실측), `EvaluatorAgent.judge()` (diff 기반 LLM 판정), `core/feedback.py` → `FeedbackLoop.run_sensors()` (텍스트 경로) |
 | 지식 저장소 | `core/knowledge.py`, `docs/` |
+
+## 안전 계층
+레포 스프린트(`cli.py run --repo`)의 도구 호출은 세 겹을 지난다.
+1. **허용 목록 게이트** (`core/tools/permission.py`): 명령 텍스트를 보고 ALLOW / ASK / DENY. 무인 실행에서 ASK는 DENY. Planner가 쓴 verify 명령도 이 게이트를 지난다 (스킬 `verify:` 기본값만 예외).
+2. **sandbox-exec** (`core/tools/sandbox.py`): 허용된 러너가 에이전트가 쓴 코드를 실행해도 네트워크 없음, 쓰기는 worktree와 임시 폴더만. `read-only`·`workspace-write`는 항상 켬, `full`은 기본 끔(`--no-sandbox`는 `full`에서만). macOS가 아니면 경고 후 게이트만 적용.
+3. **worktree 격리** (`core/workspace.py`): 스프린트마다 `.soda-worktrees/<id>` + 브랜치 `soda/<id>`. 사용자 작업 트리는 건드리지 않는다. 통과하면 커밋한 브랜치만 남기고, 실패하면 worktree와 브랜치를 지운다.
 
 ## 참고 문서
 작업 전 반드시 확인하세요:

@@ -45,17 +45,27 @@ Skills are isolated directories containing:
    python cli.py run --skill code-review --goal "Review the app module's ViewModel"
    ```
 
+4. **Run a sprint on a git repo** (the agent edits real files with tools):
+   ```bash
+   python cli.py run --skill general --goal "Add add() and a test" --repo ~/code/myapp \
+       [--profile workspace-write|read-only|full] [--backend lm_studio|claude|gemini] \
+       [--model NAME] [--max-rounds 30] [--interactive] [--no-sandbox]
+   ```
+   Each sprint runs in its own git worktree (`.soda-worktrees/<id>`, branch `soda/<id>`).
+   The Generator uses the tool loop; the Evaluator first runs measured sensors (diff,
+   verify commands, forbidden patterns, syntax) and only then asks the LLM to judge
+   the real diff. A passed sprint leaves a committed branch and prints its diff stat;
+   a failed one is removed. Your working tree is never touched.
+
+   Safety layers: permission gate (allowlist; unattended runs deny anything that
+   needs approval, `--interactive` asks on the console) → macOS `sandbox-exec`
+   (no network, writes only in the worktree and temp dirs; `--no-sandbox` only with
+   `--profile full`) → worktree isolation.
+
 ## 🧪 Running Tests
 
 ```bash
-# Run all tests
-python tests/test_result.py
-python tests/test_evaluator.py
-python tests/test_planner.py
-python tests/test_harness.py
-python tests/test_config.py
-python tests/test_base.py
-python tests/test_skill_manager.py
+python3 -m pytest tests/ -q
 ```
 
 ### Test Coverage
