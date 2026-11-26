@@ -82,6 +82,7 @@ soda-agent/
 레포 스프린트(`cli.py run --repo`)의 도구 호출은 세 겹을 지난다.
 1. **허용 목록 게이트** (`core/tools/permission.py`): 명령 텍스트를 보고 ALLOW / ASK / DENY. 무인 실행에서 ASK는 DENY. Planner가 쓴 verify 명령도 이 게이트를 지난다 (스킬 `verify:` 기본값만 예외).
 2. **sandbox-exec** (`core/tools/sandbox.py`): 허용된 러너가 에이전트가 쓴 코드를 실행해도 네트워크 없음, 쓰기는 worktree와 스프린트 전용 임시 폴더(`mkdtemp`, TMPDIR로 지정)만. 공용 `/tmp`·사용자 TMPDIR은 막는다. `read-only`·`workspace-write`는 항상 켬, `full`은 기본 끔(`--no-sandbox`는 `full`에서만). macOS가 아니면 경고 후 게이트만 적용.
+   쓰기 루트(worktree·임시 폴더·`sandbox_writes`)는 스프린트/세션 시작 때 한 번만 resolve한다(`SandboxRoots`). 프로필은 그 문자열로만 만들고, 루트 자체는 `(deny file-write* (literal 루트))`로 지우기·바꾸기를 막는다. 명령마다 루트의 dev/inode를 확인하고 바뀌었으면 실행하지 않는다(fail closed).
 3. **worktree 격리** (`core/workspace.py`): 스프린트마다 `.soda-worktrees/<id>` + 브랜치 `soda/<id>`. 사용자 작업 트리는 건드리지 않는다. 통과하면 커밋한 브랜치만 남기고, 실패하면 worktree와 브랜치를 지운다.
 
 ### 워크플로 (`core/workflow/`, `workflows/*.yaml`)

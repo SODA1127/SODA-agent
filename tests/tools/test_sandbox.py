@@ -25,7 +25,7 @@ needs_sandbox = pytest.mark.skipif(not HAVE_SANDBOX, reason="/usr/bin/sandbox-ex
 def test_profile_shape(tmp_path: Path):
     wt = tmp_path / "wt"
     wt.mkdir()
-    text = sb.build_profile(wt)
+    text = sb.build_profile(sb.SandboxRoots.resolve(wt))
     assert text.startswith("(version 1)\n(allow default)\n")
     assert "(deny network*)" in text
     assert "(deny file-write*)" in text
@@ -44,7 +44,7 @@ def test_profile_resolves_symlinks(tmp_path: Path):
     real.mkdir()
     link = tmp_path / "link"
     link.symlink_to(real)
-    text = sb.build_profile(link)
+    text = sb.build_profile(sb.SandboxRoots.resolve(link))
     assert f'(subpath "{os.path.realpath(real)}")' in text
     assert f'"{link}"' not in text
 
@@ -71,7 +71,7 @@ def test_sbpl_string_refuses_control_chars(bad: str):
 def test_extra_writes(tmp_path: Path):
     extra = tmp_path / "gradle-home"
     extra.mkdir()
-    text = sb.build_profile(tmp_path, extra_writes=[extra])
+    text = sb.build_profile(sb.SandboxRoots.resolve(tmp_path, [extra]))
     assert f'(subpath "{os.path.realpath(extra)}")' in text
 
 
@@ -80,8 +80,9 @@ def test_wrap_without_sandbox_exec_warns_once(monkeypatch, tmp_path: Path, caplo
     monkeypatch.setattr(sb, "_warned", False)
     argv = ["/bin/bash", "-c", "true"]
     with caplog.at_level(logging.WARNING, logger=sb.__name__):
-        assert sb.wrap_argv(argv, tmp_path) == argv
-        assert sb.wrap_argv(argv, tmp_path) == argv
+        roots = sb.SandboxRoots.resolve(tmp_path)
+        assert sb.wrap_argv(argv, roots) == argv
+        assert sb.wrap_argv(argv, roots) == argv
     warnings = [r for r in caplog.records if "sandbox-exec" in r.getMessage()]
     assert len(warnings) == 1
 
@@ -96,9 +97,10 @@ def test_shell_without_sandbox_exec_still_runs(monkeypatch, tmp_path: Path):
 
 @needs_sandbox
 def test_wrap_argv(tmp_path: Path):
-    argv = sb.wrap_argv(["/bin/bash", "-c", "true"], tmp_path)
+    roots = sb.SandboxRoots.resolve(tmp_path)
+    argv = sb.wrap_argv(["/bin/bash", "-c", "true"], roots)
     assert argv[0] == "/usr/bin/sandbox-exec" and argv[1] == "-p"
-    assert argv[2] == sb.build_profile(tmp_path)
+    assert argv[2] == sb.build_profile(roots)
     assert argv[3:] == ["/bin/bash", "-c", "true"]
 
 
@@ -246,3 +248,116 @@ def test_pytest_passes_inside_sandbox(area):
     r = _sh(wt, f"PYTHONPATH=. {sys.executable} -m pytest -q", timeout_s=120)
     assert r.ok, r.text
     assert "1 passed" in r.text
+
+
+# ── C1: write roots are resolved once and cannot be swapped ──────────────
+
+def test_profile_uses_stored_roots_without_resolving_again(tmp_path: Path, monkeypatch):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    roots = sb.SandboxRoots.resolve(wt)
+
+    def boom(*a, **kw):
+        raise AssertionError("build_profile must not resolve paths again")
+
+    monkeypatch.setattr(os.path, "realpath", boom)
+    text = sb.build_profile(roots)
+    real = roots.paths[0]
+    assert f'(subpath "{real}")' in text
+    # each root itself cannot be removed, renamed or replaced: the literal
+    # deny comes after the allow, so it wins for the root path
+    assert f'(deny file-write* (literal "{real}"))' in text
+    assert text.index("(allow file-write*") < text.index(f'(deny file-write* (literal "{real}"))')
+
+
+def test_roots_resolve_refuses_missing_or_non_dir(tmp_path: Path):
+    with pytest.raises(ValueError):
+        sb.SandboxRoots.resolve(tmp_path / "missing")
+    f = tmp_path / "f"
+    f.write_text("x")
+    with pytest.raises(ValueError):
+        sb.SandboxRoots.resolve(tmp_path, [f])
+
+
+def test_roots_check_detects_a_swap(tmp_path: Path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    roots = sb.SandboxRoots.resolve(tmp_path / "root")
+    roots.check()  # unchanged: fine
+    root.rename(tmp_path / "old")
+    root.symlink_to(outside)
+    with pytest.raises(sb.SandboxRootChanged):
+        roots.check()
+    root.unlink()
+    root.mkdir()  # a new directory at the same path is not the same root
+    with pytest.raises(sb.SandboxRootChanged):
+        roots.check()
+
+
+@pytest.fixture
+def swap_area():
+    base = Path.home() / "Library" / "Caches" / "soda-agent-tests" / secrets.token_hex(4)
+    dirs = {name: base / name for name in ("worktree", "sprint-tmp", "cache", "outside")}
+    for d in dirs.values():
+        d.mkdir(parents=True)
+    dirs = {k: v.resolve() for k, v in dirs.items()}
+    yield dirs
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def _swap_ctx(d: dict) -> ToolContext:
+    roots = sb.SandboxRoots.resolve(d["worktree"], (d["sprint-tmp"], d["cache"]))
+    return ToolContext(cwd=d["worktree"], max_result_bytes=1 << 20, sandbox=True, tmp_dir=d["sprint-tmp"],
+                       sandbox_extra_writes=(d["cache"],), sandbox_roots=roots)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("which", ["sprint-tmp", "worktree", "cache"])
+def test_root_cannot_be_swapped_from_inside(swap_area, which):
+    d = swap_area
+    ctx = _swap_ctx(d)
+    root, outside = d[which], d["outside"]
+    (root / "keep.txt").write_text("x")
+    swap = f"cd / && rm -rf '{root}' ; mv '{root}' '{root}.old' ; ln -s '{outside}' '{root}'; ls -la '{root}'"
+    r = ShellTool().run({"command": swap}, ctx)
+    assert root.is_dir() and not root.is_symlink(), r.text
+    # the next commands still cannot reach outside
+    for target in (f"{root}/pwn", "$TMPDIR/pwn"):
+        ShellTool().run({"command": f"echo x > {target}"}, ctx)
+    assert not (outside / "pwn").exists()
+    assert list(outside.iterdir()) == []
+
+
+@needs_sandbox
+def test_swap_from_outside_fails_closed(swap_area):
+    d = swap_area
+    ctx = _swap_ctx(d)
+    r = ShellTool().run({"command": "echo one > $TMPDIR/a"}, ctx)
+    assert r.ok, r.text
+    tmp, outside = d["sprint-tmp"], d["outside"]
+    # some other process swaps the root between two commands
+    tmp.rename(tmp.parent / "sprint-tmp.old")
+    tmp.symlink_to(outside)
+    r = ShellTool().run({"command": "echo two > $TMPDIR/b"}, ctx)
+    assert not r.ok
+    assert "changed" in r.text
+    assert not (outside / "b").exists()
+
+
+@needs_sandbox
+def test_swapped_root_profile_still_blocks_writes(swap_area):
+    """Even without the identity check, the stored profile does not follow
+    the new symbolic link: Seatbelt matches the real target path."""
+    import subprocess
+
+    d = swap_area
+    roots = sb.SandboxRoots.resolve(d["worktree"], (d["sprint-tmp"],))
+    tmp, outside = d["sprint-tmp"], d["outside"]
+    tmp.rename(tmp.parent / "sprint-tmp.old")
+    tmp.symlink_to(outside)
+    argv = sb.wrap_argv(["/bin/bash", "-c", f"echo x > '{tmp}/pwn'"], roots)
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert p.returncode != 0
+    assert not (outside / "pwn").exists()

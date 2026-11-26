@@ -40,6 +40,7 @@ from core.agents.planner import SprintContract
 from core.llm.types import ToolCall
 from core.tools.base import ToolContext
 from core.tools.permission import PermissionGate
+from core.tools.sandbox import SandboxRoots
 from core.tools.shell import MAX_TIMEOUT_S, ShellTool
 from core.workspace import SprintWorkspace, changed_files, diff
 
@@ -165,7 +166,7 @@ def _check_syntax(ws: SprintWorkspace) -> Check:
 
 def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, sandbox: bool,
                 timeout_s: float, tmp_dir: Path | None, cancel: threading.Event | None,
-                extra_writes: tuple[Path, ...] = ()) -> Check:
+                extra_writes: tuple[Path, ...] = (), sandbox_roots: SandboxRoots | None = None) -> Check:
     name = f"verify: {cmd.command}"
     shell = ShellTool()
     args = {"command": cmd.command, "timeout_s": timeout_s}
@@ -180,7 +181,7 @@ def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, 
             logger.info("verify command denied: %s (%s)", cmd.command, reason)
             return (name, False, DENIED_PREFIX + reason)
     ctx = ToolContext(cwd=ws.path, max_result_bytes=EVIDENCE_MAX_BYTES, sandbox=sandbox, tmp_dir=tmp_dir,
-                      cancel=cancel, sandbox_extra_writes=extra_writes)
+                      cancel=cancel, sandbox_extra_writes=extra_writes, sandbox_roots=sandbox_roots)
     result = shell.run(args, ctx)
     return (name, result.ok, result.text)
 
@@ -199,12 +200,15 @@ def run_real_sensors(
     extra_writes: Sequence[Path] = (),
     output: str = "diff",
     report_text: str | None = None,
+    sandbox_roots: SandboxRoots | None = None,
 ) -> RealSensorReport:
     """Run every check. ``gate`` defaults to an unattended workspace-write gate
     without overrides or audit log. Plain strings in ``verify_commands`` are
     untrusted. ``extra_writes``: more sandbox write roots (the skill's
     ``sandbox_writes``). ``output="report"``: see the module docstring;
-    ``report_text`` is the agent's final message."""
+    ``report_text`` is the agent's final message. ``sandbox_roots``: the
+    sprint's write roots, resolved once at its start; pass the same object
+    the generator got, so a root swapped during the loop is caught."""
     if output not in OUTPUTS:
         raise ValueError(f"output must be one of {OUTPUTS}, got {output!r}")
     if gate is None:
@@ -233,7 +237,7 @@ def run_real_sensors(
                 checks.append((f"verify: {cmd.command}", False, CANCELLED_EVIDENCE))
                 continue
             checks.append(_run_verify(i, cmd, ws, gate, sandbox, timeout_s, tmp_dir, cancel,
-                                      tuple(extra_writes)))
+                                      tuple(extra_writes), sandbox_roots))
     else:
         checks.append(("verify", True, "no verify command (contract and skill have none); skipped"))
     if report_mode:

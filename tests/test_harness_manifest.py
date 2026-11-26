@@ -72,6 +72,29 @@ def test_sandbox_writes_reach_tools_and_sensors(repo: Path, tmp_path: Path, home
     assert sensors["extra_writes"] == (home / ".gradle", home / ".konan")
 
 
+def test_sandbox_roots_are_resolved_once_per_sprint(repo: Path, tmp_path: Path, monkeypatch):
+    from core.tools.sandbox import SandboxRoots
+
+    seen = spy_generate(monkeypatch)
+    sensors = {}
+    real_sensors = harness_mod.run_real_sensors
+
+    def sensors_spy(*a, **kw):
+        sensors.update(kw)
+        return real_sensors(*a, **kw)
+
+    monkeypatch.setattr(harness_mod, "run_real_sensors", sensors_spy)
+    provider = ScriptedProvider([Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
+                                 Completion("done", [], "stop")])
+    h = manifest_harness(repo, tmp_path, provider, {})
+    assert h.run_sprint("fix").unwrap().state is HarnessState.DONE
+    roots = seen["sandbox_roots"]
+    assert isinstance(roots, SandboxRoots)
+    assert sensors["sandbox_roots"] is roots  # the same object: never resolved again
+    assert roots.paths[1] == str(sensors["tmp_dir"])
+    assert ".soda-worktrees" in roots.paths[0]
+
+
 def test_bad_sandbox_writes_fail_the_sprint(repo: Path, tmp_path: Path, home: Path):
     h = manifest_harness(repo, tmp_path, ScriptedProvider([]), {"sandbox_writes": ["~/.ssh"]})
     res = h.run_sprint("x")

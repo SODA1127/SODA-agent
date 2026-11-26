@@ -14,6 +14,7 @@ from core.config import HarnessConfig
 from core.skill_manager import Skill
 from core.skill_manifest import PROFILE_RANK, sandbox_write_paths
 from core.tools.registry import ToolRegistry, default_registry
+from core.tools.sandbox import SandboxRoots
 from core.agents import PlannerAgent, GeneratorAgent, EvaluatorAgent, SprintContract, EvaluationResult
 from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
@@ -324,6 +325,7 @@ class Harness:
             # The sprint's own temp dir: the only temp dir the sandbox lets
             # commands write (shared /tmp and $TMPDIR are not writable).
             sprint_tmp = Path(tempfile.mkdtemp(prefix="soda-sprint-")).resolve()
+            sandbox_roots = self._sandbox_roots(ws.path, sprint_tmp, sandbox_writes) if sandbox else None
             mcp = self._start_mcp(skill_config.get("mcp_servers"), profile, ws.path, registry)
 
             knowledge = self.knowledge.load_all()
@@ -357,6 +359,7 @@ class Harness:
                     verify_commands=[v.command for v in verify], max_rounds=cfg.max_rounds,
                     sandbox=sandbox, cancel=self.cancel, tmp_dir=sprint_tmp,
                     registry=registry, sandbox_writes=sandbox_writes, output=output,
+                    sandbox_roots=sandbox_roots,
                 )
                 result.loop = loop
                 result.implementation = loop.final_text
@@ -373,7 +376,7 @@ class Harness:
                 report = run_real_sensors(ws, contract, verify, gate=gate, sandbox=sandbox,
                                           diff_text=diff_text, tmp_dir=sprint_tmp, cancel=self.cancel,
                                           extra_writes=sandbox_writes, output=output,
-                                          report_text=loop.final_text)
+                                          report_text=loop.final_text, sandbox_roots=sandbox_roots)
                 for name, ok, evidence in report.checks:
                     self._emit({"type": "sensor", "name": name, "passed": ok,
                                 "evidence": redact_secrets(evidence), "attempt": attempt})
@@ -479,6 +482,19 @@ class Harness:
         if error is not None:
             return TypedResult.fail(error)
         return TypedResult.ok(result)
+
+    def _sandbox_roots(self, worktree: Path, sprint_tmp: Path,
+                       sandbox_writes: tuple[Path, ...]) -> SandboxRoots:
+        """The sprint's sandbox write roots, resolved once (see
+        core/tools/sandbox.py). A ``sandbox_writes`` cache that does not
+        exist is skipped: the sandbox would not let a command create it."""
+        present = []
+        for p in sandbox_writes:
+            if p.is_dir():
+                present.append(p)
+            else:
+                self._log(f"   sandbox writes: {p} does not exist; skipped")
+        return SandboxRoots.resolve(worktree, (sprint_tmp, *present))
 
     def _start_mcp(self, servers: Any, profile: str, cwd: Path,
                    registry: ToolRegistry) -> Optional[McpToolset]:

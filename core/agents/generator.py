@@ -9,6 +9,7 @@ from .planner import SprintContract
 from .tool_loop import LoopConfig, LoopResult, ToolLoopAgent
 from core.tools.base import ToolContext
 from core.tools.registry import ToolRegistry, default_registry
+from core.tools.sandbox import SandboxRoots
 
 TOOL_LOOP_INSTRUCTIONS = """You work inside a git worktree of the target repository through tools.
 - Change real files with the tools (str_replace to edit or create, read_file/rg/tree to look).
@@ -90,6 +91,7 @@ Implement every step. Be specific and complete."""
         tmp_dir: Optional[Path] = None,
         sandbox_writes: Sequence[Path] = (),
         output: str = "diff",
+        sandbox_roots: Optional[SandboxRoots] = None,
     ) -> LoopResult:
         """Run the plan with real tools in the sprint worktree ``ws`` (a
         :class:`core.workspace.SprintWorkspace` or anything with ``.path``).
@@ -99,6 +101,8 @@ Implement every step. Be specific and complete."""
         ``sandbox_writes``: extra sandbox write roots (the skill's checked
         ``sandbox_writes``, e.g. ``~/.gradle``). ``output="report"``: the
         agent must not change files and answers with a report.
+        ``sandbox_roots``: the sprint's write roots, resolved once at its
+        start (see core/tools/sandbox.py); None resolves them here.
         """
         system_prompt, prompt = self._prompts(contract, skill_md, guide, feedback)
         report_mode = output == "report"
@@ -109,7 +113,7 @@ Implement every step. Be specific and complete."""
                    else "run them with the shell tool; all must exit 0")
             prompt = f"{prompt}\n\nVerify commands ({how}):\n{listed}"
         ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir, cancel=cancel,
-                          sandbox_extra_writes=tuple(sandbox_writes))
+                          sandbox_extra_writes=tuple(sandbox_writes), sandbox_roots=sandbox_roots)
         agent = ToolLoopAgent(
             provider,
             registry or default_registry(),

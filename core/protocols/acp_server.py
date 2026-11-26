@@ -67,6 +67,7 @@ from core.protocols.settings import audit_path_from_env, settings_from_env, setu
 from core.tools.base import ToolContext
 from core.tools.permission import PermissionGate, redact_args, redact_secrets
 from core.tools.registry import ToolRegistry, default_registry
+from core.tools.sandbox import SandboxRoots
 
 logger = logging.getLogger(__name__)
 
@@ -286,8 +287,12 @@ class AcpServer:
 
         sid = f"ses_{secrets.token_hex(8)}"
         tmp_dir = Path(tempfile.mkdtemp(prefix="soda-acp-")).resolve()
+        # resolved once for the session: a command that swaps a root for a
+        # link cannot redirect later commands (core/tools/sandbox.py)
+        roots = SandboxRoots.resolve(cwd.resolve(), (tmp_dir,)) if self.sandbox else None
         session = Session(sid, cwd.resolve(), provider, registry,
-                          ToolContext(cwd=cwd.resolve(), sandbox=self.sandbox, tmp_dir=tmp_dir),
+                          ToolContext(cwd=cwd.resolve(), sandbox=self.sandbox, tmp_dir=tmp_dir,
+                                      sandbox_roots=roots),
                           tmp_dir, mcp)
         session.gate = PermissionGate(self.profile, interactive=True, audit_path=self.audit_path,
                                       asker=lambda call, reason, s=session: self._ask(s, call, reason))

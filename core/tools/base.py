@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.tools.sandbox import SandboxRoots
+
 MAX_RESULT_BYTES = 16 * 1024
 
 
@@ -28,6 +30,11 @@ class ToolContext:
     # only temp dir the sandbox lets the command write. None: no temp writes
     # under the sandbox (shared /tmp and $TMPDIR are not writable).
     tmp_dir: Path | None = None
+    # The sandbox write roots (cwd, tmp_dir, sandbox_extra_writes), resolved
+    # once at the start of the sprint or session. Callers that build several
+    # contexts for one sprint must pass the same object. None: the shell
+    # resolves them on its first sandboxed command and keeps them here.
+    sandbox_roots: SandboxRoots | None = None
     # Set → a running shell command is killed (process group) and reports "cancelled".
     cancel: threading.Event | None = None
     # Extra environment for shell commands, added after the whitelist. Only

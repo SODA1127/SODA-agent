@@ -16,7 +16,7 @@ import subprocess
 
 from core.tools.base import Tool, ToolContext, ToolResult
 from core.tools.process import Capture, kill_group, reap, wait_for_exit
-from core.tools.sandbox import wrap_argv
+from core.tools.sandbox import SandboxRootChanged, SandboxRoots, wrap_argv
 
 ENV_WHITELIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR")
 DEFAULT_TIMEOUT_S = 120
@@ -84,8 +84,14 @@ class ShellTool(Tool):
 
         argv = ["/bin/bash", "-c", command]
         if ctx.sandbox:
-            extra = (ctx.tmp_dir, *ctx.sandbox_extra_writes) if ctx.tmp_dir else ctx.sandbox_extra_writes
-            argv = wrap_argv(argv, ctx.cwd, extra)
+            if ctx.sandbox_roots is None:
+                extra = (ctx.tmp_dir, *ctx.sandbox_extra_writes) if ctx.tmp_dir else ctx.sandbox_extra_writes
+                ctx.sandbox_roots = SandboxRoots.resolve(ctx.cwd, extra)
+            try:
+                ctx.sandbox_roots.check()
+            except SandboxRootChanged as e:
+                return ToolResult(False, f"sandbox: {e}; the command was not run")
+            argv = wrap_argv(argv, ctx.sandbox_roots)
         proc = subprocess.Popen(
             argv,
             cwd=ctx.cwd,

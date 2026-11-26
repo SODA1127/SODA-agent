@@ -40,6 +40,7 @@ from core.protocols.settings import audit_path_from_env, settings_from_env, setu
 from core.tools.base import ToolContext
 from core.tools.permission import PermissionGate
 from core.tools.registry import ToolRegistry, cap_description, cap_schema, default_registry
+from core.tools.sandbox import SandboxRoots
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,10 @@ class McpToolServer:
                  audit_path: Path | None = None, tmp_dir: Path | None = None) -> None:
         self.registry = server_registry(profile)
         self.gate = PermissionGate(profile, interactive=False, audit_path=audit_path)
-        self.ctx = ToolContext(cwd=cwd.resolve(), sandbox=sandbox, tmp_dir=tmp_dir)
+        roots = None
+        if sandbox:  # resolved once for the connection (core/tools/sandbox.py)
+            roots = SandboxRoots.resolve(cwd.resolve(), (tmp_dir,) if tmp_dir else ())
+        self.ctx = ToolContext(cwd=cwd.resolve(), sandbox=sandbox, tmp_dir=tmp_dir, sandbox_roots=roots)
         self.profile = profile
 
     def handle(self, req: Incoming) -> Any:

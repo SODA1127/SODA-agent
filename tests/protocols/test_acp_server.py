@@ -282,3 +282,25 @@ def test_helpers():
     mk = lambda s: LoopResult(s, "", 0, [], [])  # noqa: E731
     assert [stop_reason(mk(s)) for s in ("end_turn", "max_rounds", "cancelled", "context_exhausted", "error")] \
         == ["end_turn", "max_turn_requests", "cancelled", "max_tokens", None]
+
+
+def test_session_sandbox_roots_are_resolved_once(tmp_path: Path, ws: Path):
+    import io
+
+    from core.protocols.acp_server import AcpServer
+    from core.protocols.mcp_server import McpToolServer
+    from core.tools.sandbox import SandboxRoots
+    from tests.fakes import ScriptedProvider
+
+    srv = AcpServer(io.BytesIO(), io.BytesIO(), lambda: ScriptedProvider([]), sandbox=True)
+    try:
+        sid = srv._new_session({"cwd": str(ws), "mcpServers": []})["sessionId"]
+        s = srv.sessions[sid]
+        assert isinstance(s.ctx.sandbox_roots, SandboxRoots)
+        assert s.ctx.sandbox_roots.paths == (str(ws.resolve()), str(s.tmp_dir))
+    finally:
+        srv.shutdown()
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    m = McpToolServer(ws, "workspace-write", True, audit_path=tmp_path / "a.jsonl", tmp_dir=tmp)
+    assert m.ctx.sandbox_roots.paths == (str(ws.resolve()), str(tmp.resolve()))
