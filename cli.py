@@ -35,6 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     wf_run.add_argument("id", help="Workflow id (file name without .yaml)")
     wf_run.add_argument("--dir", default=None, help="Workflows directory (default: workflows/)")
 
+    # Protocol servers (stdio; see core/protocols/)
+    subparsers.add_parser("mcp", help="Serve the built-in tools as an MCP server on stdio (same as bin/soda-mcp)")
+
     # Run command
     run_parser = subparsers.add_parser("run", help="Run a task with a specific skill")
     run_parser.add_argument("--skill", required=True, help="The skill to use")
@@ -166,6 +169,10 @@ def main():
         args = parser.parse_args()
         if args.command == "run" and args.no_sandbox and args.profile not in (None, "full"):
             parser.error("--no-sandbox is allowed only with --profile full")
+
+        if args.command == "mcp":
+            from core.protocols.mcp_server import main as mcp_main
+            sys.exit(mcp_main())
 
         if args.command == "workflow":
             code = workflow_command(args)

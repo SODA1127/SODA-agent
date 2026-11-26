@@ -17,14 +17,16 @@ MAX_SCHEMA_BYTES = 4 * 1024
 FALLBACK_SCHEMA: dict = {"type": "object"}
 
 
-def _cap_description(text: str) -> str:
+def cap_description(text: str) -> str:
+    """At most :data:`MAX_DESCRIPTION_BYTES` UTF-8 bytes (cut on a character boundary)."""
     data = text.encode("utf-8")
     if len(data) <= MAX_DESCRIPTION_BYTES:
         return text
     return data[:MAX_DESCRIPTION_BYTES].decode("utf-8", errors="ignore")
 
 
-def _cap_schema(schema: dict) -> dict:
+def cap_schema(schema: dict) -> dict:
+    """``schema``, or ``{"type": "object"}`` when it is over :data:`MAX_SCHEMA_BYTES`."""
     if len(json.dumps(schema, ensure_ascii=False).encode("utf-8")) > MAX_SCHEMA_BYTES:
         return dict(FALLBACK_SCHEMA)
     return schema
@@ -65,8 +67,8 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": t.name,
-                    "description": _cap_description(t.description),
-                    "parameters": _cap_schema(t.input_schema),
+                    "description": cap_description(t.description),
+                    "parameters": cap_schema(t.input_schema),
                 },
             }
             for t in self._tools.values()
@@ -76,8 +78,8 @@ class ToolRegistry:
         return [
             {
                 "name": t.name,
-                "description": _cap_description(t.description),
-                "input_schema": _cap_schema(t.input_schema),
+                "description": cap_description(t.description),
+                "input_schema": cap_schema(t.input_schema),
             }
             for t in self._tools.values()
         ]
