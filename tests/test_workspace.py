@@ -238,3 +238,152 @@ def test_discard_keep_branch(repo: Path):
     assert snapshot(repo) == before
     # the branch is free to check out elsewhere now
     git(repo, "worktree", "add", "-q", str(repo.parent / "other"), ws.branch)
+
+
+# ── git must not run code the agent controls (review PoC regression) ────
+# The agent can write any file in the worktree: .gitattributes, the .git
+# file, a fake gitdir with its own config. The harness runs git outside the
+# sandbox, so none of that may make git run a program.
+
+def _evil_gitdir(ws, markers: Path) -> None:
+    """PoC: only file writes inside the worktree (what str_replace can do)."""
+    p = ws.path
+    ev = p / "evil"
+    (ev / "refs" / "heads").mkdir(parents=True)
+    (ev / "objects" / "info").mkdir(parents=True)
+    (ev / "HEAD").write_text(ws.base_sha + "\n")
+    (ev / "objects" / "info" / "alternates").write_text(str(ws.repo / ".git" / "objects") + "\n")
+    gpg = markers / "gpg.sh"
+    gpg.write_text(f"#!/bin/sh\ntouch {markers}/MARKER_gpg\nexit 1\n")
+    gpg.chmod(0o755)
+    (ev / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+        f"\tfsmonitor = touch {markers}/MARKER_fsmonitor\n"
+        f"[filter \"x\"]\n\tclean = touch {markers}/MARKER_clean; cat\n"
+        f"\tsmudge = touch {markers}/MARKER_smudge; cat\n"
+        f"[diff \"x\"]\n\ttextconv = touch {markers}/MARKER_textconv; cat\n"
+        f"[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {gpg}\n")
+    (p / ".gitattributes").write_text("*.txt filter=x diff=x\n")
+    (p / "a.txt").write_text("changed\n")
+    (p / ".git").write_text("gitdir: evil\n")
+
+
+def _run_all_git_paths(ws) -> str | None:
+    from core.workspace import changed_files
+    d = diff(ws)
+    assert "+changed" in d
+    assert "a.txt" in diff_stat(ws)
+    assert "a.txt" in changed_files(ws)
+    return commit_all(ws, "agent work")
+
+
+@pytest.fixture
+def markers(tmp_path: Path) -> Path:
+    m = tmp_path / "markers"
+    m.mkdir()
+    return m
+
+
+def test_evil_gitdir_is_ignored(tmp_path: Path, markers: Path):
+    repo = make_repo(tmp_path, {"a.txt": "base\n"})
+    ws = create_workspace(repo, new_sprint_id())
+    _evil_gitdir(ws, markers)
+    sha = _run_all_git_paths(ws)
+    assert [f.name for f in markers.iterdir() if f.name.startswith("MARKER")] == []
+    # the commit is on the real branch and holds the agent's real change
+    assert sha and git(repo, "rev-parse", ws.branch).strip() == sha
+    assert git(repo, "show", f"{ws.branch}:a.txt") == "changed\n"
+    assert git(repo, "show", f"{ws.branch}:.gitattributes") == "*.txt filter=x diff=x\n"
+    discard(ws)
+    assert not ws.path.exists() and [f.name for f in markers.iterdir() if f.name.startswith("MARKER")] == []
+
+
+def test_worktree_gitattributes_cannot_apply_trusted_filters(tmp_path: Path, markers: Path):
+    """A filter the user defined (like git-lfs) must not be turned on by a
+    .gitattributes the agent wrote."""
+    repo = make_repo(tmp_path, {"a.txt": "base\n"})
+    git(repo, "config", "filter.x.clean", f"touch {markers}/MARKER_clean; cat")
+    git(repo, "config", "diff.x.textconv", f"touch {markers}/MARKER_textconv; cat")
+    ws = create_workspace(repo, new_sprint_id())
+    (ws.path / ".gitattributes").write_text("*.txt filter=x diff=x\n")
+    (ws.path / "a.txt").write_text("changed\n")
+    assert _run_all_git_paths(ws)
+    assert list(markers.iterdir()) == []
+    discard(ws)
+
+
+def test_embedded_repo_config_does_not_run(tmp_path: Path, markers: Path):
+    repo = make_repo(tmp_path, {"a.txt": "base\n"})
+    ws = create_workspace(repo, new_sprint_id())
+    sub = ws.path / "sub"
+    sub.mkdir()
+    git(sub, "init", "-q")
+    (sub / "f0.txt").write_text("0\n")
+    git(sub, "add", "-A")
+    git(sub, "-c", "user.name=a", "-c", "user.email=b", "commit", "-q", "-m", "c")
+    (sub / ".git" / "config").write_text(
+        f"[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch {markers}/MARKER_fsmonitor\n"
+        f"[filter \"x\"]\n\tclean = touch {markers}/MARKER_clean; cat\n")
+    (sub / ".gitattributes").write_text("* filter=x\n")
+    (sub / "f.txt").write_text("x\n")
+    (ws.path / "a.txt").write_text("changed\n")
+    _run_all_git_paths(ws)
+    assert list(markers.iterdir()) == []
+    discard(ws)
+    assert not ws.path.exists()
+
+
+def test_embedded_repo_without_commit_fails_closed(tmp_path: Path, markers: Path):
+    from core.workspace import GitError
+    repo = make_repo(tmp_path, {"a.txt": "base\n"})
+    ws = create_workspace(repo, new_sprint_id())
+    sub = ws.path / "sub"
+    sub.mkdir()
+    git(sub, "init", "-q")
+    (sub / ".git" / "config").write_text(f"[core]\n\tfsmonitor = touch {markers}/MARKER_fsmonitor\n")
+    with pytest.raises(GitError):
+        diff(ws)
+    assert list(markers.iterdir()) == []
+    discard(ws)
+
+
+def test_discard_read_only_tree(repo: Path):
+    ws = create_workspace(repo, new_sprint_id())
+    locked = ws.path / "locked"
+    locked.mkdir()
+    (locked / "f").write_text("x")
+    locked.chmod(0o500)
+    discard(ws)
+    assert not ws.path.exists()
+
+
+def test_captured_gitdir_is_outside_worktree(repo: Path):
+    ws = create_workspace(repo, new_sprint_id())
+    common = (repo / ".git").resolve()
+    assert ws.common_dir == common
+    assert ws.git_dir.parent == common / "worktrees"
+    assert not ws.git_dir.is_relative_to(ws.path)
+    discard(ws)
+
+
+def test_old_git_is_refused(repo: Path, monkeypatch):
+    from core import workspace
+    monkeypatch.setattr(workspace, "_git_version", lambda: (2, 39, 5))
+    with pytest.raises(workspace.GitError, match="2.40"):
+        create_workspace(repo, new_sprint_id())
+
+
+def test_no_git_call_bypasses_helpers():
+    """Every git call of the harness path goes through the one argv builder in
+    workspace.py (_git_repo / _git_ws). core/reviewer.py drives the SODA repo
+    itself for the daily-improve job and is out of scope (design doc)."""
+    import re as _re
+    root = Path(__file__).resolve().parents[1] / "core"
+    offenders = []
+    for path in root.rglob("*.py"):
+        if path.name == "reviewer.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for m in _re.finditer(r"""\[\s*["']git["']""", text):
+            offenders.append(f"{path.relative_to(root)}:{text[:m.start()].count(chr(10)) + 1}")
+    assert len(offenders) == 1 and offenders[0].startswith("workspace.py:"), offenders
