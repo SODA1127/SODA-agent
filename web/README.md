@@ -187,6 +187,17 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
 - cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
   `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
 
+### Attachments (📎)
+
+Up to 4 images (png, jpeg, webp, gif, heic; 20 MB) or videos (mp4, mov; 200 MB) per message. Each file goes
+`POST /api/cmux/sessions/:id/attachments {uploadId, name, mime, size, sha256}` → `POST /api/cmux/attachments/:uploadId/chunks
+{index, data}` (512 KiB raw, base64; one request per chunk, forwarded to the runner at once, never stored) → `…/end`, or `…/abort`.
+All four are writes (step-up, same origin). The runner (`runner/sodarun/attachments.py`) writes to
+`<session cwd>/.soda-attachments/<yyyymmdd-hhmmss>-<rand>.<ext>` (never the user's file name), checks size, sha256 and magic
+bytes, converts HEIC to JPEG (`sips`), and extracts up to 8 frames of a video (`ffprobe`/`ffmpeg`, optional). It adds
+`.soda-attachments/` to the repo's `info/exclude`; partial files go on abort, after 2 min idle and at runner start. The message
+then ends with a `첨부:` block of paths relative to the cwd, which Claude Code reads; the chat shows it as thumbnails/chips.
+
 ## PWA (home screen app)
 
 - `public/manifest.webmanifest`: "SODA Console" / "SODA", `start_url` and `scope` `/`, `standalone`, light theme colours.
