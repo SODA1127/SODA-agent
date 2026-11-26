@@ -30,7 +30,9 @@ import {
   parseRunnerMessage,
   PING,
   PONG,
+  isSubStream,
   SESSION_ID_RE,
+  STREAM_ID_RE,
   type CmuxAsk,
   type CmuxEvent,
   type HistoryPage,
@@ -101,6 +103,8 @@ export function commandStatus(r: CommandResult): number {
     case 'out_of_order':
     case 'busy':
     case 'not_idle':
+    case 'prompt_busy':
+    case 'needs_trust':
       return 409
     case 'too_large':
       return 413
@@ -224,7 +228,7 @@ export class RunnerHub {
     }
     if (url.pathname === '/stream') {
       const id = url.searchParams.get('session') ?? ''
-      if (!SESSION_ID_RE.test(id)) return new Response('bad session id', { status: 400 })
+      if (!STREAM_ID_RE.test(id)) return new Response('bad session id', { status: 400 })
       const [client, server] = Object.values(new WebSocketPair())
       this.acceptConsole(server, id, parseSince(url.searchParams.get('since')), url.searchParams.get('console') ?? undefined)
       return new Response(null, { status: 101, webSocket: client })
@@ -239,7 +243,9 @@ export class RunnerHub {
     const session = tags.find((t) => t.startsWith('s:'))?.slice(2)
     const req = session ? parseConsoleStreamMessage(text) : null
     if (!session || !req) return
-    if (req.type === 'catalog_request') await this.catalogRequest(ws, session)
+    if (req.type === 'catalog_request') {
+      if (!isSubStream(session)) await this.catalogRequest(ws, session) // a subagent view has no `/` menu
+    }
     else this.historyRequest(ws, session, req)
   }
 

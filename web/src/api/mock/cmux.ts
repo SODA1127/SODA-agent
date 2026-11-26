@@ -40,7 +40,7 @@ import { MOCK_CATALOG, mockPromptScreen, mockSlashReply, mockStatusScreen } from
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
-  | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'tool_result'; id: string; ok: boolean; text: string; agentId?: string }
   | { kind: 'media'; ref: string; mime: string; source: 'inline' | 'file'; role: 'user' | 'assistant'; name?: string; toolId?: string }
   | { kind: 'file'; ref: string; name: string; ext: string; toolId?: string }
   | { kind: 'tasks'; items: CmuxTask[] }
@@ -95,6 +95,33 @@ export const MOCK_CMUX_IDS = {
   trust: 'c8a1f3e4-2b7d-4e6a-9c10-5d4e3f2a1b07',
 } as const
 
+/** Subagents of the live session (their transcripts open as view-only sub-sessions). */
+export const MOCK_AGENT_IDS = { review: 'a1c0de0000000c01', shots: 'a1c0de0000000d01', explore: 'a1c0de0000000e01' } as const
+
+/** Synthetic subagent transcripts, as the runner maps `subagents/agent-<id>.jsonl`. */
+const AGENT_HISTORY: Record<string, Line[]> = {
+  [MOCK_AGENT_IDS.review]: [
+    u('web/src/components/cmux 아래 목록 화면 변경을 리뷰해 줘. 모바일 터치 영역과 다크 모드를 봐 줘.', 0),
+    a('변경된 파일부터 보겠습니다.'),
+    call('toolu_r01', 'Bash', 'git diff --stat HEAD~1'),
+    res('toolu_r01', ' web/src/components/cmux/CmuxSessionList.tsx | 42 ++++++---\n web/src/screens/CmuxScreen.tsx | 18 ++--\n 2 files changed, 41 insertions(+), 19 deletions(-)'),
+    call('toolu_r02', 'Read', 'web/src/components/cmux/CmuxSessionList.tsx'),
+    res('toolu_r02', "export function CmuxSessionList({ sessions, selectedId }: Props) {\n  …\n}"),
+    a('목록 행의 높이가 40px라 모바일 기준 44px에 못 미칩니다. `min-h-11`로 올리는 것을 권합니다. 다크 모드 대비는 괜찮습니다.'),
+  ],
+  [MOCK_AGENT_IDS.shots]: [
+    u('390px과 1440px에서 cmux 화면 스크린샷을 찍고 깨진 레이아웃을 찾아 줘.', 0),
+    a('Playwright로 두 너비를 찍겠습니다.'),
+    call('toolu_s01', 'Bash', 'npx playwright test e2e/smoke.spec.ts -g cmux'),
+  ],
+  [MOCK_AGENT_IDS.explore]: [
+    u('AppShell의 탭 구성을 조사해 줘. NAV 배열이 어디서 쓰이는지.', 0),
+    call('toolu_e01', 'Grep', 'NAV', 300),
+    res('toolu_e01', 'web/src/components/layout/AppShell.tsx:12:const NAV: NavItem[] = ['),
+    a('NAV 배열 하나에서 사이드바와 하단 탭 바가 같이 만들어집니다.'),
+  ],
+}
+
 const HISTORY: Record<string, Line[]> = {
   [MOCK_CMUX_IDS.live]: [
     u('web/ 콘솔에 cmux 세션 목록 화면을 추가해줘. 모바일은 하단 탭, 데스크탑은 사이드바.'),
@@ -103,6 +130,8 @@ const HISTORY: Record<string, Line[]> = {
     res('toolu_m01', "import { Link, Outlet } from 'react-router'\n…\nconst NAV: NavItem[] = [\n  { to: '/', label: '프로젝트' },\n  …\n]"),
     call('toolu_m02', 'Bash', 'npm test -- --run src/state'),
     res('toolu_m02', ' ✓ src/state/sprintReducer.test.ts (14)\n ✓ src/state/streamHub.test.ts (9)\n\n Test Files  2 passed (2)\n      Tests  23 passed (23)'),
+    call('toolu_m0e', 'Agent', 'AppShell 탭 구성 조사 (Explore, 백그라운드)'),
+    { body: { kind: 'tool_result', id: 'toolu_m0e', ok: true, text: `Async agent launched successfully.\nagentId: ${MOCK_AGENT_IDS.explore}`, agentId: MOCK_AGENT_IDS.explore } },
     a('탭은 NAV 배열 하나에서 사이드바와 하단 탭 바가 같이 만들어집니다. 여기에 cmux 항목을 더하고, 목록 → 채팅 두 화면을 붙이겠습니다.'),
   ],
   [MOCK_CMUX_IDS.web]: [
@@ -208,9 +237,9 @@ const LIVE_SCRIPT: Line[] = [
 /** Background tasks of the live session, `startedAt`/`endedAt` as seconds before load. */
 const LIVE_TASKS: (Omit<CmuxTask, 'startedAt' | 'endedAt'> & { startedAgo: number; endedAgo?: number })[] = [
   { id: 'toolu_m0b', kind: 'bash', description: 'npm run dev (vite, port 5173)', startedAgo: 9 * 60 + 41, status: 'running' },
-  { id: 'toolu_m0c', kind: 'agent', description: 'cmux 목록 화면 코드 리뷰', subagentType: 'code-reviewer', startedAgo: 4 * 60 + 12, status: 'running' },
-  { id: 'toolu_m0d', kind: 'agent', description: '390px · 1440px 스크린샷 확인하고 깨진 레이아웃 찾기', subagentType: 'general-purpose', startedAgo: 65, status: 'running' },
-  { id: 'toolu_m0e', kind: 'agent', description: 'AppShell 탭 구성 조사', subagentType: 'Explore', startedAgo: 3 * 60, endedAgo: 8, status: 'completed' },
+  { id: 'toolu_m0c', kind: 'agent', agentId: MOCK_AGENT_IDS.review, description: 'cmux 목록 화면 코드 리뷰', subagentType: 'code-reviewer', startedAgo: 4 * 60 + 12, status: 'running' },
+  { id: 'toolu_m0d', kind: 'agent', agentId: MOCK_AGENT_IDS.shots, description: '390px · 1440px 스크린샷 확인하고 깨진 레이아웃 찾기', subagentType: 'general-purpose', startedAgo: 65, status: 'running' },
+  { id: 'toolu_m0e', kind: 'agent', agentId: MOCK_AGENT_IDS.explore, description: 'AppShell 탭 구성 조사', subagentType: 'Explore', startedAgo: 3 * 60, endedAgo: 8, status: 'completed' },
   { id: 'toolu_m0f', kind: 'bash', description: 'npx tsc -b --watch', startedAgo: 7 * 60, endedAgo: 3, status: 'failed' },
 ]
 /** The live session's 2nd agent finishes this long after load (ms at speed 1). */
@@ -394,6 +423,8 @@ const askIdOf = () => Array.from({ length: 24 }, () => Math.floor(Math.random() 
 
 export class MockCmux {
   private readonly records = new Map<string, SessionRecord>()
+  /** Subagent sub-sessions (`<id>.agent.<agentId>`): streamable, never listed. */
+  private readonly agentRecs = new Map<string, SessionRecord>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly opts: MockCmuxOptions
   runnerOnline: boolean
@@ -482,6 +513,12 @@ export class MockCmux {
       ...(endedAgo !== undefined ? { endedAt: new Date(now - endedAgo * 1000).toISOString() } : {}),
     }))
     this.append(liveRec, { body: { kind: 'tasks', items: tasks } }, now)
+    for (const [agentId, lines] of Object.entries(AGENT_HISTORY)) {
+      const rec: SessionRecord = { session: { ...liveRec.session }, events: [], nextSeq: 1, subs: new Set() }
+      let t = now - lines.length * 15_000
+      for (const line of lines) this.append(rec, line, (t += 15_000))
+      this.agentRecs.set(`${MOCK_CMUX_IDS.live}.agent.${agentId}`, rec)
+    }
     if (opts.autoStart ?? true) {
       this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
       this.later(() => {
@@ -723,9 +760,11 @@ export class MockCmux {
     if (!m || /[\u0000-\u001f\u007f\\]/.test(t)) throw new ApiError(400, 'bad_input', 'bad_input')
     if (new TextEncoder().encode(t).byteLength > MAX_SLASH_BYTES) throw new ApiError(400, 'too_large', 'too_large')
     if (!MOCK_CATALOG.some((e) => e.name === m[1])) throw new ApiError(400, 'unknown_command', 'unknown_command')
-    if (this.slashBusy > 0 || rec.session.status === 'running') {
+    // Like the runner: typing works while Claude runs (it queues the input); cmux only refuses
+    // over a draft or an open dialog, which `slashBusy` simulates.
+    if (this.slashBusy > 0) {
       this.slashBusy = Math.max(0, this.slashBusy - 1)
-      throw new ApiError(409, 'busy', 'busy')
+      throw new ApiError(409, 'prompt_busy', 'prompt_busy')
     }
     if (MOCK_CATALOG.find((e) => e.name === m[1])?.interactive) {
       // A panel opens in the terminal; nothing reaches the transcript. The runner reads the screen.
@@ -917,7 +956,7 @@ export class MockCmux {
   }
 
   subscribe(id: string, since: number, cb: (m: CmuxStreamMessage) => void, onStatus?: StatusCallback): () => void {
-    const rec = this.records.get(id)
+    const rec = this.records.get(id) ?? this.agentRecs.get(id)
     const sub: Sub = { cb, onStatus, open: false, closed: false }
     onStatus?.('connecting')
     this.later(() => {
@@ -972,7 +1011,7 @@ export class MockCmux {
 
   /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
   history(id: string, beforeSeq: number, limit: number, cb: (m: CmuxStreamMessage) => void): void {
-    const rec = this.records.get(id)
+    const rec = this.records.get(id) ?? this.agentRecs.get(id)
     if (this.historyDrop > 0) {
       this.historyDrop -= 1 // the reply is lost (hub evicted, runner reconnected …)
       return

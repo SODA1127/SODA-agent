@@ -396,3 +396,11 @@ describe('download route (Claude → console files)', () => {
     expect(String(init.body)).not.toContain(session)
   })
 })
+
+describe('download route refuses subagent chat ids', () => {
+  it('400 for <sid>.agent.<id>', async () => {
+    const res = await handle(post(`/api/cmux/sessions/${SID}.agent.a1b2c3d4e5f6a7b8/downloads`, { ref: 'p:0123456789abcdef' }, { cookie: await cookies() }), env, NOW)
+    expect(res.status).toBe(400)
+    expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+  })
+})

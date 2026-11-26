@@ -212,3 +212,15 @@ describe('older history: request ids, timeouts, reconnects', () => {
     expect(s).toMatchObject({ historyLoading: false, historyError: 'runner_reconnected' })
   })
 })
+
+describe('one bubble per cmux message across delivery paths', () => {
+  const ev = (seq: number, sub = 0): CmuxEvent => ({ seq, sub, kind: 'message', role: 'user', text: 'q', via: 'cmux', from: 'SODA 콘솔', messageId: 'CE62045D-1' })
+  it('queued_command, hook context and a Stop-hook line with one id give one bubble, live or from history', () => {
+    let s = fold([ev(5738)], [ev(5740, 1)])
+    expect(s.items.filter((i) => i.kind === 'message')).toHaveLength(1)
+    // An older delivery line of the same message comes in with history: still one.
+    s = applyCmux(s, { type: 'history', events: [ev(5714, 1)], fromSeq: 5600, toSeq: 5737, hasMore: true, final: true })
+    expect(s.items.filter((i) => i.kind === 'message')).toHaveLength(1)
+    expect(s.cmuxIds).toEqual({ 'ce62045d-1': true })
+  })
+})

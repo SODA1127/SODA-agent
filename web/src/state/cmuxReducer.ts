@@ -47,6 +47,8 @@ export interface CmuxChatState {
   toolMedia: Record<string, true>
   /** Background tasks: the last `tasks` snapshot received. State, not history: never deduped by seq. */
   tasks?: { seq: number; sub: number; items: CmuxTask[] }
+  /** Agent tool calls whose result named the subagent: callId → agentId (its transcript opens as a sub-session). */
+  agents?: Record<string, string>
   /** First transcript line loaded with older history (lines before it are not loaded yet). */
   historyFrom?: number
   /** Older lines exist before `historyFrom`. undefined: not asked yet. */
@@ -144,6 +146,7 @@ function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatStat
   let cmuxIds = state.cmuxIds
   let toolMedia = state.toolMedia ?? {}
   let lastSeq = state.lastSeq
+  let agents = state.agents
   let unordered = false
   for (const e of [...fresh].sort(before)) {
     const key = keyOf(e)
@@ -206,6 +209,7 @@ function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatStat
     } else {
       const prev = tools[e.id]
       const status = e.ok ? 'completed' : 'failed'
+      if (e.agentId) agents = { ...agents, [e.id]: e.agentId }
       if (prev) tools[e.id] = { ...prev, status, output: e.text }
       else {
         // The call is older than the backlog window: show the result on its own card.
@@ -219,5 +223,5 @@ function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatStat
     }
   }
   if (unordered) items.sort(before)
-  return { ...state, items, tools, seen, cmuxIds, toolMedia, lastSeq, unavailable: undefined }
+  return { ...state, items, tools, seen, cmuxIds, toolMedia, lastSeq, agents, unavailable: undefined }
 }

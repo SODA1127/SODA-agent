@@ -7,7 +7,8 @@ import type { CmuxChatState } from './cmuxReducer'
  * session transcript shows the same message (matched by cmux message id).
  *
  * Kept per session in memory and in sessionStorage, so a bubble survives moving around the app
- * (and a reload). A bubble is dropped when the transcript shows its message, or after 24 h.
+ * (and a reload). A bubble is dropped when the transcript shows its message (live or in an older
+ * page), or after 6 h.
  */
 
 export type PendingStatus = 'sending' | 'queued' | 'delivered' | 'failed'
@@ -22,11 +23,12 @@ export interface PendingMessage {
   messageId?: string
   /** Why the send failed (shown under the bubble). */
   error?: string
-  /** The chat's last transcript seq when it was sent: the stream starts here after a reload. */
+  /** The chat's last transcript seq when it was sent. */
   afterSeq?: number
 }
 
-export const PENDING_TTL_MS = 24 * 60 * 60 * 1000
+/** A bubble the transcript never confirmed is dropped after this. */
+export const PENDING_TTL_MS = 6 * 60 * 60 * 1000
 /** A transcript event older than the send (minus phone/Mac clock skew) never matches by text. Later is fine. */
 const TEXT_MATCH_SKEW_MS = 10 * 60 * 1000
 const STORAGE_KEY = 'soda.cmux.pending.v1'
@@ -113,14 +115,6 @@ export function forgetSeen(): void {
   seenSeq.clear()
 }
 
-/**
- * Where a (re)opened chat should start its stream: just before the oldest bubble still waiting,
- * so its transcript line is in the backlog even if many lines came after it. 0 = default backlog.
- */
-export function startSeq(sessionId: string, store: PendingStore = pendingStore): number {
-  const waiting = store.get(sessionId).filter((p) => p.status !== 'failed' && (p.afterSeq ?? 0) > 0)
-  return waiting.length ? Math.min(...waiting.map((p) => p.afterSeq!)) : 0
-}
 
 export class PendingStore {
   private bySession: Record<string, PendingMessage[]> = {}
@@ -152,6 +146,7 @@ export class PendingStore {
       text,
       createdAt: this.now(),
       status: 'sending',
+      // Where the chat was when it was sent (diagnostics; the stream never starts from it).
       ...(afterSeq > 0 ? { afterSeq } : {}),
     }
     this.set(sessionId, [...this.get(sessionId), p])

@@ -1,8 +1,10 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import type { CmuxTask } from '../../api/types'
 import { useIsDesktop } from '../../hooks/useMediaQuery'
 import { cx } from '../../lib/format'
-import { CheckIcon, ChevronDownIcon, XIcon } from '../icons'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from '../icons'
+import { subagentPath } from './subagent'
 
 /** Finished tasks stay in the panel this long after they end. */
 export const RECENT_MS = 30_000
@@ -60,9 +62,9 @@ const Spinner = ({ className }: { className?: string }) => (
 /**
  * Background subagents, shells and workflows of the session, under the chat and above the
  * composer (like the Claude Code terminal). Mobile: one line, tap to open the list.
- * Hidden when nothing runs and nothing finished in the last 30 s.
+ * Hidden when nothing runs and nothing finished in the last 30 s. A subagent row opens its chat.
  */
-export function TasksPanel({ tasks }: { tasks?: CmuxTask[] }) {
+export function TasksPanel({ tasks, sessionId }: { tasks?: CmuxTask[]; sessionId?: string }) {
   const isDesktop = useIsDesktop()
   const [open, setOpen] = useState(false)
   const listId = useId()
@@ -105,7 +107,7 @@ export function TasksPanel({ tasks }: { tasks?: CmuxTask[] }) {
         {expanded && (
           <ul id={listId} className="-mt-0.5 max-h-[40dvh] overflow-y-auto overscroll-contain pb-2" data-testid="tasks-list">
             {[...running, ...recent].map((t) => (
-              <TaskRow key={t.id} task={t} now={now} />
+              <TaskRow key={t.id} task={t} now={now} sessionId={sessionId} />
             ))}
           </ul>
         )}
@@ -114,11 +116,34 @@ export function TasksPanel({ tasks }: { tasks?: CmuxTask[] }) {
   )
 }
 
-function TaskRow({ task, now }: { task: CmuxTask; now: number }) {
+function TaskRow({ task, now, sessionId }: { task: CmuxTask; now: number; sessionId?: string }) {
   const done = task.status !== 'running'
   const ended = task.endedAt ? Date.parse(task.endedAt) : now
+  // Only a subagent has a transcript to open; shells and workflows do not.
+  const to = sessionId && task.kind === 'agent' && task.agentId ? subagentPath(sessionId, task.agentId) : undefined
+  const row = (children: ReactNode) =>
+    to ? (
+      <Link
+        to={to}
+        state={{ description: task.description, subagentType: task.subagentType }}
+        data-testid="task-open"
+        aria-label={`${task.description} 서브에이전트 대화 열기`}
+        className="-mx-2 flex min-h-11 items-center gap-2.5 rounded-lg px-2 hover:bg-surface-2 lg:min-h-9"
+      >
+        {children}
+        <ChevronRightIcon size={15} className="-mr-1 shrink-0 text-faint" />
+      </Link>
+    ) : (
+      <div className="flex min-h-11 items-center gap-2.5 lg:min-h-9">
+        {children}
+        {/* the chevron column of tappable rows, so times line up */}
+        {sessionId && <span aria-hidden className="-mr-1 w-[15px] shrink-0" />}
+      </div>
+    )
   return (
-    <li className="flex min-h-8 items-center gap-2.5 py-0.5" data-testid="task-row" data-status={task.status}>
+    <li className="py-0.5" data-testid="task-row" data-status={task.status} data-kind={task.kind}>
+      {row(
+        <>
       <span className="flex w-4 shrink-0 justify-center">
         {task.status === 'running' && <Spinner />}
         {task.status === 'completed' && <CheckIcon size={15} className="text-ok" />}
@@ -136,6 +161,8 @@ function TaskRow({ task, now }: { task: CmuxTask; now: number }) {
       <time className="w-14 shrink-0 text-right font-mono text-[12px] text-faint tabular-nums" data-testid="task-elapsed">
         {elapsed(task.startedAt, done ? ended : now)}
       </time>
+        </>,
+      )}
     </li>
   )
 }

@@ -391,3 +391,25 @@ describe('security review: hub side (I1, M1, M4)', () => {
     expect(bad.status).toBe(400) // no console binding: no ticket
   })
 })
+
+describe('subagent chats cannot fetch', () => {
+  it('a sub-session socket gets bad_request for fetch_media and fetch_file; nothing reaches the runner', async () => {
+    const state = fakeState()
+    const hub = new RunnerHub(state as unknown as HubState, {}, () => 1_000_000)
+    const r = new FakeSocket()
+    await hub.acceptRunner(asWs(r))
+    await hub.webSocketMessage(asWs(r), '{"type":"hello","version":"0.1.0"}')
+    const sub = `${SID}.agent.a1b2c3d4e5f6a7b8`
+    const ws = new FakeSocket()
+    hub.acceptConsole(asWs(ws), sub, 0, 'a'.repeat(64))
+    const before = r.messages().length
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_media', reqId: 'sub-00001', sessionId: SID, ref: '3:0' }))
+    await hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_file', reqId: 'sub-00002', sessionId: SID, ref: '3:0', ticket: 'a'.repeat(32) }))
+    expect(ws.messages().filter((m) => m.type === 'media_error').map((m) => [m.reqId, m.reason])).toEqual([
+      ['sub-00001', 'bad_request'],
+      ['sub-00002', 'bad_request'],
+    ])
+    expect(r.messages().slice(before).filter((m) => m.type === 'fetch_media' || m.type === 'fetch_file')).toEqual([])
+    expect(parseMediaRequest(JSON.stringify({ type: 'fetch_media', reqId: 'sub-00003', sessionId: sub, ref: '3:0' }))).toBeNull()
+  })
+})

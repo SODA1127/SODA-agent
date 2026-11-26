@@ -9,7 +9,8 @@ Event shapes (all text redacted and size-capped here, before it leaves the Mac):
     {seq, sub, ts, kind: "message", role: "user" | "assistant", text}
     {seq, sub, ts, kind: "message", role: "user", text, via: "cmux", from, messageId}  # cmux agent message
     {seq, sub, ts, kind: "tool_call", id, name, input}      # input: summary ≤ 2 KiB
-    {seq, sub, ts, kind: "tool_result", id, ok, text}       # text: first + last 4 KiB
+    {seq, sub, ts, kind: "tool_result", id, ok, text, agentId?}  # text: first + last 4 KiB;
+                                                            # agentId: an Agent call (subagents.py)
     {seq, sub, ts, kind: "media", ref, mime, source: "inline" | "file", role, name?, toolId?}
     {seq, sub, ts, kind: "file", ref, name, ext, toolId?}   # any other file: a download chip
 
@@ -39,6 +40,7 @@ from .mediarefs import (
     FILE_TOOLS, MAX_PATHS_PER_LINE, ext_mime, file_ext, find_file_paths, find_paths, inline_ref, iter_images,
     normalize_file_path, normalize_path, path_ref,
 )
+from .subagents import AGENT_ID_RE
 from .redact import (
     MESSAGE_EDGE_BYTES,
     TOOL_RESULT_EDGE_BYTES,
@@ -149,13 +151,21 @@ def _result_text(content: Any) -> str:
     return "\n".join(parts)
 
 
-def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
-    """Events for one parsed JSONL line."""
-    return [{k: v for k, v in e.items() if k != "_target"} for e in _map_line(seq, obj)]
+def map_line(seq: int, obj: Any, *, sidechain: bool = False) -> list[dict[str, Any]]:
+    """Events for one parsed JSONL line. ``sidechain``: a subagent transcript (every line is one)."""
+    events = _map_line(seq, obj, sidechain=sidechain)
+    if sidechain:  # a subagent chat has no ref map: its images and files are not fetchable, so not shown
+        events = [e for e in events if e.get("kind") not in ("media", "file")]
+        for i, e in enumerate(events):
+            e["sub"] = i
+    return [{k: v for k, v in e.items() if k != "_target"} for e in events]
 
 
 def media_targets(seq: int, obj: Any) -> list[tuple[str, tuple[str, Any]]]:
-    """``(ref, target)`` for each media event of a line. Target: ``("inline", index)`` or ``("file", path)``."""
+    """``(ref, target)`` for each media event of a line. Target: ``("inline", index)`` or ``("file", path)``.
+
+    Main transcripts only: subagent (sidechain) lines never add refs, so nothing can be fetched for them.
+    """
     return [(e["ref"], e["_target"]) for e in _map_line(seq, obj, refs_only=True) if e.get("kind") in ("media", "file")]
 
 
@@ -167,7 +177,7 @@ def _media_name(path: str) -> str:
     return cut_head(redact_secrets(path.rsplit("/", 1)[-1]), 200)
 
 
-def _map_line(seq: int, obj: Any, refs_only: bool = False) -> list[dict[str, Any]]:
+def _map_line(seq: int, obj: Any, refs_only: bool = False, *, sidechain: bool = False) -> list[dict[str, Any]]:
     """``refs_only``: texts are not redacted or cut (the caller keeps only the media refs)."""
     safe_text = _no_text if refs_only else _safe_text
     tool_input_summary = _no_text if refs_only else _tool_input_summary
@@ -176,7 +186,8 @@ def _map_line(seq: int, obj: Any, refs_only: bool = False) -> list[dict[str, Any
     kind = obj.get("type")
     if kind == "attachment":
         return _number(seq, obj, _attachment_events(obj.get("attachment")))
-    if kind not in ("user", "assistant") or any(obj.get(f) for f in _SKIP_FLAGS if f not in _CMUX_ONLY_FLAGS):
+    skip = _SKIP_FLAGS if not sidechain else tuple(f for f in _SKIP_FLAGS if f != "isSidechain")
+    if kind not in ("user", "assistant") or any(obj.get(f) for f in skip if f not in _CMUX_ONLY_FLAGS):
         return []
     cmux_only = any(obj.get(f) for f in _CMUX_ONLY_FLAGS)
     if cmux_only and kind != "user":
@@ -292,12 +303,17 @@ def _map_line(seq: int, obj: Any, refs_only: bool = False) -> list[dict[str, Any
             flush_text()
             tool_id = cut_head(str(b.get("tool_use_id") or ""), 128)
             text = _result_text(b.get("content"))
-            events.append({
+            result: dict[str, Any] = {
                 "kind": "tool_result",
                 "id": tool_id,
                 "ok": not b.get("is_error", False),
                 "text": safe_text(text, TOOL_RESULT_EDGE_BYTES),
-            })
+            }
+            extra = obj.get("toolUseResult")
+            agent = extra.get("agentId") if isinstance(extra, dict) else None
+            if isinstance(agent, str) and AGENT_ID_RE.match(agent):
+                result["agentId"] = agent  # an Agent call: its transcript opens as a sub-session
+            events.append(result)
             for img in iter_images(b.get("content")):
                 events.append(inline_media(img, "assistant", tool_id))
             if bash_output:
@@ -309,13 +325,38 @@ def _map_line(seq: int, obj: Any, refs_only: bool = False) -> list[dict[str, Any
 
 
 def _attachment_events(att: Any) -> list[dict[str, Any]]:
-    """cmux agent messages handed over as hook context (``hook_*`` attachments). Nothing else."""
-    if not isinstance(att, dict) or not str(att.get("type") or "").startswith("hook_"):
+    """cmux agent messages in attachments, and nothing else from them.
+
+    - ``hook_*`` (e.g. ``hook_additional_context``): delivered with a prompt the human submitted.
+    - ``queued_command``: delivered while Claude was busy; the block is in ``prompt``.
+
+    The same message id may also show up through another path; the console keeps one bubble per id.
+    """
+    if not isinstance(att, dict):
         return []
-    content = att.get("content")
-    texts = [content] if isinstance(content, str) else [c for c in content if isinstance(c, str)] if isinstance(
-        content, list) else []
-    return [e for t in texts for e in (_cmux_events(t) or [])]
+    kind = str(att.get("type") or "")
+    if kind.startswith("hook_"):
+        raw = att.get("content")
+    elif kind == "queued_command":
+        raw = att.get("prompt")
+    else:
+        return []
+    return [e for t in _texts(raw) for e in (_cmux_events(t) or [])]
+
+
+def _texts(raw: Any) -> list[str]:
+    """Strings of an attachment field: a string, a list of strings, or text blocks."""
+    if isinstance(raw, str):
+        return [raw]
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for c in raw:
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str):
+            out.append(c["text"])
+    return out
 
 
 def _number(seq: int, obj: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -328,10 +369,10 @@ def _number(seq: int, obj: dict[str, Any], events: list[dict[str, Any]]) -> list
     return events
 
 
-def map_raw_line(seq: int, raw: bytes | str) -> list[dict[str, Any]]:
+def map_raw_line(seq: int, raw: bytes | str, *, sidechain: bool = False) -> list[dict[str, Any]]:
     """Parse and map one line. Lines that are not JSON give no events."""
     try:
         obj = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         return []
-    return map_line(seq, obj)
+    return map_line(seq, obj, sidechain=sidechain)

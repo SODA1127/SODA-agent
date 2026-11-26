@@ -310,3 +310,18 @@ def test_the_poster_reads_the_checked_fd_not_the_path(tmp_path):
     src = seen["argv"][seen["argv"].index("-i") + 1]
     assert src.startswith("/dev/fd/") and str(clip) not in " ".join(seen["argv"])
     assert seen["fd_bytes"] == MP4[:8]
+
+
+# ---- subagent chats (`<sid>.agent.<id>`) never fetch -----------------------------------------
+
+def test_sub_session_ids_cannot_fetch_and_sidechain_lines_make_no_refs():
+    from sodarun.protocol import parse_hub_message
+    from sodarun.transcript import map_line
+    sub = f"{SID}.agent.a1b2c3d4e5f6a7b8"
+    for t in ("fetch_media", "fetch_file"):
+        assert parse_hub_message(json.dumps({"type": t, "reqId": "abcdef123456", "sessionId": sub, "ref": "1:0", "stepUp": True})) is None
+    line = {"type": "assistant", "isSidechain": True, "message": {"content": [
+        {"type": "text", "text": "/Users/me/p/shot.png and /Users/me/p/report.pdf"},
+        {"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": "/Users/me/p/a.png"}}]}}
+    kinds = [e["kind"] for e in map_line(1, line, sidechain=True)]
+    assert "media" not in kinds and "file" not in kinds and "message" in kinds

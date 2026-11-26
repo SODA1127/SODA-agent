@@ -266,10 +266,12 @@ class RemoteControl:
         """Types ``/name args`` into the session's own terminal prompt and presses Enter.
 
         ``cmux agent message`` would hand the text to Claude as a quoted message, so a slash
-        command has to be typed. Only when the sidebar says the agent is idle, waiting or done
-        (``busy`` while it runs); only into the session's stored surface (never the focused one);
-        argv lists only. cmux itself refuses to type over a draft or into an open dialog.
-        Afterwards the screen is read for up to SLASH_CONFIRM_SECONDS to see the prompt clear.
+        command has to be typed. Like typing in the cmux terminal, this also works while the
+        agent runs (Claude Code queues the input). Refused only while the folder-trust dialog is
+        open (``needs_trust``); cmux itself refuses to type over a draft or into an open dialog
+        (``prompt_busy``). Only into the session's stored surface (never the focused one); argv
+        lists only. Afterwards the screen is read for up to SLASH_CONFIRM_SECONDS to see the
+        prompt clear.
         """
         session = next((s for s in self.sessions() if s.get("id") == session_id), None)
         if session is None:
@@ -282,14 +284,14 @@ class RemoteControl:
         cmux = self._cmux()
         code, out, _err = await self.runner(sidebar_state_argv(cmux, workspace))
         state = work_state(parse_sidebar_state(out).get("statuses", [])) if code == 0 else "unknown"
-        if state == "running":
-            raise RemoteError("busy", "the session is working")
-        if state != "ready":
-            raise RemoteError("not_idle", f"the session is not waiting for input ({state})")
+        started = self.started.get(session_id)
+        if state == "needs_trust" or (started is not None and started.needs_trust):
+            raise RemoteError("needs_trust", "the folder-trust dialog is open; trust the folder first")
         code, _out, err = await self.runner(send_text_argv(cmux, workspace, surface, text))
         if code != 0:
+            # cmux refuses (without --force) to type over a draft or into an open dialog.
             log.warning("cmux send exited %s: %s", code, err.strip()[:200])
-            raise RemoteError("cmux_failed", "cmux did not type the command")
+            raise RemoteError("prompt_busy", "cmux did not type the command (draft or dialog open)")
         await self.sleep(SLASH_TYPE_SETTLE_SECONDS)
         code, _out, err = await self.runner(send_key_argv(cmux, workspace, surface, "enter"))
         if code != 0:

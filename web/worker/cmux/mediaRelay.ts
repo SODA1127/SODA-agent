@@ -20,7 +20,7 @@
 // hub HUB_MAX_ACTIVE and HUB_PER_MINUTE (M4) — all `rate_limited`. A transfer with no runner frame
 // for MEDIA_IDLE_MS ends with `timeout`.
 
-import { DOWNLOAD_TICKET_MS, MEDIA_SERVED_MIMES, type HubToRunner, type MediaFrame, type MediaRequest } from './protocol'
+import { DOWNLOAD_TICKET_MS, MEDIA_SERVED_MIMES, SESSION_ID_RE, type HubToRunner, type MediaFrame, type MediaRequest } from './protocol'
 
 export const MEDIA_MAX_ACTIVE = 3
 export const MEDIA_PER_MINUTE = 60
@@ -156,7 +156,8 @@ export class MediaRelay {
     const state = this.consoleState(ws)
     if (msg.type === 'fetch_media' || msg.type === 'fetch_file') {
       const fail = (reason: string) => this.toConsole(ws, { type: 'media_error', reqId: msg.reqId, reason })
-      if (msg.sessionId !== sessionId) return fail('bad_request')
+      // A subagent chat (`<sid>.agent.<id>`) has no ref map of its own: no fetches from it.
+      if (!SESSION_ID_RE.test(sessionId) || msg.sessionId !== sessionId) return fail('bad_request')
       if (state.active.has(msg.reqId)) return fail('bad_request')
       if (msg.type === 'fetch_file') {
         // The ticket is spent whatever happens next: one ticket, one try.

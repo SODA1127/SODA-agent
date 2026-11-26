@@ -87,8 +87,11 @@ def work_state(statuses: Iterable[dict[str, Any]]) -> str:
         work = str(s.get("work") or "").lower()
         if work:
             words.append(work)
+        text = str(s.get("text") or "").strip().lower()
         if s.get("key") == "claude_code":
-            words.append(str(s.get("text") or "").strip().lower())
+            words.append(text)
+        if "trust this folder" in text:  # e.g. program_status "claude-code · trust this folder"
+            words.append("needs_trust")
     if any(w == "running" or w.startswith("running") for w in words):
         return "running"
     if "needs_trust" in words:
