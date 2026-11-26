@@ -109,7 +109,7 @@ export type RunnerMessage =
   | { type: 'hello'; version: string; remote?: RemoteState }
   | { type: 'status'; remote: RemoteState }
   | { type: 'sessions'; items: CmuxSessionItem[] }
-  | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean }
+  | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean; history?: HistoryPage }
   | { type: 'unavailable'; sessionId: string; reason: string }
   | { type: 'projects'; items: RepoProject[] }
   | { type: 'workspaces'; items: CmuxWorkspace[] }
@@ -137,6 +137,36 @@ export type HubToRunner =
   | { type: 'unsubscribe'; sessionId: string }
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
+  | { type: 'history'; reqId: string; sessionId: string; beforeSeq: number; limit: number }
+
+/** Page info of an older-history frame (runner → hub → the one console that asked). */
+export interface HistoryPage {
+  reqId: string
+  fromSeq: number
+  toSeq: number
+  hasMore: boolean
+  /** Last frame of the page. */
+  final: boolean
+  error?: string
+}
+
+export const HISTORY_MAX_LIMIT = 200
+export const HISTORY_MAX_SEQ = 1e12
+
+/** Console → hub on its stream socket: the page of lines before `beforeSeq`. */
+export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number } | null {
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isObj(v) || v.type !== 'history') return null
+  const { beforeSeq, limit } = v
+  if (!Number.isSafeInteger(beforeSeq) || (beforeSeq as number) < 1 || (beforeSeq as number) > HISTORY_MAX_SEQ) return null
+  if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > HISTORY_MAX_LIMIT) return null
+  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number }
+}
 
 /** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
 export type LiveMessage =
@@ -152,6 +182,7 @@ export type ConsoleMessage =
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+  | ({ type: 'history'; events: CmuxEvent[] } & Omit<HistoryPage, 'reqId'>)
 
 const enc = new TextEncoder()
 
@@ -460,6 +491,7 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
         cursor: v.cursor,
         ...(v.reset === true ? { reset: true } : {}),
         ...(v.backlog === true ? { backlog: true } : {}),
+        ...(v.history === true ? toHistory(v) : {}),
       }
     }
     case 'unavailable':
@@ -467,6 +499,20 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
       return { type: 'unavailable', sessionId: v.sessionId, reason: isStr(v.reason) ? v.reason.slice(0, 64) : 'unknown' }
     default:
       return null
+  }
+}
+
+function toHistory(v: Record<string, unknown>): { history?: HistoryPage } {
+  if (!isStr(v.reqId) || !isSeq(v.fromSeq) || !isSeq(v.toSeq) || typeof v.hasMore !== 'boolean') return {}
+  return {
+    history: {
+      reqId: v.reqId.slice(0, 64),
+      fromSeq: v.fromSeq,
+      toSeq: v.toSeq,
+      hasMore: v.hasMore,
+      final: v.final === true,
+      ...(isStr(v.error) ? { error: v.error.slice(0, 64) } : {}),
+    },
   }
 }
 
