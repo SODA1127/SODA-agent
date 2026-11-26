@@ -249,14 +249,23 @@ image/video paths (`p:<sha1(path)[:16]>`) in Read/Write/Edit `file_path`, Bash c
 - **Download** (step-up): `POST /api/cmux/sessions/:id/downloads {ref}` → a one-use 60 s ticket; then
   `fetch_file{reqId, sessionId, ref, ticket}` on the chat socket. Only the hub sets `stepUp: true` toward the runner.
   The original bytes, up to 100 MB; 500 MB per hour. Saving an image/video from the viewer is a download too.
-- **Runner checks** (`runner/sodarun/media.py`): ref in the map; no symlink; realpath under `roots`, the session cwd,
-  `/private/tmp` or `/private/var/folders`; a denylist on every path component (`.env*`, `*.pem`, `*.key`, `id_rsa*`,
-  `*secret*`, `*token*`, `credentials*`, `.git/`, `.ssh/`, `.aws/`, `.gnupg/`, `.config/gh|cmux|soda-console`,
-  `Library/Keychains`, `.claude.json`…) before anything is opened; a regular file (`O_NOFOLLOW`); previews also need
-  image/video magic bytes and ≤ 20 MB (image) / 100 MB (video). `remote.disabled` stops file reads (inline images in
-  the transcript still show). Audit: ref, mime or ext, size, sha256 prefix, result; never content or the path.
-- Limits: 3 transfers per chat socket at once, 60 starts a minute; 25 s without a runner frame ends a transfer in the
-  hub, 30 s in the console. Open transfers live in each socket's serialized attachment, so they survive hibernation.
+- **Where files may come from** (an allowlist, `runner/sodarun/media.py`): downloads only from `roots` in
+  `runner.json`; previews also from Claude's scratch `/private/tmp/claude-<uid>`, `~/Desktop` and
+  `~/Pictures/Screenshots`. `/`, the home folder and its ancestors never count, and the session cwd adds nothing.
+- **Runner checks**: the ref is in the map; no symlink in any component (`O_NOFOLLOW_ANY`); then on the open fd its
+  kernel path (`F_GETPATH`) is checked again against the allowlist and a name denylist on every component (`.env*`,
+  keys, `id_rsa*`, `*cred*`, `*secret*`, `*token*`, `*_history`, `.git-credentials`, `.pgpass`, `auth.json`, `oauth*`,
+  `cookies*`, `login data`, `*.db`, `*.sqlite*`, `*.keychain*`, `.git/`, `.ssh/`, `.aws/`, `.gnupg/`, `.config/`,
+  `.codex/`, `.gemini/`, `.m2/`, `.claude/projects/`…); a regular file with one link (no hardlinks); previews also need
+  image/video magic bytes and ≤ 20 MB (image) / 100 MB (video). ffmpeg reads the checked fd (`/dev/fd/N`); tool stderr
+  is never logged. `remote.disabled` refuses every download (viewing the transcript's own images stays). Audit: ref,
+  mime or ext, size, sha256 prefix, result; never content or the path.
+- **Flow control and limits**: at most 4 chunks past the last ack; the runner caps an ack at the last chunk sent and the
+  hub drops acks above the chunks it forwarded and cuts a runner that runs ahead. Per chat socket 3 at once and 60 a
+  minute; for the whole hub 6 at once and 120 a minute. 25 s without a runner frame ends a transfer in the hub, 30 s in
+  the console. Open transfers live in the `media` field of each socket's attachment, so they survive hibernation.
+- **Tickets** are bound to the login (sha256 of the session cookie, put on the stream socket by the worker), the session,
+  the ref and the step-up (cookie hash; a ticket never outlives it).
 
 ## PWA (home screen app)
 
