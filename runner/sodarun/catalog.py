@@ -354,11 +354,12 @@ class CatalogCache:
     clock: Any = time.monotonic
     _items: dict[str, tuple[float, list[Entry]]] = field(default_factory=dict)
 
-    def get(self, cwd: str | None) -> list[Entry]:
+    def get(self, cwd: str | None, *, fresh: bool = False) -> list[Entry]:
+        """``fresh``: scan again even inside the TTL (a console asked; the hub rate-limits that)."""
         key = cwd or ""
         now = self.clock()
         hit = self._items.get(key)
-        if hit and now - hit[0] < self.ttl:
+        if hit and not fresh and now - hit[0] < self.ttl:
             return hit[1]
         items = build_catalog(cwd, self.home)
         if len(self._items) > 64:  # forget the oldest folders

@@ -94,3 +94,23 @@ test('slash command while the session works: busy, then retry', async ({ page },
   await page.getByTestId('slash-retry').click()
   await expect(status).toHaveAttribute('data-status', 'sent')
 })
+
+test('catalog missed by the stream: / still opens the menu, then the full list arrives', async ({ page }, info) => {
+  await page.goto(`/cmux/${CMUX_WEB}?stepup=1&nocatalog=1`)
+  const box = page.getByRole('textbox', { name: '메시지' })
+  await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
+  await box.focus()
+  if (isMobile(info)) await keyboard(page, KEYBOARD)
+  await box.pressSequentially('／') // fullwidth slash (Korean iOS keyboard)
+  await expect(box).toHaveValue('/')
+  await expect(page.getByTestId('slash-menu')).toBeVisible()
+  await expect(page.getByTestId('slash-option').first()).toContainText('/clear')
+  await expect(page.getByTestId('slash-loading')).toBeVisible()
+  await shot(page, info, '64-slash-loading')
+  await expect(page.getByTestId('slash-loading')).toBeHidden()
+  await expect(page.getByTestId('slash-option').filter({ hasText: '/superpowers:brainstorming' })).toHaveCount(1)
+  if (isMobile(info)) {
+    const cb = (await page.getByTestId('composer').boundingBox())!
+    expect(Math.abs(cb.y + cb.height - (await visibleBottom(page)))).toBeLessThanOrEqual(2)
+  }
+})

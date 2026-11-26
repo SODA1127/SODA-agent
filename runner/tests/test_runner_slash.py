@@ -337,3 +337,71 @@ def test_hub_message_send_slash_is_parsed():
     assert m == msg("/compact")
     assert parse_hub_message(json.dumps(msg("/compact", "bad id!"))) is None
     assert parse_hub_message(json.dumps({**msg("/x"), "text": 3})) is None
+
+
+# ---- catalog delivery: on request and every 60 s ---------------------------------------
+
+def make_runner(tmp_path, home, monkeypatch):
+    from sodarun import client as client_mod
+    from sodarun.client import Runner, Subscription
+
+    monkeypatch.setenv("HOME", str(home))
+    cfg = RunnerConfig(
+        url="wss://x/r", token="t" * 40, roots=(str(tmp_path),), socket=tmp_path / "s.sock",
+        state_dir=tmp_path / "state", audit_log=tmp_path / "audit.jsonl", disable_file=tmp_path / "remote.disabled",
+    )
+    runner = Runner(cfg)
+    runner.sessions = [{"id": SID, "cwd": str(tmp_path / "proj"), "pidExists": True}]
+    sent = []
+
+    class WS:
+        async def send(self, text):
+            sent.append(json.loads(text))
+
+    runner.ws = WS()
+    return runner, sent, client_mod, Subscription
+
+
+def test_hub_catalog_request_gets_a_fresh_catalog(tmp_path, home, project, monkeypatch):
+    runner, sent, _mod, _sub = make_runner(tmp_path, home, monkeypatch)
+    assert parse_hub_message(json.dumps({"type": "catalog", "sessionId": SID})) == {"type": "catalog", "sessionId": SID}
+    assert parse_hub_message(json.dumps({"type": "catalog", "sessionId": "../x"})) is None
+
+    class Reader:
+        def __init__(self, frames):
+            self.frames = list(frames)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.frames:
+                raise StopAsyncIteration
+            return self.frames.pop(0)
+
+    async def go():
+        runner.control.catalog.get(str(tmp_path / "proj"))  # warm the cache
+        write(project / ".claude" / "commands" / "brand-new.md", "new")
+        await runner.read(Reader([json.dumps({"type": "catalog", "sessionId": SID}),
+                                  json.dumps({"type": "catalog", "sessionId": SID[:-1] + "9"})]))  # unknown: ignored
+        await asyncio.sleep(0.2)
+
+    asyncio.run(go())
+    assert [m["type"] for m in sent] == ["catalog"]
+    assert sent[0]["sessionId"] == SID
+    assert "brand-new" in {e["name"] for e in sent[0]["items"]}  # fresh: the 60 s cache was skipped
+
+
+def test_subscribed_sessions_get_the_catalog_again_periodically(tmp_path, home, project, monkeypatch):
+    runner, sent, mod, Subscription = make_runner(tmp_path, home, monkeypatch)
+    monkeypatch.setattr(mod, "CATALOG_RESEND_SECONDS", 0.05)
+    runner.subs[SID] = Subscription(SID, None)
+
+    async def go():
+        task = asyncio.create_task(runner.catalog_forever())
+        await asyncio.sleep(0.18)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())
+    assert len(sent) >= 2 and all(m["type"] == "catalog" and m["sessionId"] == SID for m in sent)

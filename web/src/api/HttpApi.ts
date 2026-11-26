@@ -84,6 +84,13 @@ export class HttpApi implements ConsoleApi {
     return true
   }
 
+  requestCmuxCatalog(sessionId: string): boolean {
+    const ws = this.streams.get(sessionId)
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    ws.send(JSON.stringify({ type: 'catalog_request' }))
+    return true
+  }
+
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
     return this.openSocket(
       '/api/cmux/live',

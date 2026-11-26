@@ -8,7 +8,8 @@ import type { SlashEntry } from '../../../api/types'
 import { CmuxScreen } from '../../../screens/CmuxScreen'
 import { forgetSeen, pendingStore } from '../../../state/pendingMessages'
 import { renderWithApp } from '../../../test/render'
-import { filterSlash, menuQuery, parseCommand } from './filter'
+import { BUILTIN_SLASH } from './builtins'
+import { filterSlash, menuQuery, normalizeSlash, parseCommand } from './filter'
 
 const E = (name: string, source: SlashEntry['source'] = 'user'): SlashEntry => ({ name, description: name, source })
 const CAT = [E('clear', 'builtin'), E('compact', 'builtin'), E('context', 'builtin'), E('caveman'), E('superpowers:brainstorming', 'plugin'), E('cloudflare:build-agent', 'plugin')]
@@ -22,6 +23,17 @@ describe('slash filter', () => {
     expect(menuQuery('hi /com')).toBeNull()
     expect(menuQuery(' /com')).toBeNull()
     expect(menuQuery('/a\nb')).toBeNull()
+    // `/` then spaces still opens it; so does the fullwidth slash of the Korean iOS keyboard.
+    expect(menuQuery('/ ')).toBe('')
+    expect(menuQuery('/  co')).toBe('co')
+    expect(menuQuery('\uff0f')).toBe('')
+    expect(menuQuery('\uff0fcom')).toBe('com')
+  })
+
+  it('normalizes a leading fullwidth slash only', () => {
+    expect(normalizeSlash('\uff0fcompact a\uff0fb')).toBe('/compact a\uff0fb')
+    expect(normalizeSlash('a\uff0fb')).toBe('a\uff0fb')
+    expect(normalizeSlash('/x')).toBe('/x')
   })
 
   it('ranks prefix, then part prefix, then substring, then fuzzy', () => {
@@ -156,6 +168,42 @@ describe('slash menu in the composer', () => {
     expect(box).toHaveValue('/tmp 폴더 지워도 돼?')
     await user.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(message).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/tmp 폴더 지워도 돼?'))
+  })
+
+  it('a fullwidth slash opens the menu and becomes /', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '\uff0fcomp')
+    expect(box).toHaveValue('/comp')
+    expect(options()[0]).toHaveTextContent('/compact')
+  })
+
+  it('without a catalog: built-ins at once, "불러오는 중", one request, then the full list', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, stepUpActive: true, cmuxNoCatalog: true })
+    const ask = vi.spyOn(api, 'requestCmuxCatalog')
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await screen.findAllByTestId('bubble-assistant')
+    await user.type(box, '/')
+    expect(options()).toHaveLength(BUILTIN_SLASH.length)
+    expect(screen.getByTestId('slash-loading')).toHaveTextContent('명령 목록 불러오는 중…')
+    expect(ask).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(options()).toHaveLength(MOCK_CATALOG.length))
+    expect(screen.queryByTestId('slash-loading')).toBeNull()
+    await user.type(box, 'c{Backspace}')
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('a built-in runs as a command even before the catalog arrives', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, stepUpActive: true, cmuxNoCatalog: true })
+    vi.spyOn(api, 'requestCmuxCatalog').mockReturnValue(false)
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '/clear')
+    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
   })
 
   it('a command cannot carry attachments', async () => {

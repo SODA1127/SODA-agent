@@ -46,6 +46,8 @@ PING_SECONDS = 30.0
 PONG_TIMEOUT_SECONDS = 75.0
 OPEN_TIMEOUT_SECONDS = 20.0
 PROJECTS_POLL_SECONDS = 30.0
+#: Subscribed sessions get their `/` menu again this often (the hub may have lost it).
+CATALOG_RESEND_SECONDS = 60.0
 
 
 def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
@@ -208,7 +210,8 @@ class Runner:
                 await ws.send(projects_frame(self.projects))
             if self.sidebar_items is not None:
                 await ws.send(workspaces_frame(self.sidebar_items))
-            tasks = [asyncio.create_task(c) for c in (self.read(ws), self.ping(ws), self.tail_forever())]
+            tasks = [asyncio.create_task(c) for c in (self.read(ws), self.ping(ws), self.tail_forever(),
+                                                              self.catalog_forever())]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
@@ -277,6 +280,9 @@ class Runner:
                 asyncio.create_task(self.run_command(msg))
             elif msg["type"] == "history":
                 asyncio.create_task(self.history(msg))
+            elif msg["type"] == "catalog":
+                if self.known(msg["sessionId"]):
+                    asyncio.create_task(self.send_catalog(msg["sessionId"], fresh=True))
             elif msg["type"] == "attach_chunk":
                 await self.run_attach(msg)  # in order, one at a time
             elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
@@ -357,12 +363,12 @@ class Runner:
         await self.send_catalog(session_id)
         await self.start(sub)
 
-    async def send_catalog(self, session_id: str) -> None:
-        """The session's slash commands and skills (cached per cwd for 60 s)."""
+    async def send_catalog(self, session_id: str, *, fresh: bool = False) -> None:
+        """The session's slash commands and skills (cached per cwd for 60 s unless ``fresh``)."""
         assert self.control is not None
         cwd = self.control.session_cwd(session_id)
         try:
-            items = await asyncio.to_thread(self.control.catalog.get, cwd)
+            items = await asyncio.to_thread(lambda: self.control.catalog.get(cwd, fresh=fresh))  # type: ignore[union-attr]
         except Exception as e:  # noqa: BLE001 - the menu is a nicety; the transcript matters
             log.warning("catalog scan failed: %s", type(e).__name__)
             return
@@ -391,6 +397,14 @@ class Runner:
         sub.tail = tail
         for frame in transcript_frames(sub.session_id, events, cursor, reset=reset, backlog=True):
             await self.send(frame)
+
+    async def catalog_forever(self) -> None:
+        """Every CATALOG_RESEND_SECONDS: the catalog of each subscribed session again. (After a
+        reconnect the hub subscribes again, and every subscribe sends one at once.)"""
+        while True:
+            await asyncio.sleep(CATALOG_RESEND_SECONDS)
+            for sid in list(self.subs):
+                await self.send_catalog(sid)
 
     async def tail_forever(self) -> None:
         while True:

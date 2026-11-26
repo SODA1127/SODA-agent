@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useApi } from '../../../api/ApiContext'
 import { ApiError, errorText } from '../../../api/ConsoleApi'
 import type { SlashEntry } from '../../../api/types'
 import { isStepUpCancelled, useStepUp } from '../../../state/StepUpContext'
-import { filterSlash, menuQuery, parseCommand, type SlashCommand } from './filter'
+import { BUILTIN_SLASH } from './builtins'
+import { filterSlash, menuQuery, normalizeSlash, parseCommand, type SlashCommand } from './filter'
 
 export type SlashStatus =
   | { kind: 'sending'; text: string }
@@ -13,6 +14,8 @@ export type SlashStatus =
 export type SlashOutcome = 'sent' | 'failed' | 'cancelled'
 
 const SENT_SHOWN_MS = 4000
+/** A console without a catalog asks for one at most this often (the hub limits it too). */
+const CATALOG_ASK_MS = 10_000
 export const SESSION_BUSY = '세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.'
 
 /**
@@ -43,15 +46,35 @@ export function useSlashCommands({
   const { guard } = useStepUp()
   const listId = useId()
   const query = menuQuery(text)
-  const items = useMemo(() => (query === null || !catalog ? [] : filterSlash(catalog, query)), [catalog, query])
+  // Until the session's catalog arrives (or if it never does), the built-ins are known here.
+  const entries = catalog ?? BUILTIN_SLASH
+  const loading = !catalog
+  const items = useMemo(() => (query === null ? [] : filterSlash(entries, query)), [entries, query])
+
+  // The Korean iOS keyboard can type `／`: the first one becomes `/`.
+  useLayoutEffect(() => {
+    const n = normalizeSlash(text)
+    if (n !== text) setText(n)
+  }, [text, setText])
+
+  // `/` typed and no catalog yet: ask the hub/runner for it (the chat may have missed it).
+  const asked = useRef(-Infinity)
+  const wantsMenu = query !== null
+  useEffect(() => {
+    if (!wantsMenu || catalog) return
+    const now = Date.now()
+    if (now - asked.current < CATALOG_ASK_MS) return
+    asked.current = now
+    api.requestCmuxCatalog(sessionId)
+  }, [wantsMenu, catalog, api, sessionId])
   const [dismissed, setDismissed] = useState<string | null>(null)
   const open = items.length > 0 && dismissed !== text
   const [sel, setSel] = useState({ q: '', i: 0 })
   const active = open && sel.q === query ? Math.min(sel.i, items.length - 1) : 0
   const command: SlashCommand | undefined = useMemo(() => {
-    const c = parseCommand(text, catalog)
+    const c = parseCommand(text, entries)
     return c && !c.problem && attachments > 0 ? { ...c, problem: '명령에는 첨부를 붙일 수 없어요' } : c
-  }, [text, catalog, attachments])
+  }, [text, entries, attachments])
   const [status, setStatus] = useState<SlashStatus | null>(null)
 
   useEffect(() => {
@@ -131,6 +154,7 @@ export function useSlashCommands({
   const optionId = (i: number) => `${listId}-opt-${i}`
   return {
     open,
+    loading,
     items,
     active,
     listId,

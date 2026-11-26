@@ -40,6 +40,7 @@ Hub → runner::
     {"type": "attach_chunk", "reqId", "uploadId", "index", "data"}   # data: base64, ≤ 512 KiB raw
     {"type": "attach_end", "reqId", "uploadId"}
     {"type": "attach_abort", "reqId", "uploadId"}
+    {"type": "catalog", "sessionId"}                   # answer with a fresh catalog frame
     {"type": "history", "reqId", "sessionId", "beforeSeq", "limit"}   # older lines → history_frames
     # (attachments.py; ``name`` is the user's file name and is never used or logged)
 
@@ -244,6 +245,9 @@ def parse_hub_message(raw: str | bytes) -> dict[str, Any] | None:
         return {"type": "pong"}
     if t in _COMMAND_FIELDS:
         return _parse_command(msg)
+    if t == "catalog":  # a console has no `/` menu for this session: send one now
+        sid = msg.get("sessionId")
+        return {"type": "catalog", "sessionId": sid} if isinstance(sid, str) and SESSION_ID_RE.match(sid) else None
     if t in ("subscribe", "unsubscribe"):
         sid = msg.get("sessionId")
         if not isinstance(sid, str) or not SESSION_ID_RE.match(sid):

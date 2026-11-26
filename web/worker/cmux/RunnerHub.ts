@@ -3,7 +3,8 @@
 //
 // Storage holds `lastSeen`, the sessions and projects lists, the runner's remote
 // state, open permission asks (`ask:<id>`, deleted when closed) and the last TOTP
-// step used. Transcript events stay in memory (last 500 per session) and are lost on
+// step used, and the newest `/` menu of up to 20 sessions (`catalog:<id>`: names and
+// descriptions only, replayed to new viewers after hibernation). Transcript events stay in memory (last 500 per session) and are lost on
 // hibernation or eviction; the hub then asks the runner for a backlog again.
 //
 // Remote control: `POST /command` forwards one write command to the runner with a
@@ -46,6 +47,8 @@ export const LIVE_TAG = 'live'
 export const ASK_TTL_MS = 135_000
 /** A history request the runner never answered is forgotten after this (the console retries). */
 export const HISTORY_TIMEOUT_MS = 20_000
+/** A chat socket may ask for the `/` menu at most this often. */
+export const CATALOG_REQUEST_MS = 10_000
 const MAX_OPEN_ASKS = 50
 const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   send_message: 30_000,
@@ -132,8 +135,11 @@ export class RunnerHub {
   private readonly ctx: HubState
   private readonly now: () => number
   private readonly buffers = new Map<string, EventBuffer>()
-  /** Last `/` menu per session (memory only; the runner sends it again on every subscribe). */
+  /** Last `/` menu per session. Also in storage (`catalog:<id>`, newest ids in `catalogOrder`), so it
+   *  survives hibernation; this map is the warm copy. */
   private readonly catalogs = new Map<string, SlashEntry[]>()
+  /** When each chat socket last asked for a catalog (rate limit; forgotten on hibernation). */
+  private readonly catalogAsked = new WeakMap<WebSocket, number>()
   private sessions: CmuxSessionItem[] | undefined
   private projects: RepoProject[] | undefined
   private workspaces: CmuxWorkspace[] | undefined
@@ -197,11 +203,17 @@ export class RunnerHub {
 
   // ---- older history --------------------------------------------------------
 
-  /** `{type:'history', beforeSeq, limit}` from a chat socket → the runner, with a reqId. */
-  private historyRequest(ws: WebSocket, tags: string[], text: string): void {
+  /** A message on a chat socket: an older page, or a missing `/` menu. */
+  private async consoleRequest(ws: WebSocket, tags: string[], text: string): Promise<void> {
     const session = tags.find((t) => t.startsWith('s:'))?.slice(2)
     const req = session ? parseConsoleStreamMessage(text) : null
     if (!session || !req) return
+    if (req.type === 'catalog_request') await this.catalogRequest(ws, session)
+    else this.historyRequest(ws, session, req)
+  }
+
+  /** `{type:'history', beforeSeq, limit}` from a chat socket → the runner, with a reqId. */
+  private historyRequest(ws: WebSocket, session: string, req: { beforeSeq: number; limit: number }): void {
     const now = this.now()
     for (const [id, r] of this.historyReqs) {
       if (now - r.at > HISTORY_TIMEOUT_MS) this.historyReqs.delete(id)
@@ -215,6 +227,48 @@ export class RunnerHub {
     const reqId = newReqId()
     this.historyReqs.set(reqId, { ws, at: now })
     this.toRunner(runner, { type: 'history', reqId, sessionId: session, beforeSeq: req.beforeSeq, limit: req.limit })
+  }
+
+  // ---- slash catalog ----------------------------------------------------------
+
+  /** `{type:'catalog_request'}`: the stored menu now (if any) and a fresh one from the runner. At most
+   *  one per CATALOG_REQUEST_MS per socket. */
+  private async catalogRequest(ws: WebSocket, sessionId: string): Promise<void> {
+    const now = this.now()
+    const last = this.catalogAsked.get(ws)
+    if (last !== undefined && now - last < CATALOG_REQUEST_MS) return
+    this.catalogAsked.set(ws, now)
+    const stored = await this.storedCatalog(sessionId)
+    if (stored) send(ws, { type: 'catalog', items: stored })
+    this.toRunnerIfOnline({ type: 'catalog', sessionId })
+  }
+
+  private async storedCatalog(sessionId: string): Promise<SlashEntry[] | undefined> {
+    const warm = this.catalogs.get(sessionId)
+    if (warm) return warm
+    const stored = await this.ctx.storage.get<SlashEntry[]>(catalogKey(sessionId))
+    if (stored) this.catalogs.set(sessionId, stored)
+    return stored
+  }
+
+  /** Keeps the newest catalog of a session; at most MAX_BUFFERED_SESSIONS sessions, oldest out. */
+  private async saveCatalog(sessionId: string, items: SlashEntry[]): Promise<void> {
+    this.catalogs.set(sessionId, items)
+    const order = ((await this.ctx.storage.get<string[]>('catalogOrder')) ?? []).filter((id) => id !== sessionId)
+    order.push(sessionId)
+    const gone = order.splice(0, Math.max(0, order.length - MAX_BUFFERED_SESSIONS))
+    await this.ctx.storage.put(catalogKey(sessionId), items)
+    await this.ctx.storage.put('catalogOrder', order)
+    for (const id of gone) {
+      this.catalogs.delete(id)
+      await this.ctx.storage.delete(catalogKey(id))
+    }
+  }
+
+  /** After hibernation the warm copy is gone: a new viewer gets the stored one. */
+  private async replayCatalog(ws: WebSocket, sessionId: string): Promise<void> {
+    const items = await this.storedCatalog(sessionId)
+    if (items && ws.readyState === OPEN) send(ws, { type: 'catalog', items })
   }
 
   /** A history frame goes only to the socket that asked; it never touches the live buffer. */
@@ -249,6 +303,7 @@ export class RunnerHub {
     send(ws, { type: 'runner', online: !!runner })
     const catalog = this.catalogs.get(sessionId)
     if (catalog) send(ws, { type: 'catalog', items: catalog })
+    else void this.replayCatalog(ws, sessionId)
     const buffer = this.buffers.get(sessionId)
     if (buffer) for (const frame of eventFrames(buffer.since(since))) sendRaw(ws, frame)
     const plan = planJoin({ viewersBefore, buffer: buffer?.info(), since })
@@ -276,7 +331,7 @@ export class RunnerHub {
     if (!tags.includes(RUNNER_TAG)) {
       // Consoles are view-only; pings are answered by the auto-response. A chat socket may ask
       // for an older page of its own session.
-      if (typeof message === 'string') this.historyRequest(ws, tags, message)
+      if (typeof message === 'string') await this.consoleRequest(ws, tags, message)
       return
     }
     if (typeof message !== 'string') return
@@ -330,14 +385,8 @@ export class RunnerHub {
         return
       }
       case 'catalog': {
-        const viewers = this.ctx.getWebSockets(sessionTag(msg.sessionId))
-        if (viewers.length === 0 && !this.buffers.has(msg.sessionId)) return
-        this.catalogs.set(msg.sessionId, msg.items)
-        for (const id of this.catalogs.keys()) {
-          if (this.catalogs.size <= MAX_BUFFERED_SESSIONS) break
-          if (id !== msg.sessionId && this.ctx.getWebSockets(sessionTag(id)).length === 0) this.catalogs.delete(id)
-        }
-        for (const v of viewers) send(v, { type: 'catalog', items: msg.items })
+        await this.saveCatalog(msg.sessionId, msg.items)
+        for (const v of this.ctx.getWebSockets(sessionTag(msg.sessionId))) send(v, { type: 'catalog', items: msg.items })
         return
       }
       case 'unavailable':
@@ -549,7 +598,7 @@ export class RunnerHub {
         if (this.buffers.size <= MAX_BUFFERED_SESSIONS) break
         if (id !== sessionId && this.ctx.getWebSockets(sessionTag(id)).length === 0) {
           this.buffers.delete(id)
-          this.catalogs.delete(id)
+          this.catalogs.delete(id) // still in storage
         }
       }
     }
@@ -580,6 +629,7 @@ export class RunnerHub {
 }
 
 const askKey = (askId: string) => `ask:${askId}`
+const catalogKey = (sessionId: string) => `catalog:${sessionId}`
 
 function newReqId(): string {
   const b = crypto.getRandomValues(new Uint8Array(12))

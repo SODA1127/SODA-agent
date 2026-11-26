@@ -206,6 +206,8 @@ export interface MockCmuxOptions {
   eventFirst?: boolean
   /** The next this many slash commands answer `busy`. */
   slashBusy?: number
+  /** Streams send no catalog on subscribe; only `catalog()` does (a console that missed it). */
+  noCatalog?: boolean
   /** The home session gets a long transcript (about 1 300 lines) for paging back through history. */
   longHistory?: boolean | 'sparse'
   /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
@@ -633,6 +635,12 @@ export class MockCmux {
     return { state, messageId }
   }
 
+  /** The runner's answer to a catalog request, after a short delay. */
+  catalog(sessionId: string, cb: (m: CmuxStreamMessage) => void): void {
+    if (!this.records.has(sessionId)) return
+    this.later(() => cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) }), Math.max(this.opts.latency, 600 / this.opts.speed))
+  }
+
   /** Like the runner: a known `/name`, one plain line, and only while the session is not running. */
   async sendSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
     await this.wait()
@@ -850,7 +858,7 @@ export class MockCmux {
         cb({ type: 'unavailable', reason: 'unknown_session' })
         return
       }
-      cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
+      if (!this.opts.noCatalog) cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
       rec.subs.add(sub)
       // Like the runner: no `since` → the last 200 lines only; older ones come with history().
       const from = since > 0 ? since : Math.max(0, rec.nextSeq - MOCK_BACKLOG_LINES)

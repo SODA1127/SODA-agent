@@ -93,6 +93,8 @@ export interface ConsoleApi {
    * on that stream as `{type:'history', …}` frames. False when the stream is not open.
    */
   requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean
+  /** Asks for the session's `/` menu on its open stream (it arrives as a `catalog` frame). False when no stream is open. */
+  requestCmuxCatalog(sessionId: string): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
   /** Types `/name args` into the session's terminal prompt (only while it is idle; `busy` otherwise). */
   sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>

@@ -174,6 +174,8 @@ export type HubToRunner =
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
   | { type: 'history'; reqId: string; sessionId: string; beforeSeq: number; limit: number }
+  /** A fresh `/` menu for this session (a console asked: it had none). */
+  | { type: 'catalog'; sessionId: string }
 
 /** Page info of an older-history frame (runner → hub → the one console that asked). */
 export interface HistoryPage {
@@ -189,14 +191,21 @@ export interface HistoryPage {
 export const HISTORY_MAX_LIMIT = 200
 export const HISTORY_MAX_SEQ = 1e12
 
-/** Console → hub on its stream socket: the page of lines before `beforeSeq`. */
-export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number } | null {
+/** Console → hub on its stream socket. */
+export type ConsoleStreamRequest =
+  /** The page of lines before `beforeSeq`. */
+  | { type: 'history'; beforeSeq: number; limit: number }
+  /** The console has no `/` menu for this session (rate-limited by the hub). */
+  | { type: 'catalog_request' }
+
+export function parseConsoleStreamMessage(text: string): ConsoleStreamRequest | null {
   let v: unknown
   try {
     v = JSON.parse(text)
   } catch {
     return null
   }
+  if (isObj(v) && v.type === 'catalog_request') return { type: 'catalog_request' }
   if (!isObj(v) || v.type !== 'history') return null
   const { beforeSeq, limit } = v
   if (!Number.isSafeInteger(beforeSeq) || (beforeSeq as number) < 1 || (beforeSeq as number) > HISTORY_MAX_SEQ) return null

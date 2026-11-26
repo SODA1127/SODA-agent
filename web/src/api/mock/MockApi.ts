@@ -56,6 +56,8 @@ export interface MockApiOptions {
   cmuxEventFirst?: boolean
   /** The next this many slash commands answer `busy`. */
   cmuxSlashBusy?: number
+  /** Chat streams send no `/` menu on subscribe (only when asked). */
+  cmuxNoCatalog?: boolean
   /** The home cmux session gets a long transcript (history paging). */
   cmuxLongHistory?: boolean | 'sparse'
   /** The next this many attachment uploads fail half way (`runner_error`). */
@@ -122,6 +124,7 @@ export class MockApi implements ConsoleApi {
       sendFailures: opts.cmuxSendFailures,
       eventFirst: opts.cmuxEventFirst,
       slashBusy: opts.cmuxSlashBusy,
+      noCatalog: opts.cmuxNoCatalog,
       longHistory: opts.cmuxLongHistory,
       attachFailures: opts.cmuxAttachFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
@@ -270,6 +273,13 @@ export class MockApi implements ConsoleApi {
       if (this.cmuxStreams.get(sessionId) === cb) this.cmuxStreams.delete(sessionId)
       stop()
     }
+  }
+
+  requestCmuxCatalog(sessionId: string): boolean {
+    const cb = this.cmuxStreams.get(sessionId)
+    if (!cb) return false
+    this.cmux.catalog(sessionId, (m) => this.cmuxStreams.get(sessionId) === cb && cb(m))
+    return true
   }
 
   requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
