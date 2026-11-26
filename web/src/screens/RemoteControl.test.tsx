@@ -85,6 +85,46 @@ describe('composer', () => {
     expect(screen.getAllByText('순서가 뒤집혀도')).toHaveLength(1)
   })
 
+  it('✕ on a failed bubble removes it at once; 되돌리기 brings it back; the toast leaves after 4 s', async () => {
+    const user = userEvent.setup()
+    chat({ cmuxSendFailures: 1, stepUpActive: true })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '지울 메시지')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(screen.getByTestId('bubble-pending')).toHaveAttribute('data-status', 'failed'))
+    expect(screen.getByTestId('pending-retry')).toBeInTheDocument() // retry stays
+    const x = screen.getByRole('button', { name: '실패한 메시지 지우기' })
+    await user.click(x)
+    expect(screen.queryByTestId('bubble-pending')).toBeNull()
+    expect(pendingStore.get(MOCK_CMUX_IDS.web)).toEqual([])
+    await user.click(screen.getByTestId('undo-dismiss'))
+    expect(screen.getByTestId('bubble-pending')).toHaveAttribute('data-status', 'failed')
+    expect(screen.queryByTestId('undo-toast')).toBeNull()
+    // Dismiss again and let the toast time out: it stays gone.
+    await user.click(screen.getByRole('button', { name: '실패한 메시지 지우기' }))
+    expect(screen.getByTestId('undo-toast')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('undo-toast')).toBeNull(), { timeout: 6000 })
+    expect(screen.queryByTestId('bubble-pending')).toBeNull()
+  })
+
+  it('a 전달 대기 bubble older than 10 min can be hidden locally; a fresh one cannot', async () => {
+    const user = userEvent.setup()
+    const old = pendingStore.add(MOCK_CMUX_IDS.web, '오래 기다리는 메시지')
+    pendingStore.update(MOCK_CMUX_IDS.web, old.localId, { status: 'queued', messageId: 'never', createdAt: Date.now() - 11 * 60_000 })
+    const fresh = pendingStore.add(MOCK_CMUX_IDS.web, '방금 보낸 메시지')
+    pendingStore.update(MOCK_CMUX_IDS.web, fresh.localId, { status: 'queued', messageId: 'never-2' })
+    chat()
+    await waitFor(() => expect(screen.getAllByTestId('bubble-pending')).toHaveLength(2))
+    const [first, second] = screen.getAllByTestId('bubble-pending')
+    expect(within(second).queryByTestId('pending-hide')).toBeNull()
+    expect(within(first).getByTestId('pending-hide')).toHaveTextContent('목록에서 지우기')
+    expect(within(first).getByTestId('pending-hide')).toHaveTextContent('이 기기에서만')
+    expect(within(first).queryByRole('button', { name: '실패한 메시지 지우기' })).toBeNull()
+    await user.click(within(first).getByTestId('pending-hide'))
+    expect(screen.getAllByTestId('bubble-pending')).toHaveLength(1)
+    expect(screen.getByTestId('bubble-pending')).toHaveTextContent('방금 보낸 메시지')
+  })
+
   it('a failed send shows 전송 실패 and retry sends it again (with step-up)', async () => {
     const user = userEvent.setup()
     chat({ cmuxSendFailures: 1 })
