@@ -9,6 +9,8 @@ const SID = '30e0516d-0000-4000-8000-000000000001'
 const SID2 = '30e0516d-0000-4000-8000-000000000002'
 
 const msg = (seq: number, sub = 0, text = `m${seq}`): CmuxEvent => ({ seq, sub, kind: 'message', role: 'assistant', text })
+const TASK = { id: 'toolu_01', kind: 'agent', description: 'Write tests', subagentType: 'general-purpose', startedAt: '2026-11-26T09:00:00Z', status: 'running' } as const
+const tasks = (seq: number, items: unknown[] = [TASK]) => ({ seq, sub: 1000, kind: 'tasks', items }) as CmuxEvent
 
 describe('EventBuffer', () => {
   it('keeps order, ignores duplicates and returns only new events', () => {
@@ -29,6 +31,17 @@ describe('EventBuffer', () => {
     small.merge(Array.from({ length: 50 }, (_, i) => msg(i + 1, 0, 'x'.repeat(100))))
     expect(small.byteSize).toBeLessThanOrEqual(2000)
     expect(small.info().lastSeq).toBe(50)
+  })
+
+  it('keeps the newest tasks snapshot after the trim drops it', () => {
+    const b = new EventBuffer(3)
+    b.merge([msg(1), tasks(1), tasks(0, [])]) // an older snapshot never wins
+    b.merge([msg(2), msg(3), msg(4)])
+    expect(b.info()).toMatchObject({ size: 3, firstSeq: 2 })
+    expect(b.since(0).map((e) => `${e.seq}.${e.sub}`)).toEqual(['1.1000', '2.0', '3.0', '4.0'])
+    expect(b.since(1).map((e) => e.seq)).toEqual([2, 3, 4]) // the viewer already has it
+    b.clear()
+    expect(b.since(0)).toEqual([])
   })
 
   it('clear drops everything including primed', () => {
@@ -128,6 +141,32 @@ describe('protocol', () => {
     )
     expect(titled).toMatchObject({ items: [{ title: '하네스 작업', workspaceRef: 'workspace:7' }, { id: SID2 }] })
     if (titled?.type === 'sessions') expect(titled.items[1]).not.toHaveProperty('title')
+  })
+
+  it('validates tasks snapshots', () => {
+    const parse = (items: unknown) =>
+      parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 5, events: [{ seq: 5, sub: 1000, kind: 'tasks', items }] }))
+    const done = { ...TASK, id: 'toolu_02', kind: 'bash', status: 'failed', endedAt: '2026-11-26T09:05:00Z', subagentType: undefined }
+    expect(parse([TASK, done])).toMatchObject({ events: [{ seq: 5, sub: 1000, kind: 'tasks', items: [TASK, { id: 'toolu_02', kind: 'bash', status: 'failed' }] }] })
+    const bad = [
+      { ...TASK, id: '../x' },
+      { ...TASK, kind: 'exec' },
+      { ...TASK, status: 'paused' },
+      { ...TASK, startedAt: 'yesterday' },
+      { ...TASK, description: 7 },
+      'nope',
+    ]
+    expect(parse(bad)).toMatchObject({ events: [{ kind: 'tasks', items: [] }] })
+    const long = parse([{ ...TASK, description: 'd'.repeat(500), subagentType: 's'.repeat(200), endedAt: 'never', prompt: 'p' }]) as {
+      events: { items: Record<string, unknown>[] }[]
+    }
+    const item = long.events[0].items[0]
+    expect(item.description).toHaveLength(120)
+    expect(item.subagentType).toHaveLength(64)
+    expect(item).not.toHaveProperty('endedAt')
+    expect(item).not.toHaveProperty('prompt')
+    expect((parse(Array.from({ length: 80 }, (_, i) => ({ ...TASK, id: `t${i}` }))) as { events: { items: unknown[] }[] }).events[0].items).toHaveLength(50)
+    expect(parse('x')).toMatchObject({ events: [] })
   })
 
   it('eventFrames splits large batches below the frame limit', () => {
@@ -245,6 +284,20 @@ describe('RunnerHub', () => {
     expect(other.messages()).toEqual([{ type: 'runner', online: true }])
     await hub.webSocketMessage(asWs(runner), transcript([msg(1, 0, 'new file')], { reset: true }))
     expect(a.messages().slice(-2)).toEqual([{ type: 'reset' }, { type: 'events', events: [msg(1, 0, 'new file')] }])
+  })
+
+  it('forwards tasks snapshots and serves the newest one to a later viewer', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1), tasks(1)], { backlog: true }))
+    await hub.webSocketMessage(asWs(runner), transcript([msg(2), tasks(2, [{ ...TASK, status: 'completed', endedAt: '2026-11-26T09:01:00Z' }])]))
+    expect(a.messages().slice(1).map((m) => (m.events as CmuxEvent[]).map((e) => e.kind))).toEqual([
+      ['message', 'tasks'],
+      ['message', 'tasks'],
+    ])
+    const b = view()
+    const served = b.messages()[1].events as CmuxEvent[]
+    expect(served.filter((e) => e.kind === 'tasks').map((e) => e.seq)).toEqual([1, 2])
   })
 
   it('a late viewer resumes from since', async () => {

@@ -17,9 +17,12 @@ const keyOf = (e: CmuxEvent) => `${e.seq}.${e.sub}`
 /**
  * Recent events of one session, in memory only (never written to storage).
  * Ordered by (seq, sub), duplicates ignored, capped by count and bytes.
+ * The newest `tasks` snapshot is kept even after the trim drops it, so a viewer served
+ * from the buffer still gets the background tasks panel.
  */
 export class EventBuffer {
   private events: CmuxEvent[] = []
+  private tasks: CmuxEvent | undefined
   private readonly keys = new Set<string>()
   private bytes = 0
   primed = false
@@ -41,6 +44,7 @@ export class EventBuffer {
       if (this.events.length >= this.maxEvents && order(e, this.events[0]) < 0) continue
       this.keys.add(k)
       added.push(e)
+      if (e.kind === 'tasks' && (!this.tasks || order(this.tasks, e) < 0)) this.tasks = e
       this.bytes += byteLength(JSON.stringify(e))
       const last = this.events[this.events.length - 1]
       if (!last || order(last, e) < 0) this.events.push(e)
@@ -55,7 +59,10 @@ export class EventBuffer {
 
   /** Events with seq greater than `since`. */
   since(since: number): CmuxEvent[] {
-    return this.events.filter((e) => e.seq > since)
+    const out = this.events.filter((e) => e.seq > since)
+    const t = this.tasks
+    if (t && t.seq > since && !this.keys.has(keyOf(t))) out.unshift(t)
+    return out
   }
 
   clear(): void {
@@ -63,6 +70,7 @@ export class EventBuffer {
     this.keys.clear()
     this.bytes = 0
     this.primed = false
+    this.tasks = undefined
   }
 
   info(): BufferInfo {
