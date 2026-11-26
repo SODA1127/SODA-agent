@@ -8,7 +8,7 @@ import type { SlashEntry } from '../../../api/types'
 import { CmuxScreen } from '../../../screens/CmuxScreen'
 import { forgetSeen, pendingStore } from '../../../state/pendingMessages'
 import { renderWithApp } from '../../../test/render'
-import { BUILTIN_SLASH } from './builtins'
+import { BLOCKED_SLASH, BUILTIN_SLASH } from './builtins'
 import { filterSlash, menuQuery, normalizeSlash, parseCommand } from './filter'
 
 const E = (name: string, source: SlashEntry['source'] = 'user'): SlashEntry => ({ name, description: name, source })
@@ -92,15 +92,17 @@ describe('slash menu in the composer', () => {
       expect.stringContaining('/compact'),
       expect.stringContaining('/cost'),
       expect.stringContaining('/context'),
+      expect.stringContaining('/config'),
       expect.stringContaining('/frontend:component'), // part prefix
+      expect.stringContaining('/doctor'), // fuzzy
       expect.stringContaining('/cloudflare:build-agent'), // fuzzy
     ])
     expect(options()[0]).toHaveTextContent('내장')
     await user.keyboard('{ArrowDown}{ArrowDown}')
     expect(options()[2]).toHaveAttribute('aria-selected', 'true')
-    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}') // wraps
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}') // wraps
     expect(options()[0]).toHaveAttribute('aria-selected', 'true')
-    await user.keyboard('{ArrowUp}{ArrowUp}{Enter}')
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{Enter}')
     expect(box).toHaveValue('/frontend:component ')
     expect(screen.queryByTestId('slash-menu')).toBeNull()
     expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
@@ -168,6 +170,16 @@ describe('slash menu in the composer', () => {
     expect(box).toHaveValue('/tmp 폴더 지워도 돼?')
     await user.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(message).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/tmp 폴더 지워도 돼?'))
+  })
+
+  it('built-ins: /status and friends are there, session-ending ones are not', () => {
+    const names = BUILTIN_SLASH.map((e) => e.name)
+    for (const n of ['status', 'cost', 'context', 'model', 'mcp', 'agents', 'permissions', 'memory', 'config', 'doctor', 'usage', 'hooks', 'ide', 'login']) {
+      expect(names).toContain(n)
+    }
+    for (const n of BLOCKED_SLASH) expect(names).not.toContain(n)
+    expect(BUILTIN_SLASH.find((e) => e.name === 'status')?.interactive).toBe(true)
+    expect(MOCK_CATALOG.some((e) => BLOCKED_SLASH.has(e.name))).toBe(false)
   })
 
   it('a fullwidth slash opens the menu and becomes /', async () => {

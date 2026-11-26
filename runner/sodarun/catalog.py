@@ -53,24 +53,37 @@ class Entry(TypedDict, total=False):
     hint: str
 
 
-#: Common built-ins. ``interactive``: with no arguments Claude Code opens a picker or a dialog
-#: (the runner still types them; the console says so).
+#: Claude Code built-ins (checked against code.claude.com/docs/en/commands). ``interactive``: opens a
+#: panel, picker or dialog in the terminal and writes nothing to the transcript, so ``send_slash``
+#: returns a snapshot of the screen. Commands that end the session or touch the terminal setup
+#: (:data:`BLOCKED_NAMES`) are never offered, whatever defines them.
 BUILTINS: tuple[Entry, ...] = (
     {"name": "clear", "description": "대화 기록을 지우고 새로 시작", "source": "builtin"},
     {"name": "compact", "description": "대화를 요약해 컨텍스트를 줄임 (뒤에 요약 지시를 붙일 수 있음)", "source": "builtin"},
+    {"name": "status", "description": "버전·모델·계정·연결 상태 보기", "source": "builtin", "interactive": True},
+    {"name": "usage", "description": "세션 비용과 요금제 사용량 보기", "source": "builtin", "interactive": True},
+    {"name": "cost", "description": "/usage와 같음: 세션 비용과 사용량", "source": "builtin", "interactive": True},
+    {"name": "context", "description": "컨텍스트 사용량을 격자로 보기", "source": "builtin", "interactive": True},
     {"name": "model", "description": "모델 바꾸기 (예: /model sonnet). 인자 없으면 선택 창", "source": "builtin",
      "interactive": True},
-    {"name": "cost", "description": "이 세션의 토큰 사용량과 비용", "source": "builtin"},
-    {"name": "context", "description": "컨텍스트 사용량 보기", "source": "builtin"},
-    {"name": "memory", "description": "메모리 파일(CLAUDE.md) 편집", "source": "builtin", "interactive": True},
+    {"name": "config", "description": "설정 화면 열기 (key=value로 바로 바꿀 수도 있음)", "source": "builtin",
+     "interactive": True},
+    {"name": "memory", "description": "메모리 파일(CLAUDE.md)과 자동 메모리 관리", "source": "builtin", "interactive": True},
+    {"name": "permissions", "description": "도구 권한 규칙 보기·바꾸기", "source": "builtin", "interactive": True},
+    {"name": "mcp", "description": "MCP 서버 연결 관리", "source": "builtin", "interactive": True},
+    {"name": "agents", "description": "서브에이전트 만들기·관리 안내", "source": "builtin"},
+    {"name": "hooks", "description": "훅 설정 보기", "source": "builtin", "interactive": True},
+    {"name": "ide", "description": "IDE 연동 관리와 상태", "source": "builtin", "interactive": True},
+    {"name": "doctor", "description": "설치·설정 점검 후 고칠 점 제안", "source": "builtin"},
+    {"name": "login", "description": "Anthropic 계정 로그인 (Mac에서 브라우저가 열림)", "source": "builtin", "interactive": True},
     {"name": "help", "description": "도움말과 명령 목록", "source": "builtin", "interactive": True},
-    {"name": "resume", "description": "이전 대화 이어서 하기 (선택 창)", "source": "builtin", "interactive": True},
-    {"name": "review", "description": "풀 리퀘스트 코드 리뷰", "source": "builtin"},
+    {"name": "resume", "description": "이전 대화 이어서 하기 (인자 없으면 선택 창)", "source": "builtin", "interactive": True},
+    {"name": "review", "description": "코드 리뷰 (/code-review의 별칭)", "source": "builtin"},
     {"name": "init", "description": "프로젝트를 살펴보고 CLAUDE.md 만들기", "source": "builtin"},
-    {"name": "agents", "description": "서브에이전트 관리 (설정 창)", "source": "builtin", "interactive": True},
-    {"name": "mcp", "description": "MCP 서버 연결 관리 (설정 창)", "source": "builtin", "interactive": True},
-    {"name": "permissions", "description": "도구 권한 규칙 보기·바꾸기 (설정 창)", "source": "builtin", "interactive": True},
 )
+
+#: Never offered or typed remotely: they end the session, change the terminal, or file reports.
+BLOCKED_NAMES = frozenset({"logout", "exit", "quit", "bug", "terminal-setup", "vim", "upgrade"})
 
 
 # ---- frontmatter -------------------------------------------------------------
@@ -340,7 +353,7 @@ def build_catalog(cwd: str | None, home: Path | None = None) -> list[Entry]:
     out: list[Entry] = []
     for group in groups:
         for e in group:
-            if e["name"] not in seen:
+            if e["name"] not in seen and e["name"] not in BLOCKED_NAMES:
                 seen.add(e["name"])
                 out.append(e)
     return _cap(out)
@@ -370,3 +383,6 @@ class CatalogCache:
 
     def names(self, cwd: str | None) -> set[str]:
         return {e["name"] for e in self.get(cwd)}
+
+    def entry(self, cwd: str | None, name: str) -> Entry | None:
+        return next((e for e in self.get(cwd) if e["name"] == name), None)
