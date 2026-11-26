@@ -156,7 +156,8 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
       messageId?: string
     }
   | { kind: 'tool_call'; id: string; name: string; input: string }
-  | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  /** `agentId`: an Agent call; its transcript opens as a sub-session. */
+  | { kind: 'tool_result'; id: string; ok: boolean; text: string; agentId?: string }
   /** Full snapshot of the session's background tasks; replaces the previous one. */
   | { kind: 'tasks'; items: CmuxTask[] }
 )
@@ -171,6 +172,8 @@ export interface CmuxTask {
   startedAt: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   endedAt?: string
+  /** A subagent: its transcript opens as the sub-session `<sessionId>.agent.<agentId>`. */
+  agentId?: string
 }
 
 export interface CmuxSession {

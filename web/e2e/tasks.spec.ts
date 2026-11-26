@@ -60,3 +60,41 @@ test('panel still shows when the stream starts past the snapshot (since > its se
   await expect(page.getByTestId('tasks-panel')).toContainText('백그라운드 작업 3개 실행 중')
 })
 
+
+for (const scheme of ['light', 'dark'] as const) {
+  test.describe(`subagent chat (${scheme})`, () => {
+    test.use({ colorScheme: scheme })
+
+    test('tap a running agent task: its chat opens read-only; back returns to the parent', async ({ page }, info) => {
+      await page.goto(`/cmux/${CMUX_LIVE}?speed=0.25`)
+      const panel = page.getByTestId('tasks-panel')
+      await expect(panel).toContainText('백그라운드 작업 3개 실행 중')
+      if (isMobile(info)) await page.getByTestId('tasks-toggle').click()
+      // Shells have no transcript: not tappable.
+      await expect(page.locator('[data-testid="task-row"][data-kind="bash"] [data-testid="task-open"]')).toHaveCount(0)
+      await page.getByTestId('task-row').filter({ hasText: '코드 리뷰' }).getByTestId('task-open').click()
+      await expect(page).toHaveURL(new RegExp(`/cmux/${CMUX_LIVE}/agent/a1c0de0000000c01$`))
+      await expect(page.getByTestId('subagent-title')).toHaveText('cmux 목록 화면 코드 리뷰')
+      await expect(page.getByTestId('subagent-chip')).toBeVisible()
+      await expect(page.getByTestId('subagent-status')).toHaveAttribute('data-status', 'running')
+      await expect(page.getByTestId('view-only-subagent')).toContainText('보기 전용 · 서브에이전트')
+      await expect(page.getByTestId('composer')).toHaveCount(0)
+      await expect(page.getByTestId('bubble-assistant').last()).toContainText('min-h-11')
+      await assertNoPageOverflow(page)
+      await assertNoHorizontalOverflow(page, info)
+      await shot(page, info, `52-cmux-subagent${scheme === 'dark' ? '-dark' : ''}`)
+      await page.getByRole('link', { name: '뒤로' }).click()
+      await expect(page).toHaveURL(new RegExp(`/cmux/${CMUX_LIVE}$`))
+      await expect(page.getByTestId('composer')).toBeVisible()
+      await expect(page.getByTestId('tasks-panel')).toBeVisible()
+    })
+  })
+}
+
+test('an Agent tool card opens the same subagent view', async ({ page }) => {
+  await page.goto(`/cmux/${CMUX_LIVE}?speed=0.25`)
+  await page.getByTestId('open-subagent').first().click()
+  await expect(page).toHaveURL(new RegExp(`/agent/a1c0de0000000e01$`))
+  await expect(page.getByTestId('subagent-title')).toHaveText('AppShell 탭 구성 조사')
+  await expect(page.getByTestId('subagent-status')).toHaveAttribute('data-status', 'completed')
+})
