@@ -69,7 +69,8 @@ def test_request_shape(post):
                                 "function": {"name": "shell", "arguments": json.dumps({"command": "ls"})}}]
     assert body["messages"][3] == {"role": "tool", "tool_call_id": "c1", "content": "a.txt"}
     assert body["messages"][4]["content"] == "thinking"
-    assert body["messages"][5] == {"role": "tool", "tool_call_id": "c2", "content": "boom"}
+    # ok=False has no field in the OpenAI format, so the text carries it.
+    assert body["messages"][5] == {"role": "tool", "tool_call_id": "c2", "content": "[error] boom"}
 
 
 def test_no_tools_and_no_key_omits_fields(post):
@@ -205,9 +206,16 @@ def test_for_backend_gemini(monkeypatch, post):
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
     p = OpenAICompatProvider.for_backend("gemini", "gemini-2.5-flash")
     assert p.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert p.max_context_tokens == 200_000  # cost cap, not the model's 1M window
     rec = post(_ok({"role": "assistant", "content": "x"}))
     p.complete([Message("user", "hi")], [])
     assert rec.calls[0]["headers"]["Authorization"] == "Bearer gk"
+
+
+def test_for_backend_gemini_context_override(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")
+    p = OpenAICompatProvider.for_backend("gemini", "g", max_context_tokens=500_000)
+    assert p.max_context_tokens == 500_000
 
 
 def test_for_backend_gemini_needs_key(monkeypatch):

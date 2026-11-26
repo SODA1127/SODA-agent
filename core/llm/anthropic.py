@@ -12,7 +12,10 @@ from core.llm.types import Completion, ContextOverflowError, LLMError, Message, 
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
-OVERFLOW_MARKER = "prompt is too long"
+OVERFLOW_MARKERS = (
+    "prompt is too long",
+    "input length and `max_tokens` exceed context limit",
+)
 EMPTY_TEXT = "(no content)"  # the API rejects empty assistant turns
 _FINISH = {"tool_use": "tool_calls", "max_tokens": "length"}
 
@@ -81,7 +84,7 @@ class AnthropicProvider:
         }
         status, body = http.post_json(ANTHROPIC_URL, payload, headers, self.timeout_s)
         if status != 200:
-            if status == 400 and OVERFLOW_MARKER in body.lower():
+            if status == 400 and any(k in body.lower() for k in OVERFLOW_MARKERS):
                 raise ContextOverflowError(f"HTTP 400: {body[:http.ERROR_PREVIEW_CHARS]}")
             raise http.http_error(status, body)
         return self._parse(http.parse_json(body))

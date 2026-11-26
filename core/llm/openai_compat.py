@@ -11,14 +11,19 @@ from core.llm.types import Completion, ContextOverflowError, LLMError, Message, 
 
 LM_STUDIO_BASE_URL = "http://localhost:1234/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_CONTEXT_TOKENS = 1_000_000
+# Gemini accepts ~1M tokens, but a full window per round is costly. Hand off
+# at 200k instead; pass max_context_tokens to raise it.
+GEMINI_CONTEXT_TOKENS = 200_000
+ERROR_PREFIX = "[error] "
 OVERFLOW_MARKERS = ("context", "maximum context", "too many tokens")
 _FINISH = {"stop": "stop", "tool_calls": "tool_calls", "function_call": "tool_calls", "length": "length"}
 
 
 def _to_wire(m: Message) -> dict:
     if m.role == "tool":
-        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.text}
+        # The OpenAI format has no error flag on tool results; mark it in the text.
+        text = m.text if m.ok else ERROR_PREFIX + m.text
+        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": text}
     if m.role == "assistant" and m.tool_calls:
         return {
             "role": "assistant",

@@ -154,9 +154,14 @@ def test_stop_reason_mapping(post, stop, expected):
     assert _provider().complete([Message("user", "hi")], []).finish == expected
 
 
-def test_context_overflow(post):
+@pytest.mark.parametrize("msg", [
+    "prompt is too long: 210000 tokens > 200000 maximum",
+    "input length and `max_tokens` exceed context limit: 197000 + 4096 > 200000, "
+    "decrease input length or `max_tokens` and try again",
+])
+def test_context_overflow(post, msg):
     post(FakeHTTPResponse(400, {"type": "error", "error": {
-        "type": "invalid_request_error", "message": "prompt is too long: 210000 tokens > 200000 maximum"}}))
+        "type": "invalid_request_error", "message": msg}}))
     with pytest.raises(ContextOverflowError):
         _provider().complete([Message("user", "hi")], [])
 
