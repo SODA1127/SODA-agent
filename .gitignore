@@ -15,3 +15,6 @@ jobs/.env.*
 
 # 제안 단계가 남기고 구현 단계가 읽는 후보 목록. 매일 덮어쓰는 임시 상태다.
 jobs/improvement/pending.json
+
+# 권한 게이트 감사 로그 등 실행 중 생기는 기록.
+logs/

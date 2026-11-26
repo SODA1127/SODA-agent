@@ -1,0 +1,20 @@
+# Permission overrides for core/tools/permission.py (PermissionGate).
+# This file holds comments only, so it changes nothing. Valid YAML (empty).
+#
+# Rules apply to shell commands only. Each entry is a Python regex, searched
+# anywhere in the command (re.search). Order, first match wins:
+#   built-in deny (sudo, rm -rf /, curl | sh, git push, ...)  -- cannot be lifted
+#   deny  >  ask  >  allow  >  profile default
+# An "allow" entry applies only to a simple command (no ; & | ` $( < > or
+# newline), so "^git status" cannot approve "git status; rm x".
+# ASK means: interactive CLI asks y/n; unattended runs (cron, workflow) deny.
+#
+# Example:
+#
+# deny:
+#   - '^make deploy\b'
+# ask:
+#   - '\bdocker\b'
+# allow:
+#   - '^pip install -e \.$'
+#   - '^git (status|log|diff)\b'

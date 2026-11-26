@@ -19,6 +19,7 @@ from core.agents.base import BaseAgent
 from core.agents.events import AgentEvent
 from core.llm.types import ContextOverflowError, LLMProvider, Message, ToolCall
 from core.tools.base import Tool, ToolContext, ToolResult, truncate_middle
+from core.tools.permission import AuthResult, Decision
 from core.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -31,9 +32,13 @@ REPEAT_WARNING = "[warning] Same call repeated {n} times. Try a different approa
 
 
 class PermissionGateLike(Protocol):
-    """What the loop needs from a gate. ``core.tools.permission.PermissionGate`` (Task 10)."""
+    """What the loop needs from a gate: ``core.tools.permission.PermissionGate``.
 
-    def authorize(self, call: ToolCall, tool: Tool) -> tuple[bool, str]: ...
+    ``authorize`` resolves ASK itself (through its pluggable asker) and returns
+    the final answer plus the policy decision, so the loop can report ASKs.
+    """
+
+    def authorize(self, call: ToolCall, tool: Tool) -> AuthResult: ...
 
 
 @dataclass
@@ -254,11 +259,16 @@ class ToolLoopAgent(BaseAgent):
         if tool is None:
             names = ", ".join(self.registry.names()) or "(none)"
             return ToolResult(False, f"unknown tool: {call.name}. Available tools: {names}")
-        # Phase 3 hook (Task 10): the permission gate decides before anything runs.
-        # Task 10 also emits ``permission_ask`` here when the decision was ASK.
-        allowed, reason = self._authorize(call, tool)
-        if not allowed:
-            return ToolResult(False, f"permission denied: {reason}")
+        # The permission gate decides before anything runs.
+        auth = self._authorize(call, tool)
+        if auth.decision is Decision.ASK:
+            # Sent after the asker answered: the asker (console, ACP
+            # session/request_permission) is what talks to the user; this event
+            # tells subscribers what was asked and what the answer was.
+            self._emit("permission_ask", {"id": call.id, "name": call.name, "args": call.args,
+                                          "reason": auth.reason, "allowed": auth.allowed})
+        if not auth.allowed:
+            return ToolResult(False, f"permission denied: {auth.reason}")
         args = call.args if isinstance(call.args, dict) else {}
         try:
             return tool.run(args, self.ctx)
@@ -266,15 +276,17 @@ class ToolLoopAgent(BaseAgent):
             text = f"{call.name} error: {type(e).__name__}: {e}"
             return ToolResult(False, truncate_middle(text, self.ctx.max_result_bytes))
 
-    def _authorize(self, call: ToolCall, tool: Tool) -> tuple[bool, str]:
+    def _authorize(self, call: ToolCall, tool: Tool) -> AuthResult:
         if self.gate is None:
-            return True, ""
+            return AuthResult(True, "", Decision.ALLOW)
         try:
-            allowed, reason = self.gate.authorize(call, tool)
+            auth = self.gate.authorize(call, tool)
+            if not isinstance(auth, AuthResult):
+                raise TypeError(f"gate returned {type(auth).__name__}, not AuthResult")
         except Exception as e:  # noqa: BLE001 — a broken gate denies, never allows
             logger.warning("[%s] permission gate failed: %s", self.name, e)
-            return False, f"permission check failed: {type(e).__name__}: {e}"
-        return bool(allowed), str(reason)
+            return AuthResult(False, f"permission check failed: {type(e).__name__}: {e}", Decision.DENY)
+        return auth
 
     def _with_repeat_warning(self, state: RunState, call: ToolCall, result: ToolResult) -> ToolResult:
         key = _call_key(call)

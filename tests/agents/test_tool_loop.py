@@ -8,6 +8,7 @@ from core.agents.tool_loop import CONTINUE_PROMPT, RunState
 from core.llm.types import Completion, ContextOverflowError, LLMError, Message, ToolCall
 from core.tools.base import Tool, ToolContext, ToolResult
 from core.tools.registry import ToolRegistry, default_registry
+from core.tools.permission import AuthResult, Decision
 from tests.fakes import ScriptedProvider
 
 
@@ -391,7 +392,7 @@ def test_gate_denies_and_loop_continues(tmp_path):
     class Gate:
         def authorize(self, c, tool):
             assert tool is echo
-            return (c.args.get("x") != "bad", "not allowed")
+            return AuthResult(c.args.get("x") != "bad", "not allowed", Decision.DENY)
 
     agent, _, _ = make([tools_turn(call("c1", x="bad"), call("c2", x="good")), final()], echo,
                        tmp_path=tmp_path, gate=Gate())
@@ -423,7 +424,7 @@ def test_gate_not_consulted_for_unknown_tool(tmp_path):
     class Gate:
         def authorize(self, c, tool):
             seen.append(c.name)
-            return True, ""
+            return AuthResult(True, "", Decision.ALLOW)
 
     agent, _, _ = make([tools_turn(call("c1", "nope")), final()], tmp_path=tmp_path, gate=Gate())
     agent.run("t", "s")

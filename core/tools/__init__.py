@@ -6,11 +6,15 @@ from __future__ import annotations
 
 from core.tools.base import MAX_RESULT_BYTES, Tool, ToolContext, ToolResult, truncate_middle
 from core.tools.paths import PathEscapeError, resolve_in_workspace
+from core.tools.permission import AuthResult, Decision, PermissionGate
 from core.tools.registry import ToolRegistry, default_registry
 
 __all__ = [
+    "AuthResult",
+    "Decision",
     "MAX_RESULT_BYTES",
     "PathEscapeError",
+    "PermissionGate",
     "Tool",
     "ToolContext",
     "ToolRegistry",
