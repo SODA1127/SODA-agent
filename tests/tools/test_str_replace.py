@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
+from core.tools import str_replace as sr_mod
 from core.tools.base import ToolContext
 from core.tools.str_replace import (
     HINT_SCAN_LINES,
@@ -51,7 +54,7 @@ def test_zero_matches_gives_whitespace_insensitive_hint(ctx: ToolContext):
     r = run(ctx, path="a.py", old_str="if x == 1:", new_str="if x == 2:")
     assert not r.ok
     assert "not found" in r.text
-    assert "2" in r.text.split("not found", 1)[1]  # hint line number
+    assert "at lines 2;" in r.text
     assert f.read_text() == "x = 1\nif  x  ==  1:\n    pass\n"
 
 
@@ -123,3 +126,40 @@ def test_preserves_crlf(ctx: ToolContext):
 def test_binary_rejected(ctx: ToolContext):
     (ctx.cwd / "b.bin").write_bytes(b"a\x00b")
     assert not run(ctx, path="b.bin", old_str="a", new_str="c").ok
+
+
+def test_preserves_file_mode(ctx: ToolContext):
+    f = ctx.cwd / "run.sh"
+    f.write_text("echo a\n")
+    f.chmod(0o751)
+    assert run(ctx, path="run.sh", old_str="a", new_str="b").ok
+    assert stat.S_IMODE(f.stat().st_mode) == 0o751
+    assert f.read_text() == "echo b\n"
+
+
+def test_write_is_atomic(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    f = ctx.cwd / "a.txt"
+    f.write_text("old\n")
+
+    def fail(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sr_mod.os, "replace", fail)
+    r = run(ctx, path="a.txt", old_str="old", new_str="new")
+    assert not r.ok
+    assert f.read_text() == "old\n"
+    assert sorted(os.listdir(ctx.cwd)) == ["a.txt"]  # no temp file left
+
+
+def test_crlf_hint(ctx: ToolContext):
+    (ctx.cwd / "w.txt").write_bytes(b"a\r\nb\r\n")
+    r = run(ctx, path="w.txt", old_str="a\nb", new_str="c")
+    assert not r.ok
+    assert "CRLF" in r.text
+
+
+def test_no_crlf_hint_for_lf_file(ctx: ToolContext):
+    (ctx.cwd / "u.txt").write_text("a\nb\n")
+    r = run(ctx, path="u.txt", old_str="a\nc", new_str="x")
+    assert not r.ok
+    assert "CRLF" not in r.text

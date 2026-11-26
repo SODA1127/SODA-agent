@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import difflib
+import os
+import stat
+import tempfile
+from pathlib import Path
 
 from core.tools.base import Tool, ToolContext, ToolResult, truncate_middle
 from core.tools.paths import MAX_FILE_BYTES, PathEscapeError, resolve_in_workspace
@@ -50,6 +54,28 @@ def _diff(before: str, after: str, path: str, created: bool) -> str:
     return truncate_middle(text.rstrip("\n"), MAX_DIFF_BYTES)
 
 
+def _atomic_write(target: Path, data: bytes) -> None:
+    """Write via a temp file in the same directory + os.replace.
+
+    Readers never see a half-written file. The original file mode is kept.
+    """
+    mode = stat.S_IMODE(target.stat().st_mode)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _fmt_lines(nums: list[int]) -> str:
     shown = ", ".join(str(n) for n in nums[:MAX_LISTED_MATCHES])
     return shown + (", ..." if len(nums) > MAX_LISTED_MATCHES else "")
@@ -93,7 +119,8 @@ class StrReplaceTool(Tool):
             if old_str != "":
                 return ToolResult(False, f"str_replace: file not found: {path} (use old_str='' to create it)")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(new_str.encode("utf-8"))
+            with open(target, "xb") as fh:  # new file: normal umask mode
+                fh.write(new_str.encode("utf-8"))
             return ToolResult(True, f"created {path}\n" + _diff("", new_str, path, created=True))
 
         if not target.is_file():
@@ -119,6 +146,8 @@ class StrReplaceTool(Tool):
             msg = f"str_replace: old_str not found in {path}."
             if hints:
                 msg += f" Similar text (ignoring whitespace) at lines {_fmt_lines(hints)}; re-read the file and copy it exactly."
+            if "\r\n" in content and "\n" in old_str and "\r\n" not in old_str:
+                msg += " Note: the file uses CRLF line endings; old_str uses LF (\\n) without \\r."
             return ToolResult(False, msg)
         if len(matches) > 1:
             return ToolResult(
@@ -128,5 +157,8 @@ class StrReplaceTool(Tool):
             )
 
         updated = content.replace(old_str, new_str, 1)
-        target.write_bytes(updated.encode("utf-8"))
+        try:
+            _atomic_write(target, updated.encode("utf-8"))
+        except OSError as e:
+            return ToolResult(False, f"str_replace: write failed, file unchanged: {e}")
         return ToolResult(True, _diff(content, updated, path, created=False))
