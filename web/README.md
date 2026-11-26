@@ -5,8 +5,10 @@ React 18 + Vite + Tailwind, served by one Cloudflare Worker (`soda-console`) tha
 Design: `../docs/plans/2026-11-26-web-console-design.md`.
 
 Sprint screens run on `MockApi` for now (seeded projects and five scripted scenarios).
-The **cmux** tab is real in deploy builds: it shows the Claude Code sessions that cmux runs on the Mac, view-only,
-through Worker → `RunnerHub` Durable Object ← `soda-runner` (see "cmux session viewer" below).
+The **cmux** tab and the **projects** list are real in deploy builds: they show the Claude Code sessions that cmux runs
+on the Mac and the git repos under the runner's roots, through Worker → `RunnerHub` Durable Object ← `soda-runner`
+(see "cmux session viewer" and "Remote control" below). Writes (send a message, new session, new project, approve a
+permission) need a TOTP step-up.
 
 ## Run
 
@@ -23,6 +25,9 @@ URL options (mock mode):
 - `?mock=1` forces MockApi for everything.
 - `?cmux=mock|http` picks the cmux backend (deploy builds default to `http`, dev and e2e builds to `mock`).
 - `?runner=offline` shows the mock cmux runner as offline.
+- `?stepup=1` starts with the mock step-up done; otherwise the code modal opens on the first write. Any 6 digits pass
+  once; `000000` is wrong.
+- `?ask=1` raises a mock cmux permission ask; `?remote=off` acts as if the Mac had `remote.disabled`.
 - New sprint → "mock 시나리오" picks one of: success, retry, permission ask, cancel, handoff.
 - Settings → "연결 끊김 시뮬레이션" drops all streams for 4 s (disconnect banner + resume with `since`).
 
@@ -58,6 +63,13 @@ openssl rand -base64 48 | npx wrangler secret put SESSION_SECRET
 # 3. soda-runner token (>= 32 chars). runner/install.sh writes it to ~/.config/soda-console/runner.json (600).
 python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.config/soda-console/runner.json")))["token"])' \
   | npx wrangler secret put RUNNER_TOKEN
+
+# 4. TOTP step-up key for write actions. Makes ~/.config/soda-console/totp.json (600) and a QR PNG for the
+#    authenticator app (issuer SODA, account console). Refuses to overwrite without --force.
+npm run totp-setup -- ~/Desktop/soda-totp.png
+node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).secret)' \
+  ~/.config/soda-console/totp.json | npx wrangler secret put TOTP_SECRET
+rm ~/Desktop/soda-totp.png        # after scanning: the PNG shows the secret
 ```
 
 Then:
@@ -70,7 +82,16 @@ npm run deploy   # npm run build && wrangler deploy
 rate limit `LOGIN_LIMITER` (5 requests / 60 s per IP on `POST /api/login`),
 Durable Object `RUNNER_HUB` → class `RunnerHub` (migration `v1`, SQLite-backed).
 
-Secrets: `CONSOLE_PASSWORD_HASH`, `SESSION_SECRET`, `RUNNER_TOKEN`.
+Secrets: `CONSOLE_PASSWORD_HASH`, `SESSION_SECRET`, `RUNNER_TOKEN`, `TOTP_SECRET`.
+The step-up cookie key is derived from `SESSION_SECRET` (HMAC with a fixed label), so there is no extra secret for it.
+
+After pulling runner changes, **re-run the installer** so launchd runs the new code (the config and its token are kept;
+an old `{url, token}` file gets the default `roots`):
+
+```bash
+../runner/install.sh             # copies sodarun/ and soda-hook to ~/.local/share/soda-runner/app, restarts com.soda.runner
+tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" and "projects changed: N"
+```
 
 ## Auth routes
 
@@ -79,8 +100,20 @@ Secrets: `CONSOLE_PASSWORD_HASH`, `SESSION_SECRET`, `RUNNER_TOKEN`.
 | `POST /api/login {password}` | 200 + `soda_session` cookie (HttpOnly, Secure, SameSite=Strict, 30 days) · 401 wrong password · 429 rate limit |
 | `POST /api/logout` | clears the cookie |
 | `GET /api/session` | `{authenticated}` |
-| `GET /api/cmux/sessions` | `{runnerOnline, lastSeen, items}` (cookie) |
+| `GET /api/cmux/sessions` | `{runnerOnline, lastSeen, items, remote}` (cookie) |
 | `WS /api/cmux/sessions/:id/stream?since=` | chat events of one session (cookie, same Origin required) |
+| `WS /api/cmux/live` | runner state + every open permission ask on connect, then updates (cookie, same Origin) |
+| `GET /api/projects` | `{runnerOnline, items:[{name, path, branch, dirty, lastCommitAt, sessions}], remote}` (cookie) |
+| `GET /api/stepup` | `{configured, active, expiresAt}` |
+| `POST /api/stepup {code}` | TOTP (SHA-1, 30 s, 6 digits, ±1 step) → `soda_stepup` cookie (HttpOnly, Secure, SameSite=Strict, 15 min, bound to the session). A reused step → 401 `code_reused`; 5 tries / 60 s per IP (`LOGIN_LIMITER`) |
+| `POST /api/stepup {lock:true}` | clears the step-up cookie ("지금 잠금") |
+| `POST /api/projects {name, description?, initPrompt?}` | write: `git init -b main` under the first root, README, first commit; `initPrompt` starts a session |
+| `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |
+| `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message` (16 KiB max) |
+| `POST /api/cmux/permissions/:askId {decision}` | write: answer a permission ask (`allow`/`deny`) |
+
+Writes need the session cookie, a valid step-up cookie (else 401 `stepup_required`) and the same origin (`Origin`, or
+`Sec-Fetch-Site: same-origin`; else 403).
 | `GET /runner/connect` | runner WebSocket; `Authorization: Bearer <RUNNER_TOKEN>`, 401 before upgrade (no cookie) |
 | other `/api/*` | 401 without a session |
 | any other path | SPA (signed out → `/login`) |
@@ -110,6 +143,30 @@ tail -f ~/Library/Logs/soda-runner.log
 
 Local end-to-end: put `RUNNER_TOKEN` in `.dev.vars`, `npm run worker:dev`, and point a runner config at
 `ws://localhost:8787/runner/connect` with the same token.
+
+## Remote control
+
+```
+console ─POST + step-up─▶ Worker ─▶ RunnerHub ─{type, reqId, …}─▶ soda-runner ─▶ cmux / git
+soda-hook ─unix socket─▶ soda-runner ─permission_ask─▶ RunnerHub ─WS /api/cmux/live─▶ PermissionSheet
+```
+
+The runner does not trust the Worker. It checks every write again (`runner/sodarun/remote.py`):
+
+- paths must resolve (`realpath`) inside `roots` from `runner.json` (default `["~/Documents/git"]`); `..` and symlinks
+  that leave the root are refused. New project names match `^[a-z0-9][a-z0-9._-]{0,63}$`.
+- `touch ~/.config/soda-console/remote.disabled` refuses every write (viewing stays). Settings shows the state.
+- Every command goes to `~/Library/Logs/soda-runner-audit.jsonl` (600, redacted).
+- Sessions open with `cmux new-workspace --name <name> --cwd <path> --command <launcher>`. The launcher
+  (`~/.config/soda-console/remote/launch/<uuid>/run.sh`, 700) reads the prompt from a 600 file, deletes it, and runs
+  `claude --session-id <uuid> --settings ~/.config/soda-console/remote/claude-settings.json -n <name> -- <prompt>`.
+  User text never becomes shell text. The console knows the session id at once and opens `/cmux/<uuid>`.
+- Remote sessions get one `PermissionRequest` hook (exec form, `timeout` 135 s, `onFailure: block`) that runs
+  `soda-hook`. It asks the runner on `~/.config/soda-console/runner.sock` (600 in a 700 folder; the peer uid is checked
+  with `LOCAL_PEERCRED`) and waits. No answer in 120 s, a dropped hub link, a socket error or a crash → deny.
+  `~/.claude/settings.json` is never changed.
+- Known limit: a folder Claude Code has never trusted shows its trust prompt first (new projects always do). Answer it
+  once in cmux on the Mac; the console shows the session as "시작하는 중" until then.
 
 ## PWA (home screen app)
 

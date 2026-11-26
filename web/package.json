@@ -18,7 +18,8 @@
     "worker:dev": "npm run build && wrangler dev",
     "hash-password": "node scripts/hash-password.mjs",
     "icons": "node scripts/icons/render-icons.mjs",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && wrangler deploy",
+    "totp-setup": "node scripts/totp-setup.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.104.5",
@@ -39,6 +40,7 @@
     "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "5.2.0",
     "jsdom": "29.1.1",
+    "qrcode": "1.5.4",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "vite": "7.3.7",
