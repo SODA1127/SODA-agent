@@ -106,6 +106,32 @@ export type ConnectionStatus = 'connecting' | 'open' | 'closed'
 // ---- cmux session viewer (view-only) ----------------------------------------
 // Wire format: web/worker/cmux/protocol.ts and runner/sodarun/protocol.py.
 
+// ---- attachments (console → session cwd/.soda-attachments) ------------------------------
+
+export const ATTACH_CHUNK_BYTES = 512 * 1024
+export const ATTACH_MAX_FILES = 4
+export const ATTACH_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+export const ATTACH_VIDEO_MAX_BYTES = 200 * 1024 * 1024
+export const ATTACH_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'video/mp4', 'video/quicktime'] as const
+
+export interface AttachmentBegin {
+  uploadId: string
+  /** Only for the runner's eyes; it is never used in a path or logged. */
+  name: string
+  mime: string
+  size: number
+  sha256: string
+}
+
+/** What the runner stored: paths relative to the session cwd. */
+export interface AttachmentStored {
+  kind: 'image' | 'video'
+  /** The image (HEIC already as JPEG), or a video's frames. */
+  files: string[]
+  /** A video's original. */
+  original?: string
+}
+
 /** `--from` the runner passes to `cmux agent message` (runner/sodarun/remote.py MESSAGE_FROM). */
 export const CONSOLE_SENDER = 'SODA 콘솔'
 
@@ -144,6 +170,8 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
       /** The tool call it belongs to. */
       toolId?: string
     }
+  /** Full snapshot of the session's background tasks; replaces the previous one. */
+  | { kind: 'tasks'; items: CmuxTask[] }
 )
 
 /** Runner → console media frames (answer to a `fetch_media` on the stream socket). */
@@ -165,6 +193,18 @@ export interface FetchMediaOptions {
   variant?: 'poster'
   onProgress?: (received: number, total: number) => void
   signal?: AbortSignal
+}
+
+/** A background subagent, shell or workflow of a cmux session (runner/sodarun/tasks.py). */
+export interface CmuxTask {
+  id: string
+  kind: 'agent' | 'bash' | 'workflow'
+  /** Redacted on the Mac, at most 120 characters. */
+  description: string
+  subagentType?: string
+  startedAt: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  endedAt?: string
 }
 
 export interface CmuxSession {
@@ -194,12 +234,37 @@ export interface CmuxSessionList {
   remote?: RemoteState
 }
 
+/** One entry of a session's `/` menu: a Claude Code built-in, skill or command (runner/sodarun/catalog.py). */
+export interface SlashEntry {
+  /** Without the leading `/`, e.g. `compact` or `superpowers:brainstorming`. */
+  name: string
+  description: string
+  source: 'builtin' | 'user' | 'project' | 'plugin'
+  /** Opens a picker or dialog in Claude Code when sent without arguments. */
+  interactive?: boolean
+  /** `argument-hint` from the frontmatter. */
+  hint?: string
+}
+
+/** A slash command is one line of at most this many UTF-8 bytes. */
+export const MAX_SLASH_BYTES = 2048
+
+/** Answer to `POST /api/cmux/sessions/:id/slash`. */
+export interface SentCmuxSlash {
+  command?: string
+  /** The runner saw the prompt clear within 2 s. */
+  confirmed?: boolean
+}
+
 /** Frames on `WS /api/cmux/sessions/:id/stream`. */
 export type CmuxStreamMessage =
   | { type: 'runner'; online: boolean }
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+  | { type: 'catalog'; items: SlashEntry[] }
+  /** An older page, asked for with `requestCmuxHistory` (only this socket gets it). */
+  | { type: 'history'; events: CmuxEvent[]; fromSeq: number; toSeq: number; hasMore: boolean; final: boolean; error?: string }
 
 // ---- remote control (step-up required for writes) ------------------------------------
 

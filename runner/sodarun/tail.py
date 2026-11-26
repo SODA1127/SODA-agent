@@ -3,6 +3,9 @@
 Line numbers are 1-based and count complete lines (ending in ``\\n``) only. A
 partial last line is left for the next poll. When the file shrinks or is
 replaced (another inode), the tail starts over and reports ``reset``.
+
+An optional ``observer`` sees every complete line once per pass, in order: ``reset()`` when a
+read starts from the top of the file, then ``feed_raw(raw)`` per line (``tasks.TaskTracker``).
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import os
 from collections import deque
 from pathlib import Path
+from typing import Protocol
 
 DEFAULT_BACKLOG_LINES = 200
 MAX_BACKLOG_LINES = 2000
@@ -17,9 +21,15 @@ MAX_BACKLOG_LINES = 2000
 Line = tuple[int, bytes]
 
 
+class LineObserver(Protocol):
+    def reset(self) -> None: ...
+    def feed_raw(self, raw: bytes) -> bool: ...
+
+
 class TranscriptTail:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, observer: LineObserver | None = None) -> None:
         self.path = path
+        self.observer = observer
         self.identity: tuple[int, int] | None = None
         self.offset = 0  # bytes up to the end of the last complete line read
         self.lines = 0  # complete lines read so far
@@ -36,12 +46,16 @@ class TranscriptTail:
         keep: deque[Line] = deque(maxlen=last_n if since is None else max_lines)
         n = 0
         offset = 0
+        if self.observer:
+            self.observer.reset()
         with open(self.path, "rb") as f:
             for raw in f:
                 if not raw.endswith(b"\n"):
                     break  # partial last line
                 n += 1
                 offset += len(raw)
+                if self.observer:
+                    self.observer.feed_raw(raw[:-1])
                 if since is None or n > since:
                     keep.append((n, raw[:-1]))
         self.identity = (st.st_dev, st.st_ino)
@@ -85,5 +99,7 @@ class TranscriptTail:
         for raw in complete.split(b"\n")[:-1]:
             self.lines += 1
             out.append((self.lines, raw))
+            if self.observer:
+                self.observer.feed_raw(raw)
         self.offset += len(complete)
         return "ok", out

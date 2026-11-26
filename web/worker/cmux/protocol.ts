@@ -27,6 +27,7 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
       /** The tool call this media belongs to. */
       toolId?: string
     }
+  | { kind: 'tasks'; items: CmuxTask[] }
 )
 
 // ---- media (Claude → console) ----------------------------------------------
@@ -58,6 +59,22 @@ export type MediaRequest =
   | { type: 'fetch_media'; reqId: string; sessionId: string; ref: string; variant?: 'poster' }
   | { type: 'media_ack'; reqId: string; index: number }
   | { type: 'media_cancel'; reqId: string }
+
+/**
+ * A background task of the session (runner/sodarun/tasks.py). A `tasks` event is a full
+ * snapshot that replaces the previous one; the runner sends it with every subscribe answer.
+ */
+export interface CmuxTask {
+  /** The launching tool_use id. */
+  id: string
+  kind: 'agent' | 'bash' | 'workflow'
+  /** Redacted on the Mac, at most 120 characters. Never the prompt or the report. */
+  description: string
+  subagentType?: string
+  startedAt: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  endedAt?: string
+}
 
 export interface CmuxSessionItem {
   id: string
@@ -146,13 +163,31 @@ export interface CmuxAsk {
   title?: string
 }
 
+/** One entry of a session's `/` menu: a Claude Code built-in, skill or command (runner/sodarun/catalog.py). */
+export interface SlashEntry {
+  /** Without the leading `/`, e.g. `compact`, `frontend:component`, `superpowers:brainstorming`. */
+  name: string
+  description: string
+  source: 'builtin' | 'user' | 'project' | 'plugin'
+  /** Opens a picker or dialog in Claude Code when sent without arguments. */
+  interactive?: boolean
+  /** `argument-hint` from the frontmatter. */
+  hint?: string
+}
+
+export const SLASH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+export const MAX_SLASH_BYTES = 2048
+export const MAX_CATALOG_ITEMS = 500
+const SLASH_SOURCES = new Set(['builtin', 'user', 'project', 'plugin'])
+
 /** Runner → hub. */
 export type RunnerMessage =
   | { type: 'hello'; version: string; remote?: RemoteState }
   | { type: 'status'; remote: RemoteState }
   | { type: 'sessions'; items: CmuxSessionItem[] }
-  | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean }
+  | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean; history?: HistoryPage }
   | { type: 'unavailable'; sessionId: string; reason: string }
+  | { type: 'catalog'; sessionId: string; items: SlashEntry[] }
   | { type: 'projects'; items: RepoProject[] }
   | { type: 'workspaces'; items: CmuxWorkspace[] }
   | { type: 'command_result'; reqId: string; ok: boolean; error?: string; data?: unknown }
@@ -164,6 +199,7 @@ export type RunnerMessage =
 /** Write commands, as the console sends them (the hub adds `reqId`). */
 export type ConsoleCommand =
   | { type: 'send_message'; sessionId: string; text: string }
+  | { type: 'send_slash'; sessionId: string; text: string }
   | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
   | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
   | { type: 'permission_decision'; askId: string; allow: boolean }
@@ -181,6 +217,36 @@ export type HubToRunner =
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
   | MediaRequest
+  | { type: 'history'; reqId: string; sessionId: string; beforeSeq: number; limit: number }
+
+/** Page info of an older-history frame (runner → hub → the one console that asked). */
+export interface HistoryPage {
+  reqId: string
+  fromSeq: number
+  toSeq: number
+  hasMore: boolean
+  /** Last frame of the page. */
+  final: boolean
+  error?: string
+}
+
+export const HISTORY_MAX_LIMIT = 200
+export const HISTORY_MAX_SEQ = 1e12
+
+/** Console → hub on its stream socket: the page of lines before `beforeSeq`. */
+export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number } | null {
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isObj(v) || v.type !== 'history') return null
+  const { beforeSeq, limit } = v
+  if (!Number.isSafeInteger(beforeSeq) || (beforeSeq as number) < 1 || (beforeSeq as number) > HISTORY_MAX_SEQ) return null
+  if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > HISTORY_MAX_LIMIT) return null
+  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number }
+}
 
 /** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
 export type LiveMessage =
@@ -197,6 +263,8 @@ export type ConsoleMessage =
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
   | MediaFrame
+  | { type: 'catalog'; items: SlashEntry[] }
+  | ({ type: 'history'; events: CmuxEvent[] } & Omit<HistoryPage, 'reqId'>)
 
 const enc = new TextEncoder()
 
@@ -208,6 +276,28 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const isSeq = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0
 const MAX_ITEMS = 500
+
+export const MAX_TASKS = 50
+export const TASK_DESCRIPTION_CHARS = 120
+const TASK_KINDS = new Set(['agent', 'bash', 'workflow'])
+const TASK_STATUSES = new Set(['running', 'completed', 'failed', 'stopped'])
+const TASK_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+const isTime = (v: unknown): v is string => isStr(v) && v.length <= 40 && !Number.isNaN(Date.parse(v))
+
+function toTask(v: unknown): CmuxTask | null {
+  if (!isObj(v) || !isStr(v.id) || !TASK_ID_RE.test(v.id) || !isStr(v.description) || !isTime(v.startedAt)) return null
+  if (!isStr(v.kind) || !TASK_KINDS.has(v.kind) || !isStr(v.status) || !TASK_STATUSES.has(v.status)) return null
+  const task: CmuxTask = {
+    id: v.id,
+    kind: v.kind as CmuxTask['kind'],
+    description: v.description.slice(0, TASK_DESCRIPTION_CHARS),
+    startedAt: v.startedAt,
+    status: v.status as CmuxTask['status'],
+  }
+  if (isStr(v.subagentType) && v.subagentType.trim()) task.subagentType = v.subagentType.slice(0, 64)
+  if (isTime(v.endedAt)) task.endedAt = v.endedAt
+  return task
+}
 
 function toEvent(v: unknown): CmuxEvent | null {
   if (!isObj(v) || !isSeq(v.seq) || !isSeq(v.sub)) return null
@@ -245,6 +335,9 @@ function toEvent(v: unknown): CmuxEvent | null {
       ...(isStr(v.name) && v.name ? { name: v.name.slice(0, 200) } : {}),
       ...(isStr(v.toolId) && v.toolId ? { toolId: v.toolId.slice(0, 128) } : {}),
     }
+  }
+  if (v.kind === 'tasks' && Array.isArray(v.items)) {
+    return { ...base, kind: 'tasks', items: v.items.slice(0, MAX_TASKS).map(toTask).filter((x): x is CmuxTask => x !== null) }
   }
   return null
 }
@@ -365,6 +458,30 @@ function toAsk(v: Record<string, unknown>): CmuxAsk | null {
 
 const utf8Len = (s: string) => enc.encode(s).byteLength
 const hasNul = (s: string) => s.includes('\u0000')
+/** Control characters, line/paragraph separators, and `\` (cmux send turns `\n` into Enter). */
+const SLASH_BAD_CHAR = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\\]/
+const SLASH_TEXT_RE = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(?: [^]*)?$/
+
+/** `/name` or `/name args`: one line, at most 2 KiB, no control characters or backslashes. */
+export function checkSlashText(text: unknown): string | { error: string } {
+  if (!isStr(text) || !text.trim()) return { error: 'bad_input' }
+  if (utf8Len(text) > MAX_SLASH_BYTES) return { error: 'too_large' }
+  if (SLASH_BAD_CHAR.test(text)) return { error: 'bad_input' }
+  const t = text.replace(/ +$/, '')
+  if (!SLASH_TEXT_RE.test(t)) return { error: 'bad_input' }
+  return t
+}
+
+function toSlashEntry(v: unknown): SlashEntry | null {
+  if (!isObj(v) || !isStr(v.name) || !SLASH_NAME_RE.test(v.name) || !isStr(v.source) || !SLASH_SOURCES.has(v.source)) return null
+  return {
+    name: v.name,
+    description: isStr(v.description) ? v.description.slice(0, 200) : '',
+    source: v.source as SlashEntry['source'],
+    ...(v.interactive === true ? { interactive: true } : {}),
+    ...(isStr(v.hint) && v.hint ? { hint: v.hint.slice(0, 100) } : {}),
+  }
+}
 
 /**
  * Validates a write command from the console (also checked again on the runner).
@@ -379,6 +496,13 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
       if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
       if (!isStr(text) || !text.trim() || hasNul(text)) return { error: 'bad_input' }
       if (utf8Len(text) > MAX_TEXT_BYTES) return { error: 'too_large' }
+      return { type, sessionId, text }
+    }
+    case 'send_slash': {
+      const { sessionId } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      const text = checkSlashText(body.text)
+      if (!isStr(text)) return text
       return { type, sessionId, text }
     }
     case 'create_project': {
@@ -525,7 +649,21 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
         cursor: v.cursor,
         ...(v.reset === true ? { reset: true } : {}),
         ...(v.backlog === true ? { backlog: true } : {}),
+        ...(v.history === true ? toHistory(v) : {}),
       }
+    }
+    case 'catalog': {
+      if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId) || !Array.isArray(v.items)) return null
+      const seen = new Set<string>()
+      const items: SlashEntry[] = []
+      for (const raw of v.items.slice(0, MAX_CATALOG_ITEMS)) {
+        const e = toSlashEntry(raw)
+        if (e && !seen.has(e.name)) {
+          seen.add(e.name)
+          items.push(e)
+        }
+      }
+      return { type: 'catalog', sessionId: v.sessionId, items }
     }
     case 'unavailable':
       if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId)) return null
@@ -584,6 +722,20 @@ export function parseMediaRequest(text: string): MediaRequest | null {
       return { type: 'media_cancel', reqId: v.reqId }
     default:
       return null
+  }
+}
+
+function toHistory(v: Record<string, unknown>): { history?: HistoryPage } {
+  if (!isStr(v.reqId) || !isSeq(v.fromSeq) || !isSeq(v.toSeq) || typeof v.hasMore !== 'boolean') return {}
+  return {
+    history: {
+      reqId: v.reqId.slice(0, 64),
+      fromSeq: v.fromSeq,
+      toSeq: v.toSeq,
+      hasMore: v.hasMore,
+      final: v.final === true,
+      ...(isStr(v.error) ? { error: v.error.slice(0, 64) } : {}),
+    },
   }
 }
 

@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { AUTH as AUTH_URL, MOCK as MOCK_URL } from './ports'
 
 // The production build (login on) on :4174 is the one that registers the service worker.
-const AUTH = 'http://localhost:4174'
-const MOCK = 'http://localhost:4173'
+const AUTH = AUTH_URL
+const MOCK = MOCK_URL
 
 test.use({ serviceWorkers: 'allow' })
 

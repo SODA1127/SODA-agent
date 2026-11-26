@@ -9,6 +9,8 @@ const SID = '30e0516d-0000-4000-8000-000000000001'
 const SID2 = '30e0516d-0000-4000-8000-000000000002'
 
 const msg = (seq: number, sub = 0, text = `m${seq}`): CmuxEvent => ({ seq, sub, kind: 'message', role: 'assistant', text })
+const TASK = { id: 'toolu_01', kind: 'agent', description: 'Write tests', subagentType: 'general-purpose', startedAt: '2026-11-26T09:00:00Z', status: 'running' } as const
+const tasks = (seq: number, items: unknown[] = [TASK]) => ({ seq, sub: 1000, kind: 'tasks', items }) as CmuxEvent
 
 describe('EventBuffer', () => {
   it('keeps order, ignores duplicates and returns only new events', () => {
@@ -29,6 +31,17 @@ describe('EventBuffer', () => {
     small.merge(Array.from({ length: 50 }, (_, i) => msg(i + 1, 0, 'x'.repeat(100))))
     expect(small.byteSize).toBeLessThanOrEqual(2000)
     expect(small.info().lastSeq).toBe(50)
+  })
+
+  it('holds the tasks snapshot as state, outside the history and its trim', () => {
+    const b = new EventBuffer(3)
+    expect(b.merge([msg(1), tasks(1)]).map((e) => e.kind)).toEqual(['message']) // not history
+    b.merge([msg(2), msg(3), msg(4)])
+    expect(b.since(0).map((e) => e.seq)).toEqual([2, 3, 4])
+    expect(b.tasks).toBeUndefined() // the hub keeps the last one
+    b.tasks = tasks(1)
+    b.clear()
+    expect(b.tasks).toBeUndefined()
   })
 
   it('clear drops everything including primed', () => {
@@ -128,6 +141,32 @@ describe('protocol', () => {
     )
     expect(titled).toMatchObject({ items: [{ title: '하네스 작업', workspaceRef: 'workspace:7' }, { id: SID2 }] })
     if (titled?.type === 'sessions') expect(titled.items[1]).not.toHaveProperty('title')
+  })
+
+  it('validates tasks snapshots', () => {
+    const parse = (items: unknown): unknown =>
+      parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 5, events: [{ seq: 5, sub: 1000, kind: 'tasks', items }] }))
+    const done = { ...TASK, id: 'toolu_02', kind: 'bash', status: 'failed', endedAt: '2026-11-26T09:05:00Z', subagentType: undefined }
+    expect(parse([TASK, done])).toMatchObject({ events: [{ seq: 5, sub: 1000, kind: 'tasks', items: [TASK, { id: 'toolu_02', kind: 'bash', status: 'failed' }] }] })
+    const bad = [
+      { ...TASK, id: '../x' },
+      { ...TASK, kind: 'exec' },
+      { ...TASK, status: 'paused' },
+      { ...TASK, startedAt: 'yesterday' },
+      { ...TASK, description: 7 },
+      'nope',
+    ]
+    expect(parse(bad)).toMatchObject({ events: [{ kind: 'tasks', items: [] }] })
+    const long = parse([{ ...TASK, description: 'd'.repeat(500), subagentType: 's'.repeat(200), endedAt: 'never', prompt: 'p' }]) as {
+      events: { items: Record<string, unknown>[] }[]
+    }
+    const item = long.events[0].items[0]
+    expect(item.description).toHaveLength(120)
+    expect(item.subagentType).toHaveLength(64)
+    expect(item).not.toHaveProperty('endedAt')
+    expect(item).not.toHaveProperty('prompt')
+    expect((parse(Array.from({ length: 80 }, (_, i) => ({ ...TASK, id: `t${i}` }))) as { events: { items: unknown[] }[] }).events[0].items).toHaveLength(50)
+    expect(parse('x')).toMatchObject({ events: [] })
   })
 
   it('eventFrames splits large batches below the frame limit', () => {
@@ -232,6 +271,49 @@ describe('RunnerHub', () => {
     expect(runner.messages().at(-1)).toEqual({ type: 'subscribe', sessionId: SID, since: 2 })
   })
 
+  it('older history: forwards the request, answers only the asker, never touches the live buffer', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const b = view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(300), msg(301)], { backlog: true }))
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
+    const req = runner.messages().at(-1)!
+    expect(req).toMatchObject({ type: 'history', sessionId: SID, beforeSeq: 300, limit: 200 })
+    expect(req.reqId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    // A second request from the same socket while one is in flight is ignored.
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
+    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(1)
+    const page = (events: CmuxEvent[], final: boolean) =>
+      JSON.stringify({ type: 'transcript', sessionId: SID, events, cursor: 0, history: true, reqId: req.reqId, fromSeq: 100, toSeq: 299, hasMore: true, final })
+    const bBefore = b.messages().length
+    await hub.webSocketMessage(asWs(runner), page([msg(120), msg(150)], false))
+    await hub.webSocketMessage(asWs(runner), page([msg(200)], true))
+    expect(a.messages().slice(-2)).toEqual([
+      { type: 'history', events: [msg(120), msg(150)], fromSeq: 100, toSeq: 299, hasMore: true, final: false },
+      { type: 'history', events: [msg(200)], fromSeq: 100, toSeq: 299, hasMore: true, final: true },
+    ])
+    expect(b.messages()).toHaveLength(bBefore) // the other viewer gets nothing
+    // The live buffer still holds only live events: a new viewer gets 300 and 301.
+    const c = view()
+    expect(c.messages()[1]).toEqual({ type: 'events', events: [msg(300), msg(301)] })
+    // After the final frame the socket may ask again; an unknown reqId is dropped.
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 100, limit: 50 }))
+    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(2)
+    const aCount = a.messages().length
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'transcript', sessionId: SID, events: [msg(5)], cursor: 0, history: true, reqId: 'zzzzzzzzzz', fromSeq: 1, toSeq: 9, hasMore: false, final: true }))
+    expect(a.messages()).toHaveLength(aCount)
+  })
+
+  it('older history: bad requests are ignored; without a runner the console hears so', async () => {
+    const a = view()
+    for (const bad of [{ type: 'history', beforeSeq: 0, limit: 10 }, { type: 'history', beforeSeq: 5, limit: 201 }, { type: 'history', beforeSeq: '5', limit: 1 }, { type: 'nope' }]) {
+      await hub.webSocketMessage(asWs(a), JSON.stringify(bad))
+    }
+    expect(a.messages().filter((m) => m.type === 'history')).toEqual([])
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 50, limit: 10 }))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'history', final: true, error: 'runner_offline', events: [] })
+  })
+
   it('relays live events to the session viewers only, and resets', async () => {
     const runner = await connectRunner()
     const a = view(SID)
@@ -245,6 +327,27 @@ describe('RunnerHub', () => {
     expect(other.messages()).toEqual([{ type: 'runner', online: true }])
     await hub.webSocketMessage(asWs(runner), transcript([msg(1, 0, 'new file')], { reset: true }))
     expect(a.messages().slice(-2)).toEqual([{ type: 'reset' }, { type: 'events', events: [msg(1, 0, 'new file')] }])
+  })
+
+  it('forwards every tasks snapshot, even one with the same seq', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1), tasks(1)], { backlog: true }))
+    // A re-sent snapshot (runner resubscribe or its 30 s refresh) keeps the seq but not the content.
+    const done = tasks(1, [{ ...TASK, status: 'completed', endedAt: '2026-11-26T09:01:00Z' }])
+    await hub.webSocketMessage(asWs(runner), transcript([done]))
+    const got = a.messages().slice(1).flatMap((m) => m.events as CmuxEvent[]).filter((e) => e.kind === 'tasks')
+    expect(got).toEqual([tasks(1), done])
+  })
+
+  it('a viewer joining with since past the snapshot still gets it (no new subscribe)', async () => {
+    const runner = await connectRunner()
+    view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1), msg(2), tasks(2)], { backlog: true }))
+    const sent = runner.messages().length
+    const late = view(SID, 2) // e.g. reconnect with since=lastSeq, or a second device
+    expect(runner.messages()).toHaveLength(sent) // served by the hub alone
+    expect(late.messages().slice(1)).toEqual([{ type: 'events', events: [tasks(2)] }])
   })
 
   it('a late viewer resumes from since', async () => {
@@ -316,6 +419,28 @@ describe('RunnerHub', () => {
     expect(runner.messages()).toEqual([{ type: 'unsubscribe', sessionId: SID }])
   })
 
+  it('relays the slash catalog to viewers and replays it to late ones', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const items = [
+      { name: 'compact', description: '요약', source: 'builtin' },
+      { name: 'superpowers:brainstorming', description: 'b', source: 'plugin', hint: '[topic]' },
+      { name: 'model', description: 'm', source: 'builtin', interactive: true },
+      { name: 'bad name', description: 'x', source: 'user' },
+      { name: 'evil', description: 'x', source: 'root' },
+      { name: 'compact', description: 'dup', source: 'user' },
+    ]
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID, items }))
+    const want = { type: 'catalog', items: [items[0], items[1], items[2]] }
+    expect(a.messages().at(-1)).toEqual(want)
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1)], { backlog: true }))
+    const late = view()
+    expect(late.messages()).toEqual([{ type: 'runner', online: true }, want, { type: 'events', events: [msg(1)] }])
+    // Nobody watching and no buffer: not kept.
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID2, items }))
+    expect(view(SID2).messages()).toEqual([{ type: 'runner', online: true }])
+  })
+
   it('forwards unavailable to the viewers', async () => {
     const runner = await connectRunner()
     const a = view()
@@ -382,6 +507,18 @@ describe('RunnerHub remote control', () => {
     expect(commandStatus({ ok: false, error: 'remote_disabled' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'not_runner_session' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'trust_path_mismatch' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'busy' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'not_idle' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'unknown_command' })).toBe(400)
+  })
+
+  it('forwards send_slash and waits for its result', async () => {
+    const runner = await connectRunner()
+    const pending = hub.command({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    const sent = runner.messages().at(-1)!
+    expect(sent).toMatchObject({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: sent.reqId, ok: false, error: 'busy' }))
+    expect(await pending).toEqual({ ok: false, error: 'busy' })
   })
 
   it('answers runner_offline without a runner, and fails waiting commands when it leaves', async () => {

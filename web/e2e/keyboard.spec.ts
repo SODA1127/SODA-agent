@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { shot } from './helpers'
+import { AUTH as AUTH_URL } from './ports'
 
 // iPhone 13 size (the "mobile" project, 390x844). Playwright has no iOS keyboard, so a fake
 // window.visualViewport stands in: __kb(px) shrinks it the way the iOS keyboard does (the layout
@@ -82,7 +83,7 @@ test('forms and the code sheet with the keyboard up: tab bar hidden, sheet on th
 
 test('login with the keyboard up has no safe-area gap', async ({ page }) => {
   await page.route('**/api/session', (r) => r.fulfill({ status: 401, json: { authenticated: false } }))
-  await page.goto('http://localhost:4174/login')
+  await page.goto(`${AUTH_URL}/login`)
   const pw = page.locator('input[type="password"]').first()
   await pw.focus()
   await keyboard(page, KEYBOARD)

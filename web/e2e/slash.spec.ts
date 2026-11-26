@@ -1,0 +1,96 @@
+import { expect, test, type Page } from '@playwright/test'
+import { assertNoHorizontalOverflow, assertNoPageOverflow, isMobile, shot } from './helpers'
+
+// The `/` menu of the cmux composer (mock catalog: src/api/mock/slash.ts).
+const CMUX_WEB = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02' // idle mock session
+const KEYBOARD = 336
+
+test.beforeEach(async ({ page }) => {
+  // Same fake visualViewport as keyboard.spec.ts: __kb(px) shrinks it like the iOS keyboard.
+  await page.addInitScript(() => {
+    const vv = Object.assign(new EventTarget(), { height: window.innerHeight, width: window.innerWidth, offsetTop: 0, offsetLeft: 0, pageTop: 0, pageLeft: 0, scale: 1 })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => vv })
+    ;(window as unknown as { __kb: (px: number) => void }).__kb = (px: number) => {
+      vv.height = window.innerHeight - px
+      vv.dispatchEvent(new Event('resize'))
+    }
+  })
+})
+
+const keyboard = (page: Page, px: number) => page.evaluate((h) => (window as unknown as { __kb: (px: number) => void }).__kb(h), px)
+const visibleBottom = (page: Page) => page.evaluate(() => window.visualViewport!.offsetTop + window.visualViewport!.height)
+
+test('slash menu: filter, keys or tap, then the command runs', async ({ page }, info) => {
+  await page.goto(`/cmux/${CMUX_WEB}?stepup=1&speed=4`)
+  const box = page.getByRole('textbox', { name: '메시지' })
+  await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
+  await box.focus()
+  if (isMobile(info)) {
+    await keyboard(page, KEYBOARD)
+    await expect(page.locator('html')).toHaveClass(/kb-open/)
+  }
+  await box.pressSequentially('/')
+  const menu = page.getByTestId('slash-menu')
+  await expect(menu).toBeVisible()
+  const options = page.getByTestId('slash-option')
+  expect(await options.count()).toBeGreaterThan(8)
+  // At most 8 rows visible, then the list scrolls; the menu sits on the composer.
+  const list = menu.getByRole('listbox')
+  const { client, scroll } = await list.evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }))
+  expect(client).toBeLessThanOrEqual(8 * 52 + 8)
+  expect(scroll).toBeGreaterThan(client)
+  const composer = page.getByTestId('composer')
+  const mb = (await menu.boundingBox())!
+  const cb = (await composer.boundingBox())!
+  expect(Math.abs(mb.y + mb.height - cb.y)).toBeLessThanOrEqual(2)
+  expect(mb.y).toBeGreaterThanOrEqual(0)
+  if (isMobile(info)) {
+    // The composer stays right on the keyboard while the menu is open.
+    expect(Math.abs(cb.y + cb.height - (await visibleBottom(page)))).toBeLessThanOrEqual(2)
+  }
+  await assertNoPageOverflow(page)
+  await assertNoHorizontalOverflow(page, info)
+  await shot(page, info, isMobile(info) ? '60-slash-menu-keyboard' : '60-slash-menu')
+
+  await box.pressSequentially('co')
+  await expect(options.first()).toContainText('/compact')
+  await expect(options.first()).toContainText('내장')
+  await shot(page, info, '61-slash-filtered')
+  if (isMobile(info)) {
+    await options.first().tap()
+    await expect(box).toBeFocused()
+  } else {
+    await box.press('ArrowDown')
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await box.press('ArrowUp')
+    await box.press('Enter')
+  }
+  await expect(box).toHaveValue('/compact ')
+  await expect(menu).toBeHidden()
+  await box.pressSequentially('이전 계획은 남겨 줘')
+  await expect(page.getByTestId('slash-hint')).toContainText('명령으로 실행')
+  await shot(page, info, '62-slash-hint')
+  if (isMobile(info)) await page.getByTestId('composer-send').click()
+  else await box.press('Control+Enter')
+  await expect(box).toHaveValue('')
+  await expect(page.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent')
+  await expect(page.getByTestId('bubble-user').last()).toContainText('/compact 이전 계획은 남겨 줘')
+  await expect(page.getByTestId('bubble-assistant').last()).toContainText('요약했습니다')
+  await expect(page.getByTestId('bubble-pending')).toHaveCount(0)
+})
+
+test('slash command while the session works: busy, then retry', async ({ page }, info) => {
+  await page.goto(`/cmux/${CMUX_WEB}?stepup=1&slashbusy=1`)
+  const box = page.getByRole('textbox', { name: '메시지' })
+  await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
+  await box.fill('/cost')
+  await box.press('Escape')
+  await page.getByTestId('composer-send').click()
+  const status = page.getByTestId('slash-status')
+  await expect(status).toHaveAttribute('data-status', 'busy')
+  await expect(status).toContainText('세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.')
+  await assertNoHorizontalOverflow(page, info)
+  await shot(page, info, '63-slash-busy')
+  await page.getByTestId('slash-retry').click()
+  await expect(status).toHaveAttribute('data-status', 'sent')
+})

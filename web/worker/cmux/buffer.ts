@@ -17,9 +17,13 @@ const keyOf = (e: CmuxEvent) => `${e.seq}.${e.sub}`
 /**
  * Recent events of one session, in memory only (never written to storage).
  * Ordered by (seq, sub), duplicates ignored, capped by count and bytes.
+ * `tasks` events are state, not history: they never enter the list (no dedupe, no trim);
+ * the hub keeps the last one in {@link tasks} and hands it to every viewer that joins.
  */
 export class EventBuffer {
   private events: CmuxEvent[] = []
+  /** The newest background tasks snapshot from the runner. */
+  tasks: CmuxEvent | undefined
   private readonly keys = new Set<string>()
   private bytes = 0
   primed = false
@@ -35,6 +39,7 @@ export class EventBuffer {
   merge(incoming: CmuxEvent[]): CmuxEvent[] {
     const added: CmuxEvent[] = []
     for (const e of incoming) {
+      if (e.kind === 'tasks') continue
       const k = keyOf(e)
       if (this.keys.has(k)) continue
       // Older than what we keep after a trim: not worth re-adding.
@@ -63,6 +68,7 @@ export class EventBuffer {
     this.keys.clear()
     this.bytes = 0
     this.primed = false
+    this.tasks = undefined
   }
 
   info(): BufferInfo {

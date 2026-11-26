@@ -18,13 +18,25 @@ describe('MockApi cmux', () => {
     await new Promise((r) => setTimeout(r, 5))
     expect(statuses).toEqual(['connecting', 'open'])
     expect(got[0]).toEqual({ type: 'runner', online: true })
-    const events = got[1].type === 'events' ? got[1].events : []
+    // The session's `/` menu comes with the subscribe, before the history.
+    expect(got[1].type === 'catalog' && got[1].items.some((e) => e.name === 'compact' && e.source === 'builtin')).toBe(true)
+    const events = got[2].type === 'events' ? got[2].events : []
     expect(events.some((e) => e.kind === 'tool_result' && !e.ok)).toBe(true)
     const mid = events[4].seq
     const later: CmuxStreamMessage[] = []
     api.subscribeCmux(MOCK_CMUX_IDS.web, mid, (m) => later.push(m))
     await new Promise((r) => setTimeout(r, 5))
-    expect(later[1].type === 'events' && later[1].events.every((e) => e.seq > mid)).toBe(true)
+    expect(later[2].type === 'events' && later[2].events.every((e) => e.seq > mid)).toBe(true)
+  })
+
+  it('runs a known slash command, answers busy while the session runs, refuses the rest', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true })
+    expect(await api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact keep the plan ')).toEqual({ command: 'compact', confirmed: true })
+    await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.live, '/compact')).rejects.toMatchObject({ code: 'busy', status: 409 })
+    await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/nope')).rejects.toMatchObject({ code: 'unknown_command' })
+    await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact\nx')).rejects.toMatchObject({ code: 'bad_input' })
+    await api.lockStepUp()
+    await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact')).rejects.toMatchObject({ code: 'stepup_required' })
   })
 
   it('plays the live script and drops streams on simulated disconnect', async () => {
@@ -112,6 +124,21 @@ describe('HttpApi cmux', () => {
     const list = await new HttpApi('https://console.example').listCmuxSessions()
     expect(list).toEqual({ runnerOnline: false, lastSeen: null, items: [] })
     expect(fetchMock).toHaveBeenCalledWith('https://console.example/api/cmux/sessions', expect.objectContaining({ method: 'GET', credentials: 'same-origin' }))
+  })
+
+  it('POSTs a slash command and maps busy to an ApiError', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { sessionId: 's', command: 'compact', confirmed: true } })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: 'busy' }), { status: 409 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const http = new HttpApi('https://console.example')
+    expect(await http.sendCmuxSlash('abc-12345678', '/compact')).toEqual({ command: 'compact', confirmed: true })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://console.example/api/cmux/sessions/abc-12345678/slash',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ text: '/compact' }) }),
+    )
+    await expect(http.sendCmuxSlash('abc-12345678', '/compact')).rejects.toMatchObject({ status: 409, code: 'busy' })
   })
 
   it('opens wss with since, relays frames, pings, and reports closes', () => {

@@ -24,3 +24,10 @@ if (typeof window !== 'undefined') {
       dispatchEvent: () => false,
     }) as MediaQueryList
 }
+
+// jsdom has no object URLs.
+if (typeof URL !== 'undefined' && !URL.createObjectURL) {
+  let n = 0
+  URL.createObjectURL = () => `blob:test/${++n}`
+  URL.revokeObjectURL = () => {}
+}

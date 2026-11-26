@@ -14,6 +14,7 @@ import contextlib
 import logging
 import signal
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,17 +24,20 @@ from .backoff import backoff_delay, next_attempt
 from .attachments import Attachments
 from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, apply_cmux_password, load_config
 from .control import RemoteControl, run as run_argv
+from .history import history_page
 from .hookserver import HookServer, PermissionBroker
 from .media import MediaIndex, MediaServer
 from .projects import scan_projects
 from .protocol import (
-    MAX_FRAME_BYTES, PING, command_result, hello, parse_hub_message, projects_frame, sessions_frame, status_frame,
+    MAX_FRAME_BYTES, PING, catalog_frame, command_result, hello, history_frames, parse_hub_message, projects_frame,
+    sessions_frame, status_frame,
     transcript_frames, unavailable, workspaces_frame,
 )
 from . import workspaces as sidebar
 from .remote import AuditLog, remote_disabled
 from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
+from .tasks import TaskTracker
 from .transcript import find_transcript, map_raw_line
 
 log = logging.getLogger("soda-runner")
@@ -46,6 +50,8 @@ OPEN_TIMEOUT_SECONDS = 20.0
 PROJECTS_POLL_SECONDS = 30.0
 #: Ref maps kept for sessions nobody watches any more (a fetch can still come after unsubscribe).
 MAX_MEDIA_INDEXES = 16
+#: The tasks snapshot is state, not history: re-sent this often while it shows anything.
+TASKS_RESEND_SECONDS = 30.0
 
 
 def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
@@ -61,6 +67,29 @@ class Subscription:
     since: int | None
     tail: TranscriptTail | None = None
     told_missing: bool = False
+    #: Background tasks over the whole file (the backlog only carries the last lines).
+    tasks: TaskTracker = field(default_factory=TaskTracker)
+    tasks_sent: int = -1  # tracker version of the last `tasks` event sent
+    tasks_at: float = float("-inf")  # monotonic time of that event
+    tasks_shown: bool = False  # it had items
+
+    def due_tasks(self, cursor: int, now: float, *, force: bool = False,
+                  wall: float | None = None) -> dict[str, Any] | None:
+        """The ``tasks`` event to send now, or ``None``.
+
+        Sent on ``force`` (every subscribe answer, a reset), when the set changed, and every
+        :data:`TASKS_RESEND_SECONDS` while the last one had items (elapsed time, stale and
+        finished-30-s states move with the clock; a viewer that missed one catches up).
+        """
+        changed = self.tasks.version != self.tasks_sent
+        if not (force or changed or now - self.tasks_at >= TASKS_RESEND_SECONDS):
+            return None
+        event = self.tasks.event(cursor, wall)
+        if not (force or changed or self.tasks_shown or event["items"]):
+            self.tasks_at = now
+            return None
+        self.tasks_sent, self.tasks_at, self.tasks_shown = self.tasks.version, now, bool(event["items"])
+        return event
 
 
 @dataclass
@@ -278,8 +307,10 @@ class Runner:
                 if self._projects_wakeup:
                     self._projects_wakeup.set()
                 await self.send(command_result(msg["reqId"], True))
-            elif msg["type"] in ("send_message", "create_project", "create_session", "trust_folder", "close_session"):
+            elif msg["type"] in ("send_message", "send_slash", "create_project", "create_session", "trust_folder", "close_session"):
                 asyncio.create_task(self.run_command(msg))
+            elif msg["type"] == "history":
+                asyncio.create_task(self.history(msg))
             elif msg["type"] == "attach_chunk":
                 await self.run_attach(msg)  # in order, one at a time
             elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
@@ -300,6 +331,23 @@ class Runner:
             await self.send(sessions_frame(self.sessions_for_hub()))
             if self._projects_wakeup:
                 self._projects_wakeup.set()
+
+    async def history(self, msg: dict[str, Any]) -> None:
+        """An older page of a session's transcript, for the console that asked (never live frames)."""
+        sid, req = msg["sessionId"], msg["reqId"]
+        path = await asyncio.to_thread(find_transcript, sid, self.projects_dir) if self.known(sid) else None
+        if path is None:
+            frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="no_transcript")
+        else:
+            try:
+                page = await asyncio.to_thread(history_page, path, msg["beforeSeq"], msg["limit"], map_lines)
+                frames = history_frames(sid, req, page.events, from_seq=page.from_seq, to_seq=page.to_seq,
+                                        has_more=page.has_more)
+            except OSError as e:
+                log.warning("history read failed: %s", type(e).__name__)
+                frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="read_failed")
+        for frame in frames:
+            await self.send(frame)
 
     async def run_attach(self, msg: dict[str, Any]) -> None:
         assert self.attachments is not None
@@ -375,7 +423,19 @@ class Runner:
         sub = Subscription(session_id, since)
         self.subs[session_id] = sub  # a repeated subscribe restarts with the new since
         log.info("subscribed %s since=%s", session_id, since)
+        await self.send_catalog(session_id)
         await self.start(sub)
+
+    async def send_catalog(self, session_id: str) -> None:
+        """The session's slash commands and skills (cached per cwd for 60 s)."""
+        assert self.control is not None
+        cwd = self.control.session_cwd(session_id)
+        try:
+            items = await asyncio.to_thread(self.control.catalog.get, cwd)
+        except Exception as e:  # noqa: BLE001 - the menu is a nicety; the transcript matters
+            log.warning("catalog scan failed: %s", type(e).__name__)
+            return
+        await self.send(catalog_frame(session_id, items))
 
     async def start(self, sub: Subscription) -> None:
         path = await asyncio.to_thread(find_transcript, sub.session_id, self.projects_dir)
@@ -385,14 +445,16 @@ class Runner:
                 reason = "starting" if self.starting(sub.session_id) else "no_transcript"
                 await self.send(unavailable(sub.session_id, reason))
             return
-        tail = TranscriptTail(path)
+        tail = TranscriptTail(path, observer=sub.tasks)
         index = MediaIndex(path)
 
         def read() -> tuple[bool, list[dict[str, Any]], int]:
             reset, lines = tail.backlog(sub.since)
-            # The backlog is only the last lines; the ref map covers the whole file.
+            # The backlog is only the last lines; the media ref map covers the whole file.
             index.build()
-            return reset, map_lines(lines), tail.lines
+            # Every subscribe gets the current task snapshot, whatever window the backlog covers.
+            events = map_lines(lines) + [sub.due_tasks(tail.lines, time.monotonic(), force=True)]
+            return reset, events, tail.lines
 
         reset, events, cursor = await asyncio.to_thread(read)
         if self.subs.get(sub.session_id) is not sub:
@@ -411,9 +473,13 @@ class Runner:
                     continue
                 tail = sub.tail
 
-                def poll(tail: TranscriptTail = tail) -> tuple[str, list[dict[str, Any]], int]:
+                def poll(tail: TranscriptTail = tail, sub: Subscription = sub) -> tuple[str, list[dict[str, Any]], int]:
                     status, lines = tail.poll()
-                    return status, map_lines(lines), tail.lines
+                    events = map_lines(lines)
+                    if status != "missing" and (snap := sub.due_tasks(tail.lines, time.monotonic(),
+                                                                       force=status == "reset")):
+                        events.append(snap)
+                    return status, events, tail.lines
 
                 status, events, cursor = await asyncio.to_thread(poll)
                 if self.subs.get(sub.session_id) is not sub:

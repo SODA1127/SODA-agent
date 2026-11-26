@@ -1,0 +1,154 @@
+import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useApi } from '../../../api/ApiContext'
+import { ApiError, errorText } from '../../../api/ConsoleApi'
+import type { SlashEntry } from '../../../api/types'
+import { isStepUpCancelled, useStepUp } from '../../../state/StepUpContext'
+import { filterSlash, menuQuery, parseCommand, type SlashCommand } from './filter'
+
+export type SlashStatus =
+  | { kind: 'sending'; text: string }
+  | { kind: 'sent'; text: string; confirmed?: boolean }
+  | { kind: 'busy' | 'failed'; text: string; error: string }
+
+export type SlashOutcome = 'sent' | 'failed' | 'cancelled'
+
+const SENT_SHOWN_MS = 4000
+export const SESSION_BUSY = '세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.'
+
+/**
+ * The composer's `/` menu and slash command sending.
+ *
+ * - Typing `/` at the start opens the menu (filtered as you type); ↑/↓ move, Enter/Tab insert
+ *   `/name `, Esc closes it. Taps choose without moving focus (the iOS keyboard stays up).
+ * - `command`: the text is `/name …` with a name from the session's catalog. The composer then
+ *   sends it with `run` (typed into the terminal prompt) instead of `cmux agent message`.
+ */
+export function useSlashCommands({
+  sessionId,
+  catalog,
+  text,
+  setText,
+  inputRef,
+  attachments = 0,
+}: {
+  sessionId: string
+  catalog: readonly SlashEntry[] | undefined
+  text: string
+  setText: (text: string) => void
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  /** Files waiting in the composer: a command cannot carry them. */
+  attachments?: number
+}) {
+  const api = useApi()
+  const { guard } = useStepUp()
+  const listId = useId()
+  const query = menuQuery(text)
+  const items = useMemo(() => (query === null || !catalog ? [] : filterSlash(catalog, query)), [catalog, query])
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const open = items.length > 0 && dismissed !== text
+  const [sel, setSel] = useState({ q: '', i: 0 })
+  const active = open && sel.q === query ? Math.min(sel.i, items.length - 1) : 0
+  const command: SlashCommand | undefined = useMemo(() => {
+    const c = parseCommand(text, catalog)
+    return c && !c.problem && attachments > 0 ? { ...c, problem: '명령에는 첨부를 붙일 수 없어요' } : c
+  }, [text, catalog, attachments])
+  const [status, setStatus] = useState<SlashStatus | null>(null)
+
+  useEffect(() => {
+    if (status?.kind !== 'sent') return
+    const t = setTimeout(() => setStatus((s) => (s === status ? null : s)), SENT_SHOWN_MS)
+    return () => clearTimeout(t)
+  }, [status])
+
+  const choose = useCallback(
+    (e: SlashEntry) => {
+      setText(`/${e.name} `)
+      setDismissed(null)
+      inputRef.current?.focus()
+    },
+    [inputRef, setText],
+  )
+
+  /** Handles the menu keys. True when the key was used (the composer then ignores it). */
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!open || e.nativeEvent.isComposing) return false
+    const move = (d: number) => setSel({ q: query ?? '', i: (active + d + items.length) % items.length })
+    switch (e.key) {
+      case 'ArrowDown':
+        move(1)
+        break
+      case 'ArrowUp':
+        move(-1)
+        break
+      case 'Enter':
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false // Cmd/Ctrl+Enter still sends
+        choose(items[active])
+        break
+      case 'Tab':
+        if (e.shiftKey) return false
+        choose(items[active])
+        break
+      case 'Escape':
+        setDismissed(text)
+        break
+      default:
+        return false
+    }
+    e.preventDefault()
+    return true
+  }
+
+  const run = useCallback(
+    async (raw: string): Promise<SlashOutcome> => {
+      const body = raw.trimEnd()
+      setStatus({ kind: 'sending', text: body })
+      try {
+        const r = await guard(() => api.sendCmuxSlash(sessionId, body))
+        setStatus({ kind: 'sent', text: body, confirmed: r.confirmed })
+        return 'sent'
+      } catch (e) {
+        if (isStepUpCancelled(e)) {
+          setStatus(null)
+          return 'cancelled'
+        }
+        // `busy` here means Claude is working (the same code means "too many uploads" elsewhere).
+        const busy = e instanceof ApiError && e.code === 'busy'
+        const error = busy ? SESSION_BUSY : errorText(e, '명령을 보내지 못했습니다.')
+        setStatus({ kind: busy ? 'busy' : 'failed', text: body, error })
+        return 'failed'
+      }
+    },
+    [api, guard, sessionId],
+  )
+
+  /** A `/…` text that is not a known command goes out as a normal message only after a confirm. */
+  const confirmPlain = (body: string): boolean => {
+    if (!body.startsWith('/') || command) return true
+    const word = body.split(/\s/, 1)[0].slice(0, 60)
+    return window.confirm(`${word}은(는) 이 세션의 명령이 아니에요. 일반 메시지로 보낼까요?`)
+  }
+
+  const optionId = (i: number) => `${listId}-opt-${i}`
+  return {
+    open,
+    items,
+    active,
+    listId,
+    optionId,
+    choose,
+    hover: (i: number) => setSel({ q: query ?? '', i }),
+    onKeyDown,
+    command,
+    status,
+    run,
+    retry: () => (status && status.kind !== 'sending' ? run(status.text) : Promise.resolve<SlashOutcome>('cancelled')),
+    dismissStatus: () => setStatus(null),
+    confirmPlain,
+    /** ARIA for the textarea (it stays a textbox). */
+    inputProps: open
+      ? { 'aria-autocomplete': 'list' as const, 'aria-controls': listId, 'aria-activedescendant': optionId(active) }
+      : { 'aria-autocomplete': 'list' as const },
+  }
+}
+
+export type SlashController = ReturnType<typeof useSlashCommands>

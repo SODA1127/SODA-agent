@@ -199,3 +199,138 @@ html.kb-open [data-tabpad] {
     z-index: 35;
   }
 }
+
+/* Chat Markdown (components/Markdown.tsx). Colors follow currentColor so it reads on the
+   accent-coloured user bubble as well as the surface-coloured assistant bubble. */
+.md {
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.md > * + * {
+  margin-top: 0.55em;
+}
+.md p {
+  white-space: pre-line; /* single line breaks the user typed stay */
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  font-weight: 650;
+  line-height: 1.35;
+}
+.md h1 {
+  font-size: 1.18em;
+}
+.md h2 {
+  font-size: 1.1em;
+}
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  font-size: 1.02em;
+}
+.md * + h1,
+.md * + h2,
+.md * + h3 {
+  margin-top: 0.9em;
+}
+.md ul {
+  list-style: disc;
+  padding-left: 1.35em;
+}
+.md ol {
+  list-style: decimal;
+  padding-left: 1.55em;
+}
+.md li + li,
+.md li > ul,
+.md li > ol {
+  margin-top: 0.2em;
+}
+.md li:has(> input[type='checkbox']) {
+  list-style: none;
+  margin-left: -1.2em;
+}
+.md input[type='checkbox'] {
+  margin-right: 0.45em;
+  vertical-align: -0.1em;
+}
+.md blockquote {
+  border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent);
+  padding-left: 0.75em;
+  opacity: 0.85;
+}
+.md a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md del {
+  opacity: 0.65;
+}
+.md :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  margin: 0.9em 0;
+}
+.md .md-code {
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  max-width: 100%;
+}
+.md .md-code pre {
+  word-break: normal;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+.md .md-table {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.md th,
+.md td {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  padding: 0.35em 0.6em;
+  text-align: left;
+  vertical-align: top;
+  min-width: 4em;
+  overflow-wrap: normal;
+}
+.md th {
+  font-weight: 600;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.md tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.md .md-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.15em 0.55em;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 0.88em;
+  text-decoration: none;
+  vertical-align: middle;
+}

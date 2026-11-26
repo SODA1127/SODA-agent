@@ -129,6 +129,81 @@ describe('composer', () => {
   })
 })
 
+describe('composer attachments', () => {
+  const png = (name = 'shot.png', size = 2000) => new File([new Uint8Array(size).fill(7)], name, { type: 'image/png' })
+  const mp4 = () => new File([new Uint8Array(3000)], 'clip.mp4', { type: 'video/mp4' })
+
+  it('picks files as thumbnails, refuses other types, removes one', async () => {
+    const user = userEvent.setup({ applyAccept: false })
+    chat({ stepUpActive: true })
+    await screen.findByRole('textbox', { name: '메시지' })
+    const input = screen.getByTestId('attach-input') as HTMLInputElement
+    expect(input).toHaveAttribute('accept', 'image/*,video/*')
+    expect(input.multiple).toBe(true)
+    await user.upload(input, [png(), mp4()])
+    expect(screen.getAllByTestId('attach-tile')).toHaveLength(2)
+    expect(screen.getByTestId('attach-tiles').querySelector('video')).not.toBeNull()
+    await user.upload(input, [new File(['#!/bin/sh'], 'run.sh', { type: 'text/x-sh' })])
+    expect(screen.getByTestId('composer-note')).toHaveTextContent('만 됩니다')
+    await user.click(screen.getAllByTestId('attach-remove')[0])
+    expect(screen.getAllByTestId('attach-tile')).toHaveLength(1)
+    // Attachments alone can be sent (no text).
+    expect(screen.getByTestId('composer-send')).toBeEnabled()
+  })
+
+  it('uploads with progress, then the message carries the files and shows their thumbnails', async () => {
+    const user = userEvent.setup()
+    chat({ stepUpActive: true, speed: 20 })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.upload(screen.getByTestId('attach-input'), [png('big.png', 1_300_000)])
+    await user.type(box, '이 화면 봐줘')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(screen.getByTestId('attach-tile')).toHaveAttribute('data-state', 'uploading'))
+    expect(screen.getByTestId('attach-cancel')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: /big.png 올리는 중/ })).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('attach-tile')).toBeNull(), { timeout: 5000 })
+    expect(box).toHaveValue('')
+    // The transcript bubble: text, then the local thumbnail (no raw "첨부:" block on screen).
+    await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull(), { timeout: 5000 })
+    const bubble = screen.getAllByTestId('bubble-user').at(-1)!
+    expect(bubble).toHaveTextContent('이 화면 봐줘')
+    expect(bubble).not.toHaveTextContent('첨부:')
+    expect(within(bubble).getByTestId('media-thumb')).toBeInTheDocument()
+    await user.click(within(bubble).getByTestId('media-thumb'))
+    expect(screen.getByTestId('media-viewer')).toBeInTheDocument()
+    await user.click(screen.getByTestId('media-close'))
+    expect(screen.queryByTestId('media-viewer')).toBeNull()
+  })
+
+  it('a failed upload marks the tile, keeps the text, and sending again works', async () => {
+    const user = userEvent.setup()
+    chat({ stepUpActive: true, speed: 50, cmuxAttachFailures: 1 })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.upload(screen.getByTestId('attach-input'), [png('big.png', 1_300_000)])
+    await user.type(box, '다시')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(screen.getByTestId('attach-tile')).toHaveAttribute('data-state', 'failed'))
+    expect(screen.getByTestId('composer-note')).toHaveTextContent('업로드 실패')
+    expect(box).toHaveValue('다시')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(screen.queryByTestId('attach-tile')).toBeNull(), { timeout: 5000 })
+    expect(box).toHaveValue('')
+  })
+
+  it('cancel stops the upload and sends nothing', async () => {
+    const user = userEvent.setup()
+    chat({ stepUpActive: true, speed: 1 })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.upload(screen.getByTestId('attach-input'), [png('big.png', 2_000_000)])
+    await user.type(box, '취소할 것')
+    await user.click(screen.getByTestId('composer-send'))
+    await user.click(await screen.findByTestId('attach-cancel'))
+    await waitFor(() => expect(screen.getByTestId('attach-tile')).toHaveAttribute('data-state', 'ready'))
+    expect(box).toHaveValue('취소할 것')
+    expect(screen.queryByTestId('bubble-pending')).toBeNull()
+  })
+})
+
 function Sheet() {
   const { setSheetOpen } = usePermissions()
   return (

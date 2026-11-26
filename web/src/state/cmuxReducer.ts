@@ -1,4 +1,4 @@
-import type { CmuxEvent, CmuxStreamMessage } from '../api/types'
+import type { CmuxEvent, CmuxStreamMessage, CmuxTask, SlashEntry } from '../api/types'
 import type { ToolCallView } from './sprintReducer'
 
 export type ChatItem =
@@ -44,9 +44,30 @@ export interface CmuxChatState {
    * tool's output repeats (Write "File created at …") is shown once too.
    */
   toolMedia: Record<string, true>
+  /** Background tasks: the last `tasks` snapshot received. State, not history: never deduped by seq. */
+  tasks?: { seq: number; sub: number; items: CmuxTask[] }
+  /** First transcript line loaded with older history (lines before it are not loaded yet). */
+  historyFrom?: number
+  /** Older lines exist before `historyFrom`. undefined: not asked yet. */
+  hasMore?: boolean
+  /** An older page was asked for and has not fully arrived. */
+  historyLoading?: boolean
+  historyError?: string
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
+  /** The session's `/` menu (from the runner on subscribe). */
+  catalog?: SlashEntry[]
+}
+
+/** Stream frames plus the chat's own history bookkeeping. */
+export type CmuxAction = CmuxStreamMessage | { type: 'history_request' } | { type: 'history_failed'; error: string }
+
+/** Where the next older page ends: before the first line loaded so far. */
+export function historyBefore(state: CmuxChatState): number {
+  const firstItem = state.items[0]?.seq
+  const candidates = [state.historyFrom, firstItem].filter((x): x is number => typeof x === 'number' && x > 0)
+  return candidates.length ? Math.min(...candidates) : state.lastSeq + 1 || 1e12
 }
 
 export function initialCmuxState(): CmuxChatState {
@@ -57,20 +78,47 @@ const keyOf = (e: { seq: number; sub: number }) => `${e.seq}.${e.sub}`
 const before = (a: { seq: number; sub: number }, b: { seq: number; sub: number }) => a.seq - b.seq || a.sub - b.sub
 
 /** Pure fold of stream frames. Duplicate (seq, sub) pairs are ignored. */
-export function applyCmux(state: CmuxChatState, msg: CmuxStreamMessage): CmuxChatState {
+export function applyCmux(state: CmuxChatState, msg: CmuxAction): CmuxChatState {
   switch (msg.type) {
+    case 'history_request':
+      return { ...state, historyLoading: true, historyError: undefined }
+    case 'history_failed':
+      return { ...state, historyLoading: false, historyError: msg.error }
+    case 'history': {
+      // Older lines are prepended (sorted by seq, duplicates dropped); they never move lastSeq.
+      const lastSeq = state.lastSeq
+      // A tasks snapshot is current state: an old page never carries one that counts.
+      const older = msg.events.filter((e) => e.kind !== 'tasks')
+      const merged = older.length ? applyEvents(state, older) : state
+      const next: CmuxChatState = { ...merged, lastSeq: lastSeq || merged.lastSeq }
+      if (!msg.final) return next
+      if (msg.error) return { ...next, historyLoading: false, historyError: msg.error }
+      return {
+        ...next,
+        historyLoading: false,
+        historyError: undefined,
+        historyFrom: Math.min(state.historyFrom ?? Infinity, msg.fromSeq),
+        hasMore: msg.hasMore,
+      }
+    }
     case 'runner':
       return state.runnerOnline === msg.online ? state : { ...state, runnerOnline: msg.online }
     case 'unavailable':
       return { ...state, unavailable: msg.reason }
     case 'reset':
-      return { ...initialCmuxState(), runnerOnline: state.runnerOnline }
+      return { ...initialCmuxState(), runnerOnline: state.runnerOnline, catalog: state.catalog }
+    case 'catalog':
+      return { ...state, catalog: msg.items }
     case 'events':
       return applyEvents(state, msg.events)
   }
 }
 
-function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
+function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatState {
+  // Each snapshot replaces the last one, even with the same or an older seq (re-sent state).
+  const snap = allEvents.findLast((e) => e.kind === 'tasks')
+  if (snap) state = { ...state, tasks: { seq: snap.seq, sub: snap.sub, items: snap.items } }
+  const events = snap ? allEvents.filter((e) => e.kind !== 'tasks') : allEvents
   const fresh = events.filter((e) => !state.seen[keyOf(e)])
   if (fresh.length === 0) return state
   const seen = { ...state.seen }
@@ -87,7 +135,9 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     lastSeq = Math.max(lastSeq, e.seq)
     const last = items[items.length - 1]
     let item: ChatItem | undefined
-    if (e.kind === 'message') {
+    if (e.kind === 'tasks') {
+      continue // handled above
+    } else if (e.kind === 'message') {
       if (e.via === 'cmux' && e.messageId) {
         const id = e.messageId.toLowerCase()
         if (cmuxIds[id]) continue

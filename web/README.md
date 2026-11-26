@@ -28,6 +28,7 @@ URL options (mock mode):
 - `?stepup=1` starts with the mock step-up done; otherwise the code modal opens on the first write. Any 6 digits pass
   once; `000000` is wrong.
 - `?ask=1` raises a mock cmux permission ask; `?remote=off` acts as if the Mac had `remote.disabled`.
+- `?slashbusy=1` makes the first mock slash command answer `busy`.
 - New sprint → "mock 시나리오" picks one of: success, retry, permission ask, cancel, handoff.
 - Settings → "연결 끊김 시뮬레이션" drops all streams for 4 s (disconnect banner + resume with `since`).
 
@@ -111,6 +112,7 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `POST /api/projects {name, description?, initPrompt?}` | write: `git init -b main` under the first root, README, first commit; `initPrompt` starts a session |
 | `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |
 | `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message --json` (16 KiB max) → `{data: {sessionId, messageId, state}}` (`queued`/`delivered`) |
+| `POST /api/cmux/sessions/:id/slash {text}` | write: types `/name args` into the session's prompt (see "Slash commands") → `{data: {sessionId, command, confirmed}}`; 409 `busy` while Claude works |
 | `POST /api/cmux/permissions/:askId {decision}` | write: answer a permission ask (`allow`/`deny`) |
 
 A sent message shows at once as a bubble ("보내는 중" → "전달 대기"/"전달됨", or "전송 실패" with a retry). The runner maps
@@ -137,6 +139,9 @@ console ──cookie──▶ Worker ──▶ DO RunnerHub ("default") ◀─�
 - `RunnerHub` keeps transcripts in memory only (last 500 events per session). Storage holds `lastSeen` and the
   session list. Hibernation API; a viewer count per session drives `subscribe`/`unsubscribe` to the runner.
 - Wire protocol: `runner/sodarun/protocol.py` (runner ↔ hub) and `worker/cmux/protocol.ts` (hub ↔ console).
+- Background tasks panel: the runner follows background `Agent`/`Bash`/`Workflow` launches and their
+  `<task-notification>` lines over the whole transcript (`runner/sodarun/tasks.py`) and sends a `tasks` snapshot
+  event with every subscribe answer and on each change. Only the redacted description (≤ 120 chars) is sent.
 
 ### Install the runner on the Mac
 
@@ -184,8 +189,39 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
   (`POST /api/cmux/sessions/:id/trust|close`, step-up). Trust re-reads that surface, checks it is the dialog for the
   session's own folder, moves from "No, exit" to "Yes, I trust this folder" (one Down), presses one Enter and confirms
   the dialog is gone within 3 s. Only for sessions the runner created; `~/.claude.json` is never edited by the runner.
+- Slash commands: a message goes through `cmux agent message`, which hands it to Claude as a quoted message, so
+  `/compact` would not run. Typing `/` in the composer opens a menu of the session's built-ins, skills and commands
+  (`runner/sodarun/catalog.py`: `~/.claude/{skills,commands}`, `<cwd>/.claude/{skills,commands}`, enabled plugins as
+  `<plugin>:<name>`; frontmatter `description` only, redacted, ≤ 500 entries and 64 KiB, cached per cwd for 60 s,
+  sent as a `catalog` frame on subscribe). A message that starts with a known `/name` goes to `send_slash`: one line,
+  ≤ 2 KiB, no control characters or `\` (cmux would turn `\n` into Enter). The runner checks the name against the
+  catalog, reads `sidebar-state` (only idle/waiting/done; `busy` while running), runs
+  `cmux send --workspace <ws> --surface <stored surface> -- <text>` (no `--force`: cmux refuses over a draft or a
+  dialog), then `send-key enter`, and reads the screen for up to 2 s to see the prompt clear (`confirmed`). An
+  unknown `/word` is sent as a normal message after a confirm.
 - cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
   `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
+
+### Older history
+
+The stream starts with the last 200 transcript lines. Scrolling near the top (or "이전 대화 불러오기") sends
+`{type:'history', beforeSeq, limit≤200}` on the chat socket; the hub forwards it to the runner and returns
+`{type:'history', events, fromSeq, toSeq, hasMore, final}` to that socket only (never into its live buffer). The runner keeps
+a per-file index of line offsets (`runner/sodarun/history.py`), so a page reads only its own bytes; one page is at most 200
+lines and 4 MiB of events. Older items are prepended with the first visible item kept in place; "대화의 시작" shows when
+`hasMore` is false. A short tail (tool-heavy) is filled with up to two older pages. Loaded history stays in memory per
+session while the app is open; a reload starts from the tail again.
+
+### Attachments (📎)
+
+Up to 4 images (png, jpeg, webp, gif, heic; 20 MB) or videos (mp4, mov; 200 MB) per message. Each file goes
+`POST /api/cmux/sessions/:id/attachments {uploadId, name, mime, size, sha256}` → `POST /api/cmux/attachments/:uploadId/chunks
+{index, data}` (512 KiB raw, base64; one request per chunk, forwarded to the runner at once, never stored) → `…/end`, or `…/abort`.
+All four are writes (step-up, same origin). The runner (`runner/sodarun/attachments.py`) writes to
+`<session cwd>/.soda-attachments/<yyyymmdd-hhmmss>-<rand>.<ext>` (never the user's file name), checks size, sha256 and magic
+bytes, converts HEIC to JPEG (`sips`), and extracts up to 8 frames of a video (`ffprobe`/`ffmpeg`, optional). It adds
+`.soda-attachments/` to the repo's `info/exclude`; partial files go on abort, after 2 min idle and at runner start. The message
+then ends with a `첨부:` block of paths relative to the cwd, which Claude Code reads; the chat shows it as thumbnails/chips.
 
 ## PWA (home screen app)
 

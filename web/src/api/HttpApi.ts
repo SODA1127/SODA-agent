@@ -30,6 +30,9 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  SentCmuxSlash,
+  AttachmentBegin,
+  AttachmentStored,
 } from './types'
 
 /** Keepalive text; the RunnerHub answers it without waking (WebSocket auto-response). */
@@ -53,7 +56,7 @@ export class HttpApi implements ConsoleApi {
   readonly kind = 'http' as const
   readonly cmuxKind = 'http' as const
   private readonly base: string
-  /** Open stream sockets per session (media fetches go over them). */
+  /** Open chat sockets per session (history pages and media fetches go over them). */
   private readonly streams = new Map<string, Set<WebSocket>>()
   private readonly mediaListeners = new Map<string, MediaListener>()
 
@@ -114,14 +117,28 @@ export class HttpApi implements ConsoleApi {
     )
   }
 
+  /** An open stream socket of the session, if there is one now. */
+  private openStream(sessionId: string): WebSocket | undefined {
+    for (const ws of this.streams.get(sessionId) ?? []) if (ws.readyState === WebSocket.OPEN) return ws
+    return undefined
+  }
+
   /** An open stream socket of the session, waiting a little for one to open. */
   private async streamSocket(sessionId: string): Promise<WebSocket | undefined> {
     const deadline = Date.now() + MEDIA_SOCKET_WAIT_MS
     for (;;) {
-      for (const ws of this.streams.get(sessionId) ?? []) if (ws.readyState === WebSocket.OPEN) return ws
+      const ws = this.openStream(sessionId)
+      if (ws) return ws
       if (Date.now() > deadline) return undefined
       await new Promise((r) => setTimeout(r, 200))
     }
+  }
+
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+    const ws = this.openStream(sessionId)
+    if (!ws) return false
+    ws.send(JSON.stringify({ type: 'history', beforeSeq, limit }))
+    return true
   }
 
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
@@ -158,6 +175,35 @@ export class HttpApi implements ConsoleApi {
     const state = typeof r.data?.state === 'string' ? r.data.state : undefined
     const messageId = typeof r.data?.messageId === 'string' && r.data.messageId.length <= 128 ? r.data.messageId : undefined
     return { ...(state ? { state } : {}), ...(messageId ? { messageId } : {}) }
+  }
+
+  async sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
+    const r = await this.request<{ data?: { command?: unknown; confirmed?: unknown } }>(
+      'POST',
+      `/api/cmux/sessions/${encodeURIComponent(sessionId)}/slash`,
+      { text },
+    )
+    return {
+      ...(typeof r.data?.command === 'string' ? { command: r.data.command.slice(0, 128) } : {}),
+      ...(typeof r.data?.confirmed === 'boolean' ? { confirmed: r.data.confirmed } : {}),
+    }
+  }
+
+  async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
+    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/attachments`, meta)
+  }
+
+  async sendAttachmentChunk(uploadId: string, index: number, data: string): Promise<void> {
+    await this.request('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/chunks`, { index, data })
+  }
+
+  async endAttachment(uploadId: string): Promise<AttachmentStored> {
+    const r = await this.request<{ data?: unknown }>('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/end`, {})
+    return toStored(r.data)
+  }
+
+  async abortAttachment(uploadId: string): Promise<void> {
+    await this.request('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/abort`, {})
   }
 
   async trustCmuxFolder(sessionId: string): Promise<void> {
@@ -306,4 +352,14 @@ export class HttpApi implements ConsoleApi {
     if (res.status === 204) return undefined as T
     return (await res.json()) as T
   }
+}
+
+const ATTACH_PATH_RE = /^\.soda-attachments\/[A-Za-z0-9._-]{1,128}$/
+
+/** The runner's answer to attach_end, keeping only well-formed relative paths. */
+export function toStored(v: unknown): AttachmentStored {
+  const d = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  const files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string' && ATTACH_PATH_RE.test(f)).slice(0, 8) : []
+  const original = typeof d.original === 'string' && ATTACH_PATH_RE.test(d.original) ? d.original : undefined
+  return { kind: d.kind === 'video' ? 'video' : 'image', files, ...(original ? { original } : {}) }
 }
