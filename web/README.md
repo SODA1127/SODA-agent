@@ -142,6 +142,14 @@ tail -f ~/Library/Logs/soda-runner.log
 ../runner/uninstall.sh          # remove (keeps runner.json unless --purge-config)
 ```
 
+**cmux socket access.** cmux's default socket mode ("cmux processes only") lets only processes
+started inside cmux terminals write to cmux. The runner runs from launchd, so `agent message`,
+new/close workspace and send-key fail with "액세스 거부됨". Switch cmux to **Password mode**:
+add `"automation": {"socketControlMode": "password", "socketPassword": "<random>"}` to
+`~/.config/cmux/cmux.json` (back it up first), run `cmux reload-config`, and put the same value in
+`runner.json` as `cmuxPassword`. The runner exports it as `CMUX_SOCKET_PASSWORD` and never logs it.
+Processes inside cmux terminals keep working without a password.
+
 Local end-to-end: put `RUNNER_TOKEN` in `.dev.vars`, `npm run worker:dev`, and point a runner config at
 `ws://localhost:8787/runner/connect` with the same token.
 
