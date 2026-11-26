@@ -9,3 +9,4 @@ playwright-report/
 .dev.vars.*
 !.dev.vars.example
 *.local
+dist-auth/
