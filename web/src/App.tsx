@@ -7,6 +7,7 @@ import { qk } from './api/queries'
 import { RequireAuth } from './auth/AuthGate'
 import { AppShell } from './components/layout/AppShell'
 import { PermissionProvider } from './components/permission/PermissionContext'
+import { CmuxScreen } from './screens/CmuxScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { NewSprintScreen } from './screens/NewSprintScreen'
 import { NotFoundScreen } from './screens/NotFoundScreen'
@@ -66,6 +67,8 @@ export function AppRoutes() {
         <Route path="projects/:projectId" element={<ProjectsScreen />} />
         <Route path="new" element={<NewSprintScreen />} />
         <Route path="sessions" element={<SessionsScreen />} />
+        <Route path="cmux" element={<CmuxScreen />} />
+        <Route path="cmux/:sessionId" element={<CmuxScreen />} />
         <Route path="settings" element={<SettingsScreen />} />
         <Route path="sprints/:sprintId" element={<SessionScreen />} />
         <Route path="sprints/:sprintId/result" element={<ResultScreen />} />

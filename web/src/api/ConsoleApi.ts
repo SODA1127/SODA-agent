@@ -1,4 +1,6 @@
 import type {
+  CmuxSessionList,
+  CmuxStreamMessage,
   ConnectionStatus,
   CreateSprintInput,
   Decision,
@@ -11,6 +13,7 @@ import type {
 } from './types'
 
 export type EventCallback = (event: SprintEvent) => void
+export type CmuxCallback = (message: CmuxStreamMessage) => void
 /** Connection state of one stream. `closed` means the caller should reconnect. */
 export type StatusCallback = (status: ConnectionStatus) => void
 
@@ -26,9 +29,14 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/sprints/:id/cancel       cancelSprint
  *   POST /api/permissions/:askId       decidePermission
  *   WS   /api/sprints/:id/events?since subscribe
+ *   GET  /api/cmux/sessions            listCmuxSessions
+ *   WS   /api/cmux/sessions/:id/stream?since  subscribeCmux
  */
 export interface ConsoleApi {
+  /** Backend of the sprint screens. */
   readonly kind: 'mock' | 'http'
+  /** Backend of the cmux screens (can differ: production uses http for cmux, mock for sprints). */
+  readonly cmuxKind: 'mock' | 'http'
   listProjects(): Promise<Project[]>
   listSkills(): Promise<Skill[]>
   listSprints(projectId: string): Promise<SprintSummary[]>
@@ -42,6 +50,13 @@ export interface ConsoleApi {
    * Returns an unsubscribe function.
    */
   subscribe(sprintId: string, since: number, cb: EventCallback, onStatus?: StatusCallback): () => void
+  /** cmux sessions known to the Mac runner, plus whether the runner is online. */
+  listCmuxSessions(): Promise<CmuxSessionList>
+  /**
+   * Chat events of one cmux session with `seq > since` (since=0: recent history), then live ones.
+   * Returns an unsubscribe function. `closed` status means the caller should reconnect.
+   */
+  subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void
 }
 
 export class ApiError extends Error {

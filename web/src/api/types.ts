@@ -102,3 +102,41 @@ export interface CreateSprintInput {
 }
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed'
+
+// ---- cmux session viewer (view-only) ----------------------------------------
+// Wire format: web/worker/cmux/protocol.ts and runner/sodarun/protocol.py.
+
+export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
+  | { kind: 'message'; role: 'user' | 'assistant'; text: string }
+  | { kind: 'tool_call'; id: string; name: string; input: string }
+  | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+)
+
+export interface CmuxSession {
+  id: string
+  agent: string
+  cwd: string
+  workspace?: string
+  surface?: string
+  activeWorkspace?: boolean
+  activeSurface?: boolean
+  /** ISO time of the last activity. */
+  updated: string
+  /** The Claude Code process is still running. */
+  pidExists: boolean
+  /** cmux runtime status, e.g. `running` or `idle`. */
+  status?: string
+}
+
+export interface CmuxSessionList {
+  runnerOnline: boolean
+  lastSeen: string | null
+  items: CmuxSession[]
+}
+
+/** Frames on `WS /api/cmux/sessions/:id/stream`. */
+export type CmuxStreamMessage =
+  | { type: 'runner'; online: boolean }
+  | { type: 'events'; events: CmuxEvent[] }
+  | { type: 'reset' }
+  | { type: 'unavailable'; reason: string }

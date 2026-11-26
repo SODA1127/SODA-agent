@@ -1,5 +1,7 @@
-import { ApiError, type ConsoleApi, type EventCallback, type StatusCallback } from './ConsoleApi'
+import { ApiError, type CmuxCallback, type ConsoleApi, type EventCallback, type StatusCallback } from './ConsoleApi'
 import type {
+  CmuxSessionList,
+  CmuxStreamMessage,
   CreateSprintInput,
   Decision,
   DiffFile,
@@ -10,16 +12,39 @@ import type {
   SprintSummary,
 } from './types'
 
+/** Keepalive text; the RunnerHub answers it without waking (WebSocket auto-response). */
+export const WS_PING = '{"type":"ping"}'
+const WS_PING_MS = 30_000
+
 /**
- * Typed stub for the real backend (Worker → Durable Object → Mac soda-runner).
- * The Worker does not serve these routes yet; see "실제 실행 구조" in the design doc.
+ * Real backend (Worker → Durable Object → Mac soda-runner).
+ * The cmux routes are live. Sprint routes are not served yet (see "실제 실행 구조"),
+ * so production pairs this with MockApi for sprints (`createApi`).
  */
 export class HttpApi implements ConsoleApi {
   readonly kind = 'http' as const
+  readonly cmuxKind = 'http' as const
   private readonly base: string
 
   constructor(base = '') {
     this.base = base
+  }
+
+  listCmuxSessions(): Promise<CmuxSessionList> {
+    return this.request('GET', '/api/cmux/sessions')
+  }
+
+  subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
+    return this.openSocket(
+      `/api/cmux/sessions/${encodeURIComponent(sessionId)}/stream`,
+      since,
+      (data) => {
+        const msg = JSON.parse(data) as CmuxStreamMessage
+        if (msg && typeof msg === 'object' && 'type' in msg && msg.type !== ('pong' as string)) cb(msg)
+      },
+      onStatus,
+      true,
+    )
   }
 
   listProjects(): Promise<Project[]> {
@@ -55,26 +80,56 @@ export class HttpApi implements ConsoleApi {
   }
 
   subscribe(sprintId: string, since: number, cb: EventCallback, onStatus?: StatusCallback): () => void {
+    return this.openSocket(
+      `/api/sprints/${encodeURIComponent(sprintId)}/events`,
+      since,
+      (data) => cb(JSON.parse(data) as SprintEvent),
+      onStatus,
+      false,
+    )
+  }
+
+  private openSocket(
+    path: string,
+    since: number,
+    onData: (data: string) => void,
+    onStatus: StatusCallback | undefined,
+    keepalive: boolean,
+  ): () => void {
     const origin = this.base || window.location.origin
-    const url = new URL(`/api/sprints/${encodeURIComponent(sprintId)}/events`, origin)
+    const url = new URL(path, origin)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('since', String(since))
     onStatus?.('connecting')
-    const ws = new WebSocket(url)
     let closedByUs = false
-    ws.onopen = () => onStatus?.('open')
+    let ping: ReturnType<typeof setInterval> | undefined
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      setTimeout(() => !closedByUs && onStatus?.('closed'), 0)
+      return () => {
+        closedByUs = true
+      }
+    }
+    ws.onopen = () => {
+      onStatus?.('open')
+      if (keepalive) ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(WS_PING), WS_PING_MS)
+    }
     ws.onmessage = (m) => {
       try {
-        cb(JSON.parse(String(m.data)) as SprintEvent)
+        onData(String(m.data))
       } catch {
-        // Ignore frames that are not events (e.g. keepalive).
+        // Ignore frames that do not parse (e.g. keepalive).
       }
     }
     ws.onclose = () => {
+      clearInterval(ping)
       if (!closedByUs) onStatus?.('closed')
     }
     return () => {
       closedByUs = true
+      clearInterval(ping)
       ws.close()
     }
   }

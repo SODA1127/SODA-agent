@@ -4,6 +4,9 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 const LIVE_PERMISSION = 'sp-0144' // users-api, permission scenario, starts on load
 const LIVE_RETRY = 'sp-0146' // schedule-bot, retry scenario, starts on load
 const DONE_HANDOFF = 'sp-0141' // briefing-web, finished with a 3-file diff
+// Seeded mock cmux sessions (see src/api/mock/cmux.ts):
+const CMUX_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01' // SODA-agent, scripted live chat
+const CMUX_WEB = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02' // briefing-web, history with a failed build
 
 async function shot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: `screenshots/${info.project.name}-${name}.png`, fullPage: false })
@@ -116,6 +119,76 @@ test.describe('screens', () => {
   })
 })
 
+test.describe('cmux sessions', () => {
+  test('list', async ({ page }, info) => {
+    await page.goto('/cmux')
+    await expect(page.getByTestId('cmux-row').first()).toContainText('SODA-agent')
+    await expect(page.getByTestId('cmux-row')).toHaveCount(5)
+    await expect(page.getByRole('link', { name: 'cmux', exact: true }).first()).toHaveAttribute('aria-current', 'page')
+    await assertNoHorizontalOverflow(page, info)
+    await shot(page, info, '13-cmux-list')
+  })
+
+  test('chat', async ({ page }, info) => {
+    await page.goto(`/cmux/${CMUX_WEB}`)
+    await expect(page.getByTestId('bubble-user').first()).toBeVisible()
+    await expect(page.getByTestId('tool-call').first()).toBeVisible()
+    await expect(page.getByTestId('view-only')).toContainText('보기 전용')
+    if (isMobile(info)) {
+      await expect(page.getByRole('navigation', { name: '주 메뉴' })).toBeHidden() // full-screen chat
+    } else {
+      await expect(page.getByTestId('cmux-desktop')).toBeVisible()
+      await expect(page.locator('[data-testid="cmux-row"][aria-current="page"]')).toContainText('briefing-web')
+    }
+    // Pinned to the newest message.
+    await expect
+      .poll(() => page.getByTestId('cmux-scroll').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+      .toBeLessThan(2)
+    await assertNoHorizontalOverflow(page, info)
+    await shot(page, info, '14-cmux-chat')
+  })
+
+  test('live chat: jump button when scrolled up', async ({ page }, info) => {
+    // A short window so the scripted chat overflows quickly at both widths.
+    await page.setViewportSize({ width: isMobile(info) ? 390 : 1440, height: isMobile(info) ? 844 : 640 })
+    await page.goto(`/cmux/${CMUX_LIVE}?speed=3`)
+    await expect(page.getByTestId('bubble-user').first()).toBeVisible()
+    const scroller = page.getByTestId('cmux-scroll')
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 }).toBeGreaterThan(200)
+    // Scroll to the top and fire the scroll event now, so a resize in the same frame cannot re-pin.
+    await scroller.evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await expect(page.getByTestId('new-messages')).toBeVisible({ timeout: 10_000 })
+    await assertNoHorizontalOverflow(page, info)
+    await shot(page, info, '15-cmux-new-messages')
+    await page.getByTestId('new-messages').click()
+    await expect(page.getByTestId('new-messages')).toBeHidden()
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+      .toBeLessThan(80)
+  })
+
+  test('runner offline', async ({ page }, info) => {
+    await page.goto(`/cmux${isMobile(info) ? '' : `/${CMUX_WEB}`}?runner=offline`)
+    await expect(page.getByTestId('runner-offline').first()).toBeVisible()
+    await assertNoHorizontalOverflow(page, info)
+    await shot(page, info, '16-cmux-offline')
+  })
+
+  test('reconnect banner after a dropped stream', async ({ page }, info) => {
+    await page.goto('/settings')
+    await page.getByTestId('simulate-disconnect').click()
+    await page.getByRole('link', { name: 'cmux', exact: true }).first().click()
+    await page.getByTestId('cmux-row').first().click()
+    await expect(page.getByTestId('cmux-reconnecting')).toBeVisible()
+    await assertNoHorizontalOverflow(page, info)
+    await expect(page.getByTestId('cmux-reconnecting')).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByTestId('bubble-user').first()).toBeVisible()
+  })
+})
+
 test.describe('dark theme', () => {
   test.use({ colorScheme: 'dark' })
   test('projects and session in dark', async ({ page }, info) => {
@@ -127,6 +200,9 @@ test.describe('dark theme', () => {
     await expect(page.getByTestId('permission-panel')).toBeVisible()
     await assertNoHorizontalOverflow(page, info)
     await shot(page, info, '12-dark-permission')
+    await page.goto(`/cmux/${CMUX_WEB}`)
+    await expect(page.getByTestId('bubble-user').first()).toBeVisible()
+    await shot(page, info, '18-dark-cmux-chat')
   })
 })
 
@@ -200,6 +276,47 @@ test.describe('login (auth build, /api stubbed)', () => {
     await page.getByRole('button', { name: '로그인' }).click()
     await expect(page).toHaveURL(`${AUTH}/sessions`)
     await expect(page.getByRole('heading', { name: '세션' })).toBeVisible()
+  })
+
+  test('cmux over HttpApi (production build, stubbed Worker)', async ({ page }, info) => {
+    const sid = '30e0516d-0000-4000-8000-0000000000aa'
+    await page.route('**/api/session', (r) => r.fulfill({ json: { authenticated: true } }))
+    await page.route('**/api/cmux/sessions', (r) =>
+      r.fulfill({
+        json: {
+          runnerOnline: true,
+          lastSeen: new Date().toISOString(),
+          items: [
+            { id: sid, agent: 'claude', cwd: '/Users/me/projects/real-thing', updated: new Date().toISOString(), pidExists: true, status: 'running' },
+          ],
+        },
+      }),
+    )
+    let streamUrl = ''
+    await page.routeWebSocket('**/api/cmux/sessions/*/stream*', (ws) => {
+      streamUrl = ws.url()
+      ws.send(JSON.stringify({ type: 'runner', online: true }))
+      ws.send(
+        JSON.stringify({
+          type: 'events',
+          events: [
+            { seq: 3, sub: 0, kind: 'message', role: 'user', text: 'HttpApi로 받은 질문', ts: new Date().toISOString() },
+            { seq: 5, sub: 0, kind: 'tool_call', id: 't1', name: 'Bash', input: 'git status' },
+            { seq: 6, sub: 0, kind: 'tool_result', id: 't1', ok: true, text: 'nothing to commit' },
+            { seq: 8, sub: 0, kind: 'message', role: 'assistant', text: '작업 트리가 깨끗합니다.' },
+          ],
+        }),
+      )
+    })
+    await page.goto(`${AUTH}/cmux`)
+    await expect(page.getByTestId('cmux-row')).toContainText('real-thing')
+    await page.getByTestId('cmux-row').click()
+    await expect(page.getByTestId('bubble-assistant')).toContainText('작업 트리가 깨끗합니다.')
+    expect(streamUrl).toMatch(new RegExp(`/api/cmux/sessions/${sid}/stream\\?since=0$`))
+    await page.goto(`${AUTH}/settings`)
+    await expect(page.getByTestId('mode-http')).toBeVisible()
+    await expect(page.getByTestId('mode-mock')).toBeVisible()
+    await shot(page, info, '17-settings-api-modes')
   })
 
   test('shows the rate-limit message on 429', async ({ page }) => {

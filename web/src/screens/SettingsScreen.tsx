@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { isMockApi } from '../api'
+import { mockSprints } from '../api'
 import { useApi } from '../api/ApiContext'
 import { authDisabled, logout } from '../auth/auth'
 import { sessionKey } from '../auth/AuthGate'
@@ -15,6 +15,7 @@ export function SettingsScreen() {
   const dark = useMediaQuery('(prefers-color-scheme: dark)')
   const [loggingOut, setLoggingOut] = useState(false)
   const [dropped, setDropped] = useState(false)
+  const mock = mockSprints(api)
 
   return (
     <div>
@@ -28,8 +29,15 @@ export function SettingsScreen() {
 
         <Section title="연결">
           <Card>
-            <Row label="API" value={<span className="font-mono">{api.kind}</span>} />
-            {isMockApi(api) && (
+            <Row label="스프린트 API" value={<ModeBadge kind={api.kind} />} />
+            <Row label="cmux API" value={<ModeBadge kind={api.cmuxKind} />} />
+            <p className="py-3 text-[13px] text-muted" data-testid="api-mode-note">
+              {api.cmuxKind === 'http'
+                ? 'cmux 화면은 Mac 실행기(soda-runner)가 보내는 실제 세션을 보여 줍니다.'
+                : 'cmux 화면은 목업 세션을 보여 줍니다.'}{' '}
+              {api.kind === 'mock' ? '스프린트 화면은 아직 목업입니다.' : ''}
+            </p>
+            {mock && (
               <div className="space-y-2 pt-3">
                 <p className="text-[13px] text-muted">
                   모든 이벤트 스트림을 4초 동안 끊습니다. 배너가 뜨고, 다시 연결되면 놓친 이벤트를 <code className="font-mono">since</code>로 이어 받습니다.
@@ -37,7 +45,7 @@ export function SettingsScreen() {
                 <Button
                   className="w-full"
                   onClick={() => {
-                    api.simulateDisconnect(4000)
+                    mock.simulateDisconnect(4000)
                     setDropped(true)
                     setTimeout(() => setDropped(false), 4000)
                   }}
@@ -78,6 +86,21 @@ export function SettingsScreen() {
         <p className="text-center font-mono text-xs text-faint">soda-console 0.1.0</p>
       </div>
     </div>
+  )
+}
+
+function ModeBadge({ kind }: { kind: 'mock' | 'http' }) {
+  return (
+    <span
+      data-testid={`mode-${kind}`}
+      className={
+        kind === 'http'
+          ? 'inline-flex h-6 items-center rounded-md bg-ok-soft px-2 font-mono text-xs font-medium text-ok'
+          : 'inline-flex h-6 items-center rounded-md bg-surface-2 px-2 font-mono text-xs font-medium text-muted'
+      }
+    >
+      {kind === 'http' ? 'http · 실제' : 'mock · 목업'}
+    </span>
   )
 }
 

@@ -1,7 +1,8 @@
-import { ApiError, type ConsoleApi, type EventCallback, type StatusCallback } from '../ConsoleApi'
+import { ApiError, type CmuxCallback, type ConsoleApi, type EventCallback, type StatusCallback } from '../ConsoleApi'
 import {
   PROFILES,
   REMOTE_PROFILE_CAP,
+  type CmuxSessionList,
   type CreateSprintInput,
   type Decision,
   type DiffFile,
@@ -12,6 +13,7 @@ import {
   type SprintEventBody,
   type SprintSummary,
 } from '../types'
+import { MockCmux } from './cmux'
 import { ScenarioRun, walkSteps } from './runner'
 import { buildScenario, SCENARIO_IDS, type Scenario, type ScenarioId } from './scenarios'
 import { SEED_PROJECTS, SEED_SKILLS, SEED_SPRINTS, type SeedSprint } from './seed'
@@ -28,6 +30,8 @@ export interface MockApiOptions {
   /** Real ms before an unanswered permission ask is denied. Default 120 000. */
   permissionTimeoutMs?: number
   now?: () => number
+  /** Mock Mac runner state for the cmux screens. Default true. */
+  cmuxRunnerOnline?: boolean
 }
 
 interface Subscriber {
@@ -53,6 +57,8 @@ const HISTORY_TIME_SCALE = 7
 
 export class MockApi implements ConsoleApi {
   readonly kind = 'mock' as const
+  readonly cmuxKind = 'mock' as const
+  readonly cmux: MockCmux
   private readonly speed: number
   private readonly latency: number
   private readonly permissionTimeoutMs: number | undefined
@@ -75,6 +81,13 @@ export class MockApi implements ConsoleApi {
     this.permissionTimeoutMs = opts.permissionTimeoutMs
     this.now = opts.now ?? Date.now
     if (opts.seed ?? true) this.loadSeed(opts.autoStart ?? true)
+    this.cmux = new MockCmux({
+      speed: this.speed,
+      latency: this.latency,
+      now: this.now,
+      runnerOnline: opts.cmuxRunnerOnline,
+      autoStart: opts.autoStart ?? true,
+    })
   }
 
   // ---- mock-only controls -------------------------------------------------
@@ -90,6 +103,7 @@ export class MockApi implements ConsoleApi {
     for (const rec of this.sprints.values()) {
       for (const sub of rec.subs) this.closeSub(rec, sub)
     }
+    this.cmux.disconnect(ms)
     clearTimeout(this.downTimer)
     this.downTimer = setTimeout(() => (this.downUntil = 0), ms)
   }
@@ -111,6 +125,7 @@ export class MockApi implements ConsoleApi {
     for (const rec of this.sprints.values()) rec.run?.dispose()
     for (const t of this.pendingTimers) clearTimeout(t)
     clearTimeout(this.downTimer)
+    this.cmux.dispose()
   }
 
   // ---- ConsoleApi ---------------------------------------------------------
@@ -197,6 +212,14 @@ export class MockApi implements ConsoleApi {
       sub.closed = true
       rec?.subs.delete(sub)
     }
+  }
+
+  listCmuxSessions(): Promise<CmuxSessionList> {
+    return this.cmux.list()
+  }
+
+  subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
+    return this.cmux.subscribe(sessionId, since, cb, onStatus)
   }
 
   // ---- internals ----------------------------------------------------------

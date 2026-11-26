@@ -4,7 +4,7 @@ import { useApi } from '../../api/ApiContext'
 import { useOnline } from '../../hooks/useOnline'
 import { cx } from '../../lib/format'
 import { useDisconnected, useHub } from '../../state/HubContext'
-import { ActivityIcon, FolderIcon, OfflineIcon, PlusIcon, SettingsIcon } from '../icons'
+import { ActivityIcon, FolderIcon, OfflineIcon, PlusIcon, SettingsIcon, TerminalIcon } from '../icons'
 import { PermissionDock } from '../permission/PermissionSheet'
 import { usePermissions } from '../permission/PermissionContext'
 import { Wordmark } from '../ui'
@@ -20,27 +20,32 @@ const NAV: NavItem[] = [
   { to: '/', label: '프로젝트', icon: FolderIcon },
   { to: '/new', label: '새 스프린트', icon: PlusIcon },
   { to: '/sessions', label: '세션', icon: ActivityIcon, badge: true },
+  { to: '/cmux', label: 'cmux', icon: TerminalIcon },
   { to: '/settings', label: '설정', icon: SettingsIcon },
 ]
 
 function isActivePath(to: string, pathname: string): boolean {
   if (to === '/') return pathname === '/' || pathname.startsWith('/projects')
   if (to === '/sessions') return pathname.startsWith('/sessions') || pathname.startsWith('/sprints')
+  if (to === '/cmux') return pathname === '/cmux' || pathname.startsWith('/cmux/')
   return pathname.startsWith(to)
 }
 
 export function AppShell() {
   const liveSession = useMatch('/sprints/:sprintId')
+  const cmuxChat = useMatch('/cmux/:sessionId')
+  // Full-height screens with their own footer: no tab bar on mobile.
+  const fullScreen = !!liveSession || !!cmuxChat
   return (
     <div className="min-h-dvh bg-bg text-fg lg:flex">
       <Sidebar />
       <div className="min-w-0 flex-1">
         <DisconnectBanner />
-        <main className={cx('min-w-0', !liveSession && 'pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0')}>
+        <main className={cx('min-w-0', !fullScreen && 'pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0')}>
           <Outlet />
         </main>
       </div>
-      {!liveSession && <TabBar />}
+      {!fullScreen && <TabBar />}
       <PermissionDock />
     </div>
   )
@@ -92,7 +97,9 @@ function Sidebar() {
       </nav>
       <div className="space-y-1 border-t border-border px-5 py-4 text-xs text-faint">
         <ConnectionLine />
-        <p className="font-mono">api: {api.kind}</p>
+        <p className="font-mono">
+          api: {api.kind} · cmux: {api.cmuxKind}
+        </p>
       </div>
     </aside>
   )
@@ -117,7 +124,7 @@ function TabBar() {
       aria-label="주 메뉴"
       className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface/95 backdrop-blur lg:hidden"
     >
-      <ul className="grid grid-cols-4">
+      <ul className="grid grid-cols-5">
         {NAV.map((item) => (
           <li key={item.to}>
             <Link

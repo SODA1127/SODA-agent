@@ -11,12 +11,15 @@ export default defineConfig(({ mode }) => {
   if (mode === 'production' && process.env.VITE_AUTH === 'off') {
     throw new Error('VITE_AUTH=off is not allowed in a production (deploy) build')
   }
+  const define: Record<string, string> = {}
+  if (AUTH_OFF_MODES.has(mode) && !process.env.VITE_AUTH) define['import.meta.env.VITE_AUTH'] = JSON.stringify('off')
+  // Deploy builds read real cmux sessions through the Worker; sprints stay mocked until SprintHub exists.
+  if (!process.env.VITE_CMUX_API) {
+    define['import.meta.env.VITE_CMUX_API'] = JSON.stringify(mode === 'production' ? 'http' : 'mock')
+  }
   return {
     plugins: [react(), tailwindcss()],
-    define:
-      AUTH_OFF_MODES.has(mode) && !process.env.VITE_AUTH
-        ? { 'import.meta.env.VITE_AUTH': JSON.stringify('off') }
-        : {},
+    define,
     preview: { port: 4173, strictPort: true },
     test: {
       globals: true,

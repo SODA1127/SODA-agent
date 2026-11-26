@@ -8,6 +8,7 @@ export const qk = {
   sprints: (projectId: string) => ['sprints', projectId] as const,
   sprint: (id: string) => ['sprint', id] as const,
   diff: (id: string) => ['diff', id] as const,
+  cmuxSessions: ['cmux', 'sessions'] as const,
 }
 
 export function useProjects() {
@@ -86,5 +87,19 @@ export function useDecidePermission() {
   const api = useApi()
   return useMutation({
     mutationFn: ({ askId, decision }: { askId: string; decision: Decision }) => api.decidePermission(askId, decision),
+  })
+}
+
+/** cmux sessions, newest activity first. Polled: the runner pushes changes every 5 s. */
+export function useCmuxSessions() {
+  const api = useApi()
+  return useQuery({
+    queryKey: qk.cmuxSessions,
+    queryFn: async () => {
+      const list = await api.listCmuxSessions()
+      return { ...list, items: [...list.items].sort((a, b) => b.updated.localeCompare(a.updated)) }
+    },
+    refetchInterval: 5_000,
+    staleTime: 2_000,
   })
 }

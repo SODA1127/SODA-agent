@@ -12,6 +12,7 @@ export function PermissionSheet() {
   const head = queue[0]
   const onSessionPage = useMatch('/sprints/:sprintId')
   const sessionSprintId = onSessionPage?.params.sprintId
+  const onCmuxChat = useMatch('/cmux/:sessionId')
   const autoOpened = useRef(new Set<string>())
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -43,7 +44,9 @@ export function PermissionSheet() {
           'fixed left-1/2 z-30 inline-flex min-h-11 -translate-x-1/2 items-center gap-2 rounded-full border border-accent bg-surface px-4 text-sm font-medium text-accent shadow-lg',
           sessionSprintId
             ? 'bottom-[calc(84px+env(safe-area-inset-bottom))]'
-            : 'bottom-[calc(68px+env(safe-area-inset-bottom))]',
+            : onCmuxChat
+              ? 'bottom-[calc(56px+env(safe-area-inset-bottom))]' // above the "보기 전용" footer
+              : 'bottom-[calc(68px+env(safe-area-inset-bottom))]',
         )}
       >
         <ShieldIcon size={16} />

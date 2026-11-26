@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useApi } from '../api/ApiContext'
-import { isMockApi } from '../api'
+import { mockSprints } from '../api'
 import { SCENARIO_IDS, SCENARIO_LABELS, type ScenarioId } from '../api/mock/scenarios'
 import { useCreateSprint, useProjects, useSkills } from '../api/queries'
 import { PROFILES, REMOTE_PROFILE_CAP, type Backend, type Profile, type Skill } from '../api/types'
@@ -58,7 +58,7 @@ export function NewSprintScreen() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     if (!projectId || !skillId || !goal.trim()) return
-    if (isMockApi(api)) api.setNextScenario(scenario === 'auto' ? undefined : scenario)
+    mockSprints(api)?.setNextScenario(scenario === 'auto' ? undefined : scenario)
     const { sprintId } = await create.mutateAsync({ projectId, skill: skillId, goal: goal.trim(), profile, backend })
     navigate(`/sprints/${sprintId}`)
   }
@@ -129,7 +129,7 @@ export function NewSprintScreen() {
           />
         </Field>
 
-        {isMockApi(api) && (
+        {mockSprints(api) && (
           <Field label="mock 시나리오" htmlFor="scenario" hint="mock 모드 전용. 자동은 5개 시나리오를 순서대로 돌립니다.">
             <select
               id="scenario"
