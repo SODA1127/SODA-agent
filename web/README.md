@@ -105,7 +105,7 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `WS /api/cmux/live` | runner state + every open permission ask on connect, then updates (cookie, same Origin) |
 | `GET /api/projects` | `{runnerOnline, items:[{name, path, branch, dirty, lastCommitAt, sessions}], remote}` (cookie) |
 | `GET /api/stepup` | `{configured, active, expiresAt}` |
-| `POST /api/stepup {code}` | TOTP (SHA-1, 30 s, 6 digits, ±1 step) → `soda_stepup` cookie (HttpOnly, Secure, SameSite=Strict, 15 min, bound to the session). A reused step → 401 `code_reused`; 5 tries / 60 s per IP (`LOGIN_LIMITER`) |
+| `POST /api/stepup {code}` | TOTP (SHA-1, 30 s, 6 digits, ±1 step) → `soda_stepup` cookie (HttpOnly, Secure, SameSite=Strict, 1 hour, bound to the session). A reused step → 401 `code_reused`; 5 tries / 60 s per IP (`LOGIN_LIMITER`) |
 | `POST /api/stepup {lock:true}` | clears the step-up cookie ("지금 잠금") |
 | `POST /api/projects {name, description?, initPrompt?}` | write: `git init -b main` under the first root, README, first commit; `initPrompt` starts a session |
 | `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |

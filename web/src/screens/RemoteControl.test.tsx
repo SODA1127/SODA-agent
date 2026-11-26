@@ -171,7 +171,7 @@ describe('settings', () => {
     renderWithApp(<SettingsScreen />, { api })
     const section = await screen.findByTestId('remote-settings')
     await waitFor(() => expect(within(section).getByTestId('remote-state')).toHaveTextContent('켜짐'))
-    await waitFor(() => expect(within(section).getByTestId('stepup-left')).toHaveTextContent(/1[45]:\d\d/))
+    await waitFor(() => expect(within(section).getByTestId('stepup-left')).toHaveTextContent(/5[89]:\d\d/))
     await user.click(within(section).getByRole('button', { name: '지금 잠금' }))
     await waitFor(() => expect(within(section).getByTestId('stepup-left')).toHaveTextContent('잠김'))
     expect(within(section).getByRole('button', { name: '지금 잠금' })).toBeDisabled()

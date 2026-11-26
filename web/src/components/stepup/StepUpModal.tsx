@@ -61,7 +61,7 @@ export function StepUpModal({ onDone, onCancel }: { onDone: () => void; onCancel
             <h2 id="stepup-title" className="text-[16px] font-semibold">
               2차 인증
             </h2>
-            <p className="mt-0.5 text-[13.5px] text-muted">인증 앱의 6자리 코드를 입력하세요. 15분 동안 쓰기 작업이 열립니다.</p>
+            <p className="mt-0.5 text-[13.5px] text-muted">인증 앱의 6자리 코드를 입력하세요. 1시간 동안 쓰기 작업이 열립니다.</p>
           </div>
           <button
             type="button"

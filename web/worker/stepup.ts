@@ -1,11 +1,11 @@
-// `soda_stepup` cookie: proof of a fresh TOTP code, 15 minutes, bound to the session cookie.
+// `soda_stepup` cookie: proof of a fresh TOTP code, 1 hour, bound to the session cookie.
 // Signed with a key derived from SESSION_SECRET for this purpose only, so a session token
 // can never pass as a step-up token (or the other way round).
 
 import { base64UrlToBytes, bytesToBase64Url } from './auth'
 
 export const STEPUP_COOKIE = 'soda_stepup'
-export const STEPUP_TTL_SECONDS = 15 * 60
+export const STEPUP_TTL_SECONDS = 60 * 60
 const DERIVATION_LABEL = 'soda-console/stepup/v1'
 
 export interface StepUpPayload {

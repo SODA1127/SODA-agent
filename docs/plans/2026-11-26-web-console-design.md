@@ -135,7 +135,7 @@ cmux 보기(a) 위에 쓰기 기능을 얹는다. 모두 Mac에서 코드를 실
 
 ### 보호 계층
 1. 비밀번호 세션(기존).
-2. **TOTP step-up**: 쓰기 API는 `soda_stepup` 쿠키(HMAC, 15분, HttpOnly/Secure/SameSite=Strict)가 있어야 한다. `POST /api/stepup {code}`: RFC 6238(SHA-1, 30초, 6자리, ±1 step), Worker secret `TOTP_SECRET`(base32). 같은 time-step 재사용 거부(DO에 마지막 사용 step 저장). 시도 제한은 로그인과 같은 rate limiter.
+2. **TOTP step-up**: 쓰기 API는 `soda_stepup` 쿠키(HMAC, 1시간, HttpOnly/Secure/SameSite=Strict)가 있어야 한다. `POST /api/stepup {code}`: RFC 6238(SHA-1, 30초, 6자리, ±1 step), Worker secret `TOTP_SECRET`(base32). 같은 time-step 재사용 거부(DO에 마지막 사용 step 저장). 시도 제한은 로그인과 같은 rate limiter.
 3. **실행기 측 강제**(Worker를 믿지 않는다):
    - 경로 화이트리스트: `runner.json`의 `roots`(기본 `["~/Documents/git"]`). realpath가 root 안이어야 한다. 심볼릭 링크 탈출 거부.
    - 원격 제어 스위치: `~/.config/soda-console/remote.disabled` 파일이 있으면 모든 쓰기 명령 거부(보기는 유지).

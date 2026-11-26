@@ -54,7 +54,7 @@ describe('TOTP (RFC 6238 / RFC 4226)', () => {
 })
 
 describe('step-up token', () => {
-  it('lasts 15 minutes and belongs to one session', async () => {
+  it('lasts 1 hour and belongs to one session', async () => {
     const token = await signStepUp(SECRET, 'session-a', NOW)
     expect(await verifyStepUp(token, SECRET, 'session-a', NOW + 60_000)).toMatchObject({ sid: await sessionBinding('session-a') })
     expect(await verifyStepUp(token, SECRET, 'session-a', NOW + STEPUP_TTL_SECONDS * 1000)).toBeNull() // expired
@@ -240,15 +240,15 @@ describe('/api/stepup', () => {
   const key = base32Decode(RFC_SEED)
   const codeAt = async (ms: number) => hotp(key, totpStep(ms))
 
-  it('a valid code sets a hardened 15-minute cookie bound to the session', async () => {
+  it('a valid code sets a hardened 1-hour cookie bound to the session', async () => {
     const res = await handle(post('/api/stepup', { code: await codeAt(NOW) }, { cookie: `soda_session=${session}` }), env, NOW)
     expect(res.status).toBe(200)
     const set = res.headers.get('set-cookie')!
-    expect(set).toMatch(/^soda_stepup=[\w-]+\.[\w-]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=900$/)
+    expect(set).toMatch(/^soda_stepup=[\w-]+\.[\w-]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=3600$/)
     const token = /^soda_stepup=([^;]+)/.exec(set)![1]
     expect(await verifyStepUp(token, SECRET, session, NOW)).not.toBeNull()
     const state = await handle(new Request(ORIGIN + '/api/stepup', { headers: { cookie: `soda_session=${session}; soda_stepup=${token}` } }), env, NOW + 1000)
-    expect(await state.json()).toEqual({ configured: true, active: true, expiresAt: new Date(NOW + 900_000).toISOString() })
+    expect(await state.json()).toEqual({ configured: true, active: true, expiresAt: new Date(NOW + 3_600_000).toISOString() })
   })
 
   it('refuses a replayed code (same time step), and older steps', async () => {

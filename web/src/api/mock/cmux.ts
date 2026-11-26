@@ -138,7 +138,7 @@ export interface MockCmuxOptions {
 export const MOCK_ROOT = '/Users/me/projects'
 /** The code the mock step-up refuses as wrong. Any other 6 digits pass (once). */
 export const MOCK_BAD_CODE = '000000'
-export const STEPUP_MS = 15 * 60_000
+export const STEPUP_MS = 60 * 60_000
 
 interface MockRepo {
   name: string

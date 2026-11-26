@@ -142,7 +142,7 @@ function RemoteControlSettings() {
       )}
       <div className="space-y-2 py-3">
         <p className="text-[13px] text-muted">
-          메시지 보내기, 세션·프로젝트 만들기, 권한 승인은 인증 앱 코드를 넣은 뒤 15분 동안 열립니다. Mac에서{' '}
+          메시지 보내기, 세션·프로젝트 만들기, 권한 승인은 인증 앱 코드를 넣은 뒤 1시간 동안 열립니다. Mac에서{' '}
           <code className="font-mono">touch ~/.config/soda-console/remote.disabled</code>로 모두 끌 수 있습니다.
         </p>
         <div className="grid grid-cols-2 gap-2.5">
