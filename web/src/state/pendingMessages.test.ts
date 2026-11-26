@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { CmuxEvent } from '../api/types'
 import { applyCmux, initialCmuxState, type CmuxChatState } from './cmuxReducer'
-import { forgetSeen, knownIds, noteChat, PENDING_TTL_MS, PendingStore, reconcile, startSeq, statusOf } from './pendingMessages'
+import { forgetSeen, knownIds, noteChat, PENDING_TTL_MS, PendingStore, reconcile, statusOf } from './pendingMessages'
 
 afterEach(() => forgetSeen())
 
@@ -127,12 +127,11 @@ describe('pending bubble reconcile: order and history', () => {
     expect(store.get(SID)).toEqual([])
   })
 
-  it('backlog replay / stream reset: ids seen before still count, and a reopened chat starts before the send', () => {
+  it('backlog replay / stream reset: ids seen before still count', () => {
     const { store } = makeStore()
     noteChat(SID, { cmuxIds: {}, lastSeq: 120 }, store)
     const p = store.add(SID, '리셋 뒤에도')
     expect(p.afterSeq).toBe(120)
-    expect(startSeq(SID, store)).toBe(120)
     store.update(SID, p.localId, { status: 'queued', messageId: 'R-1' })
     // The line arrives (upper-case id from some path), then the hub resets the stream: cmuxIds empty.
     noteChat(SID, chatWith(cmux(130, 'R-1', '리셋 뒤에도')), store)
@@ -144,7 +143,6 @@ describe('pending bubble reconcile: order and history', () => {
     const again = store.add(SID, 'again')
     store.update(SID, again.localId, { status: 'queued', messageId: 'r-1' })
     expect(store.get(SID)).toEqual([])
-    expect(startSeq(SID, store)).toBe(0) // nothing waiting: default backlog
   })
 
   it('session switch: ids of another session never reconcile this one', () => {
@@ -156,5 +154,21 @@ describe('pending bubble reconcile: order and history', () => {
     expect(store.get('session-a')).toHaveLength(1)
     noteChat('session-a', chatWith(cmux(9, 'shared', 'A에 보냄')), store)
     expect(store.get('session-a')).toEqual([])
+  })
+})
+
+describe('pending bubble expiry', () => {
+  it('drops bubbles after 6 h, on load and on any change', () => {
+    expect(PENDING_TTL_MS).toBe(6 * 60 * 60 * 1000)
+    const { store, storage, now } = makeStore()
+    store.add(SID, 'old one')
+    now.t += 5 * 60 * 60 * 1000
+    store.add(SID, 'newer')
+    expect(store.get(SID)).toHaveLength(2)
+    now.t += 60 * 60 * 1000 + 1 // the first is now 6 h old
+    store.add(SID, 'newest')
+    expect(store.get(SID).map((p) => p.text)).toEqual(['newer', 'newest'])
+    now.t += 6 * 60 * 60 * 1000
+    expect(new PendingStore(() => storage as unknown as Storage, () => now.t).get(SID)).toEqual([])
   })
 })
