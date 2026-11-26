@@ -86,6 +86,12 @@ describe('FileChip', () => {
     expect(screen.getByTestId('bubble-file')).toHaveAttribute('data-state', 'saved')
   })
 
+  it('a hardlinked file is a security refusal too', async () => {
+    const { downloadErrorText, mediaErrorText } = await import('../../api/mediaTransfer')
+    expect(downloadErrorText('hardlink')).toBe('보안상 받을 수 없는 파일이에요')
+    expect(mediaErrorText('hardlink')).toBe('보안상 볼 수 없는 파일이에요')
+  })
+
   it('badges and sizes', () => {
     expect(fileBadge('pdf').label).toBe('PDF')
     expect(fileBadge('gz').label).toBe('ZIP')

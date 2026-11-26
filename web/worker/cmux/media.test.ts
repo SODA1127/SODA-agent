@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MEDIA_IDLE_MS, MEDIA_MAX_ACTIVE, MEDIA_PER_MINUTE } from './mediaRelay'
+import { HUB_PER_MINUTE, MEDIA_IDLE_MS, MEDIA_MAX_ACTIVE, MEDIA_PER_MINUTE } from './mediaRelay'
 import { ATTACH_CHUNK_B64_CHARS, MAX_FRAME_BYTES, parseMediaRequest, parseRunnerMessage } from './protocol'
 import { RunnerHub, type HubState } from './RunnerHub'
 
@@ -219,11 +219,18 @@ describe('RunnerHub downloads and hibernation', () => {
     await hub.acceptRunner(asWs(runner))
     await hub.webSocketMessage(asWs(runner), '{"type":"hello","version":"0.1.0"}')
     const ws = new FakeSocket()
-    hub.acceptConsole(asWs(ws), SID, 0)
+    hub.acceptConsole(asWs(ws), SID, 0, 'a'.repeat(64))
     return { runner, ws }
   }
   const grant = async (ref: string, sessionId = SID) =>
-    (await (await hub.fetch(new Request('https://hub/download_grant', { method: 'POST', body: JSON.stringify({ sessionId, ref }) }))).json()) as { ticket: string }
+    (await (
+      await hub.fetch(
+        new Request('https://hub/download_grant', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId, ref, console: 'a'.repeat(64), stepUp: 'f'.repeat(64), stepUpExp: now + 3_600_000 }),
+        }),
+      )
+    ).json()) as { ticket: string }
   const fileMsg = (reqId: string, ref: string, ticket: string) => JSON.stringify({ type: 'fetch_file', reqId, sessionId: SID, ref, ticket })
   const REF = 'p:0123456789abcdef'
 
@@ -266,10 +273,121 @@ describe('RunnerHub downloads and hibernation', () => {
     const woken = new RunnerHub(state as unknown as HubState, {}, () => now) // in-memory maps gone
     await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_begin', reqId: req, ref: '3:0', mime: 'image/png', size: 3 }))
     expect(ws.messages().at(-1)).toMatchObject({ type: 'media_begin', reqId: 'pv-000002' })
+    await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_chunk', reqId: req, index: 0, data: 'AAAA' }))
     await woken.webSocketMessage(asWs(ws), JSON.stringify({ type: 'media_ack', reqId: 'pv-000002', index: 0 }))
     expect(runner.messages().at(-1)).toEqual({ type: 'media_ack', reqId: req, index: 0 })
     await woken.webSocketMessage(asWs(runner), JSON.stringify({ type: 'media_end', reqId: req, sha256: 'a'.repeat(64) }))
     expect(ws.messages().at(-1)).toMatchObject({ type: 'media_end', reqId: 'pv-000002' })
-    expect(ws.att).toEqual({ media: {} })
+    expect(ws.att).toEqual({ console: 'a'.repeat(64), media: {} })
+  })
+})
+
+describe('security review: hub side (I1, M1, M4)', () => {
+  let state: ReturnType<typeof fakeState>
+  let hub: RunnerHub
+  let now = 1_000_000
+
+  beforeEach(() => {
+    state = fakeState()
+    now = 1_000_000
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+  })
+
+  async function runner() {
+    const r = new FakeSocket()
+    await hub.acceptRunner(asWs(r))
+    await hub.webSocketMessage(asWs(r), '{"type":"hello","version":"0.1.0"}')
+    return r
+  }
+  function viewer(consoleId = 'c'.repeat(64), sessionId = SID) {
+    const ws = new FakeSocket()
+    hub.acceptConsole(asWs(ws), sessionId, 0, consoleId)
+    return ws
+  }
+  const preview = (reqId: string) => JSON.stringify({ type: 'fetch_media', reqId, sessionId: SID, ref: '3:0' })
+  const chunk = (reqId: unknown, index: number) => JSON.stringify({ type: 'media_chunk', reqId, index, data: 'AAAA' })
+  const ack = (reqId: string, index: number) => JSON.stringify({ type: 'media_ack', reqId, index })
+
+  it('I1: an ack beyond the chunks forwarded is dropped, and a chunk past the window ends the transfer', async () => {
+    const r = await runner()
+    const ws = viewer()
+    await hub.webSocketMessage(asWs(ws), preview('pv-000001'))
+    const req = r.messages().at(-1)!.reqId
+    await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_begin', reqId: req, ref: '3:0', mime: 'image/png', size: 9 }))
+    const before = r.messages().length
+    await hub.webSocketMessage(asWs(ws), ack('pv-000001', 10_000)) // nothing forwarded yet
+    await hub.webSocketMessage(asWs(ws), ack('pv-000001', 0))
+    expect(r.messages().length).toBe(before)
+    await hub.webSocketMessage(asWs(r), chunk(req, 0))
+    await hub.webSocketMessage(asWs(ws), ack('pv-000001', 5)) // only chunk 0 exists
+    await hub.webSocketMessage(asWs(ws), ack('pv-000001', 0))
+    expect(r.messages().slice(before)).toEqual([{ type: 'media_ack', reqId: req, index: 0 }])
+    // The runner may be at most 4 chunks ahead of the last ack the hub passed on: 1..4 pass, 5 is cut.
+    for (const i of [1, 2, 3, 4]) await hub.webSocketMessage(asWs(r), chunk(req, i))
+    expect(ws.messages().filter((m) => m.type === 'media_chunk')).toHaveLength(5)
+    await hub.webSocketMessage(asWs(r), chunk(req, 5))
+    expect(ws.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'pv-000001', reason: 'bad_frame' })
+    expect(r.messages().at(-1)).toEqual({ type: 'media_cancel', reqId: req })
+    expect(hub.media.activeCount).toBe(0)
+  })
+
+  it('I1: the forwarded count survives a wake, so acks keep flowing', async () => {
+    const r = await runner()
+    const ws = viewer()
+    await hub.webSocketMessage(asWs(ws), preview('pv-000002'))
+    const req = r.messages().at(-1)!.reqId
+    await hub.webSocketMessage(asWs(r), chunk(req, 0))
+    const woken = new RunnerHub(state as unknown as HubState, {}, () => now)
+    await woken.webSocketMessage(asWs(ws), ack('pv-000002', 0))
+    expect(r.messages().at(-1)).toEqual({ type: 'media_ack', reqId: req, index: 0 })
+  })
+
+  it('M4: at most 6 transfers across all sockets, and a per-minute cap for the whole hub', async () => {
+    const r = await runner()
+    const sockets = [viewer(), viewer(), viewer()]
+    let n = 0
+    for (const ws of sockets) for (let i = 0; i < 3; i++) await hub.webSocketMessage(asWs(ws), preview(`hub-cap-${n++}`))
+    const fetches = r.messages().filter((m) => m.type === 'fetch_media')
+    expect(fetches).toHaveLength(6)
+    expect(sockets[2].messages().filter((m) => m.reason === 'rate_limited')).toHaveLength(3)
+    // Finish them all, then hammer from fresh sockets: the hub-wide minute cap holds.
+    for (const f of fetches) await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_error', reqId: f.reqId, reason: 'not_found' }))
+    const count = () => r.messages().filter((m) => m.type === 'fetch_media').length
+    for (let s = 0; s < 60; s++) {
+      const ws = viewer()
+      for (let i = 0; i < 3; i++) {
+        const before = count()
+        await hub.webSocketMessage(asWs(ws), preview(`burst-${s}-${i}x`))
+        if (count() > before) {
+          await hub.webSocketMessage(asWs(r), JSON.stringify({ type: 'media_error', reqId: r.messages().at(-1)!.reqId, reason: 'not_found' }))
+        }
+      }
+    }
+    expect(count()).toBe(HUB_PER_MINUTE)
+  })
+
+  it('M1: a ticket only works on a socket of the same console login, while the step-up lasts', async () => {
+    const r = await runner()
+    const mine = viewer('a'.repeat(64))
+    const other = viewer('b'.repeat(64))
+    const grant = async (exp = now + 3_600_000) =>
+      ((await (
+        await hub.fetch(new Request('https://hub/download_grant', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: SID, ref: 'p:0123456789abcdef', console: 'a'.repeat(64), stepUp: 'f'.repeat(64), stepUpExp: exp }),
+        }))
+      ).json()) as { ticket: string }).ticket
+    const use = (ws: FakeSocket, reqId: string, ticket: string) =>
+      hub.webSocketMessage(asWs(ws), JSON.stringify({ type: 'fetch_file', reqId, sessionId: SID, ref: 'p:0123456789abcdef', ticket }))
+    await use(other, 'dl-other-1', await grant())
+    expect(other.messages().at(-1)).toMatchObject({ reqId: 'dl-other-1', reason: 'stepup_required' })
+    await use(mine, 'dl-mine-01', await grant(now + 10_000))
+    expect(r.messages().at(-1)).toMatchObject({ type: 'fetch_file', stepUp: true })
+    const late = await grant(now + 10_000)
+    now += 20_000 // the step-up ran out before the ticket was used
+    await use(mine, 'dl-mine-02', late)
+    expect(mine.messages().at(-1)).toMatchObject({ reqId: 'dl-mine-02', reason: 'stepup_required' })
+    const bad = await hub.fetch(new Request('https://hub/download_grant', { method: 'POST', body: JSON.stringify({ sessionId: SID, ref: 'p:0123456789abcdef' }) }))
+    expect(bad.status).toBe(400) // no console binding: no ticket
   })
 })

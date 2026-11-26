@@ -21,6 +21,7 @@ export function downloadErrorText(reason: string): string {
     case 'too_large':
       return '너무 커요 (100MB 초과)'
     case 'sensitive':
+    case 'hardlink':
       return '보안상 받을 수 없는 파일이에요'
     case 'stepup_required':
       return '인증이 필요해요'
@@ -42,6 +43,7 @@ export function mediaErrorText(reason: string): string {
     case 'too_large':
       return '너무 커요'
     case 'sensitive':
+    case 'hardlink':
       return '보안상 볼 수 없는 파일이에요'
     case 'stepup_required':
       return '인증이 필요해요'

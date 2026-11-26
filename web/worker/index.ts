@@ -8,6 +8,7 @@ import {
   timingSafeEqual,
   verifySession,
 } from './auth'
+import { sha256Hex } from './cmux/mediaRelay'
 import { ASK_ID_RE, MEDIA_REF_RE, parseConsoleCommand, SESSION_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
 import { clearStepUpCookie, signStepUp, STEPUP_COOKIE, STEPUP_TTL_SECONDS, stepUpCookie, verifyStepUp } from './stepup'
 import { verifyTotp } from './totp'
@@ -202,10 +203,18 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (body instanceof Response) return body
     const ref = (body as { ref?: unknown } | null)?.ref
     if (typeof ref !== 'string' || !MEDIA_REF_RE.test(ref)) return json({ error: 'bad_request' }, 400)
+    // The ticket is bound to this login (session cookie hash), the step-up (cookie hash, expiry), the session and the ref.
+    const stepUpExp = (await stepUpExpiry(request, env, nowMs)) as number
     const res = await hub(env).fetch('https://hub/download_grant', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: dl[1], ref }),
+      body: JSON.stringify({
+        sessionId: dl[1],
+        ref,
+        console: await sha256Hex(sessionToken(request) ?? ''),
+        stepUp: await sha256Hex(readCookie(request.headers.get('cookie'), STEPUP_COOKIE) ?? ''),
+        stepUpExp,
+      }),
     })
     return withHeaders(res, { 'cache-control': 'no-store' })
   }
@@ -263,6 +272,8 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
   const target = new URL('https://hub/stream')
   target.searchParams.set('session', id)
   target.searchParams.set('since', url.searchParams.get('since') ?? '0')
+  // Which login this socket is (download tickets are bound to it). Never the cookie itself.
+  target.searchParams.set('console', await sha256Hex(sessionToken(request) ?? ''))
   return hub(env).fetch(new Request(target, request))
 }
 

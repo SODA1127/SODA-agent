@@ -18,7 +18,7 @@
 
 import { EventBuffer } from './buffer'
 import { parseSince, planJoin, planLeave, planResubscribe, runnerOnline } from './hubLogic'
-import { MediaRelay } from './mediaRelay'
+import { CONSOLE_ID_RE, MediaRelay } from './mediaRelay'
 import {
   byteLength,
   eventFrames,
@@ -189,12 +189,19 @@ export class RunnerHub {
       return jsonResponse(result, commandStatus(result))
     }
     if (url.pathname === '/download_grant' && request.method === 'POST') {
-      // The worker checked the session, same origin and the step-up before it came here.
-      const { sessionId, ref } = ((await request.json().catch(() => ({}))) ?? {}) as { sessionId?: unknown; ref?: unknown }
-      if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId) || typeof ref !== 'string' || !MEDIA_REF_RE.test(ref)) {
+      // The worker checked the session, same origin and the step-up before it came here, and binds
+      // the ticket to the console login and the step-up (hashes of their cookies).
+      const b = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>
+      const hex = (v: unknown) => typeof v === 'string' && CONSOLE_ID_RE.test(v)
+      if (
+        typeof b.sessionId !== 'string' || !SESSION_ID_RE.test(b.sessionId) || typeof b.ref !== 'string' || !MEDIA_REF_RE.test(b.ref) ||
+        !hex(b.console) || !hex(b.stepUp) || !Number.isSafeInteger(b.stepUpExp)
+      ) {
         return jsonResponse({ ok: false, error: 'bad_request' }, 400)
       }
-      return jsonResponse(await this.media.grant(sessionId, ref))
+      return jsonResponse(
+        await this.media.grant({ sessionId: b.sessionId, ref: b.ref, console: b.console as string, stepUp: b.stepUp as string, stepUpExp: b.stepUpExp as number }),
+      )
     }
     if (url.pathname === '/stepup/claim' && request.method === 'POST') {
       const { step } = ((await request.json().catch(() => ({}))) ?? {}) as { step?: unknown }
@@ -219,7 +226,7 @@ export class RunnerHub {
       const id = url.searchParams.get('session') ?? ''
       if (!SESSION_ID_RE.test(id)) return new Response('bad session id', { status: 400 })
       const [client, server] = Object.values(new WebSocketPair())
-      this.acceptConsole(server, id, parseSince(url.searchParams.get('since')))
+      this.acceptConsole(server, id, parseSince(url.searchParams.get('since')), url.searchParams.get('console') ?? undefined)
       return new Response(null, { status: 101, webSocket: client })
     }
     return new Response('not found', { status: 404 })
@@ -331,9 +338,11 @@ export class RunnerHub {
     await this.touch(true)
   }
 
-  acceptConsole(ws: WebSocket, sessionId: string, since: number): void {
+  /** `consoleId`: hash of the console's session cookie (the worker sets it); download tickets are bound to it. */
+  acceptConsole(ws: WebSocket, sessionId: string, since: number, consoleId?: string): void {
     const viewersBefore = this.ctx.getWebSockets(sessionTag(sessionId)).length
     this.ctx.acceptWebSocket(ws, [CONSOLE_TAG, sessionTag(sessionId)])
+    this.media.setConsole(ws, consoleId)
     const runner = this.runner()
     send(ws, { type: 'runner', online: !!runner })
     const catalog = this.catalogs.get(sessionId)

@@ -320,6 +320,9 @@ describe('cmux console routes (cookie)', () => {
     const u = new URL(env.RUNNER_HUB.seen[0].url)
     expect(u.searchParams.get('session')).toBe(SID)
     expect(u.searchParams.get('since')).toBe('42')
+    // The login the socket belongs to, as a hash (download tickets are bound to it); never the cookie.
+    expect(u.searchParams.get('console')).toMatch(/^[a-f0-9]{64}$/)
+    expect(u.toString()).not.toContain('soda_session')
   })
 
   it('rejects the stream without a cookie, cross-origin, without Origin, or without upgrade', async () => {

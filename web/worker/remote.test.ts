@@ -388,6 +388,11 @@ describe('download route (Claude → console files)', () => {
     expect(ok.status).toBe(200)
     const [input, init] = env.RUNNER_HUB.stub.fetch.mock.calls[0] as [string, RequestInit]
     expect(String(input)).toBe('https://hub/download_grant')
-    expect(JSON.parse(String(init.body))).toEqual({ sessionId: SID, ref: REF })
+    const sent = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(sent).toMatchObject({ sessionId: SID, ref: REF, stepUpExp: NOW + STEPUP_TTL_SECONDS * 1000 })
+    // Bound to this login and this step-up, by hash only: no cookie leaves the worker.
+    expect(sent.console).toMatch(/^[a-f0-9]{64}$/)
+    expect(sent.stepUp).toMatch(/^[a-f0-9]{64}$/)
+    expect(String(init.body)).not.toContain(session)
   })
 })
