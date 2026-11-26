@@ -196,9 +196,19 @@ def test_mcp_servers_join_the_registry_and_close_at_sprint_end(repo: Path, tmp_p
     starts = tmp_path / "starts.txt"
     provider = ScriptedProvider([Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
                                  Completion("done", [], "stop")])
-    h = manifest_harness(repo, tmp_path, provider, {"mcp_servers": [fake("f", "--start-count", str(starts))]})
+    started = {}
+    real_start = harness_mod.McpToolset.start
+
+    def start_spy(self, *a, **kw):
+        started["args"] = (a, kw)
+        return real_start(self, *a, **kw)
+
+    monkeypatch.setattr(harness_mod.McpToolset, "start", start_spy)
+    h = manifest_harness(repo, tmp_path, provider, {"mcp_servers": [fake("f", "--start-count", str(starts))]},
+                         profile="full")
     assert h.run_sprint("fix").unwrap().state is HarnessState.DONE
     assert "f__echo" in seen["registry"]
+    assert started["args"] == ((), {})  # neutral cwd, not the worktree
     pid = int(starts.read_text().split()[0])
     assert wait_dead(pid)  # closed in finally
     # the model was offered the remote tool
@@ -219,8 +229,23 @@ def test_mcp_servers_are_not_started_for_read_only(repo: Path, tmp_path: Path, m
     assert not starts.exists()
 
 
+def test_mcp_servers_need_profile_full(repo: Path, tmp_path: Path, monkeypatch):
+    """MCP servers run outside the sandbox: skill sprints start them only under full."""
+    from tests.protocols.test_mcp_client import fake
+
+    seen = spy_generate(monkeypatch)
+    starts = tmp_path / "starts.txt"
+    provider = ScriptedProvider([Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
+                                 Completion("done", [], "stop")])
+    h = manifest_harness(repo, tmp_path, provider, {"mcp_servers": [fake("f", "--start-count", str(starts))]})
+    h.run_sprint("fix")
+    assert "f__echo" not in seen["registry"]
+    assert not starts.exists()
+
+
 def test_bad_mcp_servers_fail_the_sprint(repo: Path, tmp_path: Path):
     h = manifest_harness(repo, tmp_path, ScriptedProvider([]),
-                         {"mcp_servers": [{"name": "a", "command": "x"}, {"name": "a", "command": "y"}]})
+                         {"mcp_servers": [{"name": "a", "command": "x"}, {"name": "a", "command": "y"}]},
+                         profile="full")
     res = h.run_sprint("x")
     assert not res.is_ok() and "duplicate MCP server" in res.error

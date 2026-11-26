@@ -28,7 +28,14 @@ Rules (from buzz):
 Permissions: a :class:`RemoteTool` is never read-only, so the gate treats it
 like any non-built-in tool: read-only → DENY, workspace-write → ASK (DENY in
 unattended runs), full → ALLOW. Servers are human-configured (skill manifest,
-ACP client) and run outside the OS sandbox, with the workspace as cwd.
+ACP client) and run OUTSIDE the OS sandbox. So they never start in the
+workspace: the cwd is :data:`NEUTRAL_CWD` (``/``) unless the caller passes
+one, and the command is resolved to an absolute path once, at
+:meth:`McpToolset.start` (relative commands and relative ``PATH`` entries
+are refused). A restart runs that same file, so code the agent writes in
+the workspace (``./server``, a planted binary on a relative ``PATH`` entry,
+a local ``node_modules``) is never what runs. Skill sprints start servers
+only under the ``full`` profile (core/harness.py).
 """
 from __future__ import annotations
 
@@ -36,6 +43,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -71,6 +79,7 @@ MAX_RESTARTS = 3
 BACKOFF_BASE_S = 1.0
 STOP_GRACE_S = 0.5
 STDERR_LINE_MAX = 1000
+NEUTRAL_CWD = "/"
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -108,6 +117,24 @@ def child_env(extra: Mapping[str, str]) -> dict[str, str]:
     env = {k: os.environ[k] for k in ENV_WHITELIST if k in os.environ}
     env.update(extra)
     return env
+
+
+def resolve_command(command: str, env: Mapping[str, str]) -> str:
+    """``command`` as an absolute, executable path, or ``ValueError``.
+
+    A command with a slash must be absolute. A bare name is looked up in
+    the absolute entries of the child's ``PATH`` only (``.`` or ``bin`` would
+    depend on the cwd)."""
+    if os.sep in command:
+        if not os.path.isabs(command):
+            raise ValueError(f"command {command!r} must be absolute or a bare name on PATH")
+        found = command if os.path.isfile(command) and os.access(command, os.X_OK) else None
+    else:
+        dirs = [d for d in env.get("PATH", "").split(os.pathsep) if d and os.path.isabs(d)]
+        found = shutil.which(command, path=os.pathsep.join(dirs)) if dirs else None
+    if found is None:
+        raise ValueError(f"command {command!r} not found or not executable")
+    return os.path.realpath(found)
 
 
 def result_text(result: Any) -> tuple[bool, str]:
@@ -159,6 +186,7 @@ class RemoteTool(Tool):
 class _Server:
     def __init__(self, spec: ServerSpec) -> None:
         self.spec = spec
+        self.command: str | None = None  # absolute path, resolved once at start
         self.proc: subprocess.Popen | None = None
         self.peer: Peer | None = None
         self.tools: list[dict] = []
@@ -204,13 +232,16 @@ class McpToolset:
 
     # ── lifecycle ────────────────────────────────────────────────────────
 
-    def start(self, cwd: Path | str) -> list[RemoteTool]:
-        """Start every server in ``cwd`` and collect their tools. A server
-        that fails to start is logged and marked dead (no tools from it)."""
+    def start(self, cwd: Path | str = NEUTRAL_CWD) -> list[RemoteTool]:
+        """Resolve each command to an absolute path, start every server in
+        ``cwd`` (default: ``/``, never the workspace) and collect their
+        tools. A server that fails to start is logged and marked dead (no
+        tools from it)."""
         self.cwd = Path(cwd)
         for srv in self._servers.values():
             with srv.lock:
                 try:
+                    srv.command = resolve_command(srv.spec.command, child_env(srv.spec.env))
                     self._spawn(srv)
                 except Exception as e:  # noqa: BLE001 — one bad server must not stop the rest
                     logger.warning("[%s] did not start: %s", srv.label, e)
@@ -231,6 +262,10 @@ class McpToolset:
             registry.register(tool)
             n += 1
         return n
+
+    def command_path(self, name: str) -> str | None:
+        """The absolute command path resolved at start (None if it failed)."""
+        return self._servers[name].command
 
     def is_dead(self, name: str) -> bool:
         return self._servers[name].dead
@@ -283,7 +318,7 @@ class McpToolset:
         """Restart a dead server if allowed now. Returns a problem or None. Caller holds the lock."""
         if not srv.dead:
             return None
-        if self.cwd is None:
+        if self.cwd is None or srv.command is None:
             return "server was never started"
         if srv.restarts >= self.max_restarts:
             return f"server is dead ({srv.dead_reason}); gave up after {srv.restarts} restart(s)"
@@ -304,8 +339,10 @@ class McpToolset:
     def _spawn(self, srv: _Server) -> None:
         self._stop(srv, graceful=False)
         spec = srv.spec
+        if srv.command is None:
+            raise ValueError("command was not resolved")
         proc = subprocess.Popen(
-            [spec.command, *spec.args], cwd=str(self.cwd), env=child_env(spec.env),
+            [srv.command, *spec.args], cwd=str(self.cwd), env=child_env(spec.env),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True,
         )

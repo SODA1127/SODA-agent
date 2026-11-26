@@ -326,7 +326,7 @@ class Harness:
             # commands write (shared /tmp and $TMPDIR are not writable).
             sprint_tmp = Path(tempfile.mkdtemp(prefix="soda-sprint-")).resolve()
             sandbox_roots = self._sandbox_roots(ws.path, sprint_tmp, sandbox_writes) if sandbox else None
-            mcp = self._start_mcp(skill_config.get("mcp_servers"), profile, ws.path, registry)
+            mcp = self._start_mcp(skill_config.get("mcp_servers"), profile, registry)
 
             knowledge = self.knowledge.load_all()
 
@@ -496,19 +496,21 @@ class Harness:
                 self._log(f"   sandbox writes: {p} does not exist; skipped")
         return SandboxRoots.resolve(worktree, (sprint_tmp, *present))
 
-    def _start_mcp(self, servers: Any, profile: str, cwd: Path,
+    def _start_mcp(self, servers: Any, profile: str,
                    registry: ToolRegistry) -> Optional[McpToolset]:
-        """Start the skill's ``mcp_servers`` in the worktree and add their
-        tools (``server__tool``) to ``registry``. Not for read-only runs: the
-        gate denies every remote tool there. The caller closes the toolset."""
+        """Start the skill's ``mcp_servers`` and add their tools
+        (``server__tool``) to ``registry``. Servers run unsandboxed, so only
+        under ``full`` (the gate denies remote tools in unattended
+        workspace-write runs anyway), with a neutral cwd (``/``), never the
+        worktree. The caller closes the toolset."""
         if not servers:
             return None
-        if profile == "read-only":
-            self._log(f"   read-only: not starting {len(servers)} MCP server(s)")
+        if profile != "full":
+            self._log(f"   {profile}: not starting {len(servers)} MCP server(s) (they need profile full)")
             return None
         toolset = McpToolset(servers)
         try:
-            toolset.start(cwd)
+            toolset.start()
             added = toolset.register_into(registry)
         except BaseException:
             toolset.close()

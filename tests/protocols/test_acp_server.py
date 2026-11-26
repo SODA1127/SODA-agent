@@ -212,16 +212,18 @@ def test_cancel_during_llm_call_and_one_prompt_per_session(tmp_path: Path, ws: P
 
 
 def test_session_mcp_servers_are_merged(tmp_path: Path, ws: Path):
-    c = start(tmp_path, [call("m1", "soda__read_file", path="notes.txt"), {"text": "ok"}], SODA_PROFILE="full")
+    from tests.protocols.test_mcp_client import FAKE
+
+    c = start(tmp_path, [call("m1", "f__echo", text="hello via mcp"), call("m2", "f__cwd"), {"text": "ok"}],
+              SODA_PROFILE="full")
     try:
-        sid = handshake(c, ws, mcpServers=[{
-            "name": "soda", "command": sys.executable, "args": ["-I", str(SODA_MCP)],
-            "env": [{"name": "SODA_AUDIT_LOG", "value": str(tmp_path / "mcp-audit.jsonl")}],
-        }])
-        updates, answer = prompt(c, sid, "read via mcp")
+        sid = handshake(c, ws, mcpServers=[{"name": "f", "command": sys.executable, "args": ["-I", FAKE]}])
+        updates, answer = prompt(c, sid, "use mcp")
         assert answer["result"]["stopReason"] == "end_turn"
-        tu = [u for u in updates if u["sessionUpdate"] == "tool_call_update"][0]
-        assert tu["status"] == "completed" and "hello from notes" in tu["content"][0]["content"]["text"]
+        echo, cwd = [u for u in updates if u["sessionUpdate"] == "tool_call_update"]
+        assert echo["status"] == "completed" and "hello via mcp" in echo["content"][0]["content"]["text"]
+        # MCP servers run unsandboxed, so never in the session directory
+        assert cwd["content"][0]["content"]["text"] == "/"
     finally:
         assert c.close() == 0
 

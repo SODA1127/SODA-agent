@@ -187,3 +187,42 @@ def test_cancel_returns_quickly(tmp_path: Path):
         r = tool.run({"seconds": 30}, c)
         assert not r.ok and "cancelled" in r.text
         assert time.monotonic() - t0 < 3
+
+
+# ── I3: neutral cwd, command resolved once ───────────────────────────────
+
+def test_default_cwd_is_neutral(tmp_path: Path):
+    with McpToolset([fake("f")]) as ts:
+        ts.start()
+        assert ts.call("f", "cwd", {}, timeout=5).text == "/"
+
+
+def _launcher(d: Path) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "fakesrv"
+    p.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{FAKE}" "$@"\n')
+    p.chmod(0o755)
+    return p
+
+
+def test_command_is_resolved_to_an_absolute_path_at_start(tmp_path: Path, monkeypatch):
+    first = _launcher(tmp_path / "bin1")
+    monkeypatch.setenv("PATH", f"{first.parent}:{os.environ['PATH']}")
+    with McpToolset([{"name": "f", "command": "fakesrv"}], backoff_base_s=0.0) as ts:
+        ts.start()
+        assert ts.command_path("f") == str(first)
+        # a later PATH change (or a planted binary) does not change what restarts
+        second = _launcher(tmp_path / "bin0")
+        monkeypatch.setenv("PATH", f"{second.parent}:{os.environ['PATH']}")
+        ts.call("f", "exit", {}, timeout=5)
+        assert ts.call("f", "echo", {"text": "again"}, timeout=5).text == "again"
+        assert ts.command_path("f") == str(first)
+
+
+def test_relative_command_and_relative_path_entries_are_refused(tmp_path: Path, monkeypatch):
+    _launcher(tmp_path / "rel")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"rel:{os.environ['PATH']}")
+    with McpToolset([{"name": "a", "command": "./rel/fakesrv"}, {"name": "b", "command": "fakesrv"}]) as ts:
+        assert ts.start() == []
+        assert ts.is_dead("a") and ts.is_dead("b")

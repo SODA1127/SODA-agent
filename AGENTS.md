@@ -94,9 +94,9 @@ soda-agent/
 - 스케줄러는 없다. openclaw cron이 부른다. 지금 cron은 `jobs/` 스크립트를 직접 부르고, `workflows/`는 같은 잡의 대체 경로다.
 
 ### MCP 서버 (스킬 `mcp_servers:`, `core/protocols/mcp_client.py`)
-- 레포 스프린트가 worktree를 cwd로 띄우고, 도구를 `<server>__<tool>` 이름으로 레지스트리에 더한다. 스프린트가 끝나면(`finally`) 프로세스 그룹째 SIGKILL.
-- 원격 도구는 read-only가 아니다: `read-only` → 서버를 띄우지 않음, `workspace-write` → ASK(무인이면 DENY), `full` → ALLOW. 스킬 `tools:` 목록은 내장 도구에만 적용된다.
-- MCP 서버는 sandbox 밖에서 돈다(사람이 설정한 명령). env는 `PATH HOME TERM LANG LC_ALL TMPDIR` + spec의 `env`만. API 키는 넘어가지 않는다.
+- **MCP 서버는 sandbox 밖에서 돈다**(사람이 설정한 명령). 그래서 스킬 `mcp_servers`는 `full` 프로필 스프린트에서만 띄운다(`read-only`·`workspace-write`는 띄우지 않음). 도구는 `<server>__<tool>` 이름으로 레지스트리에 더하고, 스프린트가 끝나면(`finally`) 프로세스 그룹째 SIGKILL.
+- cwd는 worktree가 아니라 중립 경로 `/`. 명령은 시작 때 한 번 절대경로로 resolve한다(상대 경로 명령·`PATH`의 상대 항목 거부). 재시작도 같은 파일을 실행한다. 에이전트가 worktree에 쓴 코드(`./server`, 로컬 `node_modules` …)가 sandbox 밖에서 실행되지 않게 하려는 것.
+- 원격 도구는 read-only가 아니다: `read-only` → DENY, `workspace-write` → ASK(무인이면 DENY), `full` → ALLOW. ACP 클라이언트가 준 `mcpServers`도 같은 규칙(cwd `/`, 절대경로)으로 띄운다. 스킬 `tools:` 목록은 내장 도구에만 적용된다. env는 `PATH HOME TERM LANG LC_ALL TMPDIR` + spec의 `env`만. API 키는 넘어가지 않는다.
 - 상한: 서버 16, 도구 128, 설명 1 KiB, 스키마 4 KiB, 프레임 4 MiB. 타임아웃·연결 끊김 → dead 표시, 다음 호출 때 지수 backoff로 재시작(최대 3회).
 
 ### soda-acp / soda-mcp (`core/protocols/`, `bin/`)

@@ -282,7 +282,7 @@ class AcpServer:
                 mcp = McpToolset(specs)
             except ValueError as e:
                 raise JsonRpcError(INVALID_PARAMS, str(e)) from e
-            mcp.start(cwd.resolve())
+            mcp.start()  # neutral cwd: servers run unsandboxed, never in the workspace
             mcp.register_into(registry)
 
         sid = f"ses_{secrets.token_hex(8)}"

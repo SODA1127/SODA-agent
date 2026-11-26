@@ -97,8 +97,11 @@ Skills are isolated directories containing:
    - Same as `python cli.py acp` / `python cli.py mcp`. Settings: `SODA_PROFILE`,
      `SODA_SANDBOX=0` (only with `full`), `SODA_BACKEND`/`SODA_MODEL` (acp),
      `SODA_AUDIT_LOG`, `SODA_LOG_LEVEL`.
-   - Skills can list `mcp_servers:`; repo sprints start them in the worktree and offer
-     their tools as `<server>__<tool>`.
+   - Skills can list `mcp_servers:`; repo sprints offer their tools as
+     `<server>__<tool>`. **MCP servers run outside the OS sandbox**, so sprints start
+     them only under profile `full`. They run with cwd `/` (never the worktree), and
+     each command is resolved to an absolute path once, at start; restarts run the
+     same file.
 
 ## 🧪 Running Tests
 

@@ -26,6 +26,7 @@ TOOLS = [
     {"name": "spawn", "description": "Start a grandchild; return its pid.", "inputSchema": OBJ},
     {"name": "exit", "description": "Exit without answering.", "inputSchema": OBJ},
     {"name": "fail", "description": "Return isError.", "inputSchema": OBJ},
+    {"name": "cwd", "description": "Return the working directory.", "inputSchema": OBJ},
 ]
 if "--tools" in args:
     n = int(args[args.index("--tools") + 1])
@@ -77,6 +78,8 @@ for line in sys.stdin:
             os._exit(4)
         elif name == "fail":
             text(rid, "it failed", is_error=True)
+        elif name == "cwd":
+            text(rid, os.getcwd())
         else:
             send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool {name}"}})
     else:
