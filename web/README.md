@@ -202,6 +202,16 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
 - cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
   `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
 
+### Older history
+
+The stream starts with the last 200 transcript lines. Scrolling near the top (or "이전 대화 불러오기") sends
+`{type:'history', beforeSeq, limit≤200}` on the chat socket; the hub forwards it to the runner and returns
+`{type:'history', events, fromSeq, toSeq, hasMore, final}` to that socket only (never into its live buffer). The runner keeps
+a per-file index of line offsets (`runner/sodarun/history.py`), so a page reads only its own bytes; one page is at most 200
+lines and 4 MiB of events. Older items are prepended with the first visible item kept in place; "대화의 시작" shows when
+`hasMore` is false. A short tail (tool-heavy) is filled with up to two older pages. Loaded history stays in memory per
+session while the app is open; a reload starts from the tail again.
+
 ### Attachments (📎)
 
 Up to 4 images (png, jpeg, webp, gif, heic; 20 MB) or videos (mp4, mov; 200 MB) per message. Each file goes

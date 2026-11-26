@@ -17,11 +17,14 @@ import {
   eventFrames,
   MAX_FRAME_BYTES,
   parseConsoleCommand,
+  parseConsoleStreamMessage,
   parseRunnerMessage,
   PING,
   PONG,
   SESSION_ID_RE,
   type CmuxAsk,
+  type CmuxEvent,
+  type HistoryPage,
   type CmuxSessionItem,
   type CmuxSessionList,
   type CmuxWorkspace,
@@ -41,6 +44,8 @@ export const CONSOLE_TAG = 'console'
 export const LIVE_TAG = 'live'
 /** An ask older than this is gone on the runner side (120 s + slack), even if the close was lost. */
 export const ASK_TTL_MS = 135_000
+/** A history request the runner never answered is forgotten after this (the console retries). */
+export const HISTORY_TIMEOUT_MS = 20_000
 const MAX_OPEN_ASKS = 50
 const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   send_message: 30_000,
@@ -136,6 +141,8 @@ export class RunnerHub {
   private lastSeen = 0
   private lastSeenWritten = 0
   private readonly waiting = new Map<string, { resolve: (r: CommandResult) => void; timer: ReturnType<typeof setTimeout> }>()
+  /** Older-history requests in flight: reqId → the console socket that asked (one per socket). */
+  private readonly historyReqs = new Map<string, { ws: WebSocket; at: number }>()
 
   constructor(ctx: HubState, _env?: unknown, now: () => number = Date.now) {
     this.ctx = ctx
@@ -188,6 +195,39 @@ export class RunnerHub {
     return new Response('not found', { status: 404 })
   }
 
+  // ---- older history --------------------------------------------------------
+
+  /** `{type:'history', beforeSeq, limit}` from a chat socket → the runner, with a reqId. */
+  private historyRequest(ws: WebSocket, tags: string[], text: string): void {
+    const session = tags.find((t) => t.startsWith('s:'))?.slice(2)
+    const req = session ? parseConsoleStreamMessage(text) : null
+    if (!session || !req) return
+    const now = this.now()
+    for (const [id, r] of this.historyReqs) {
+      if (now - r.at > HISTORY_TIMEOUT_MS) this.historyReqs.delete(id)
+      else if (r.ws === ws) return // one page at a time per socket
+    }
+    const runner = this.runner()
+    if (!runner) {
+      send(ws, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error: 'runner_offline' })
+      return
+    }
+    const reqId = newReqId()
+    this.historyReqs.set(reqId, { ws, at: now })
+    this.toRunner(runner, { type: 'history', reqId, sessionId: session, beforeSeq: req.beforeSeq, limit: req.limit })
+  }
+
+  /** A history frame goes only to the socket that asked; it never touches the live buffer. */
+  private historyAnswer(sessionId: string, events: CmuxEvent[], page: HistoryPage): void {
+    const r = this.historyReqs.get(page.reqId)
+    if (!r) return // timed out, or the hub woke from hibernation: the console asks again
+    if (page.final) this.historyReqs.delete(page.reqId)
+    if (r.ws.readyState !== OPEN || !this.ctx.getTags(r.ws).includes(sessionTag(sessionId))) return
+    // The runner already split the page into frames under the size cap: forward each one as is.
+    const { reqId: _reqId, ...info } = page
+    send(r.ws, { type: 'history', events, ...info })
+  }
+
   // ---- sockets --------------------------------------------------------------
 
   async acceptRunner(ws: WebSocket): Promise<void> {
@@ -234,7 +274,9 @@ export class RunnerHub {
     }
     const tags = this.ctx.getTags(ws)
     if (!tags.includes(RUNNER_TAG)) {
-      // Consoles are view-only. Their pings are answered by the auto-response.
+      // Consoles are view-only; pings are answered by the auto-response. A chat socket may ask
+      // for an older page of its own session.
+      if (typeof message === 'string') this.historyRequest(ws, tags, message)
       return
     }
     if (typeof message !== 'string') return
@@ -264,6 +306,10 @@ export class RunnerHub {
         await this.ctx.storage.put('sessions', msg.items)
         return
       case 'transcript': {
+        if (msg.history) {
+          this.historyAnswer(msg.sessionId, msg.events, msg.history)
+          return
+        }
         const viewers = this.ctx.getWebSockets(sessionTag(msg.sessionId))
         if (viewers.length === 0 && !this.buffers.has(msg.sessionId)) {
           // Nobody watches (late frame after unsubscribe): do not start a buffer.
