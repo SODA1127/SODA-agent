@@ -1,4 +1,4 @@
-import type { CmuxEvent, CmuxStreamMessage } from '../api/types'
+import type { CmuxEvent, CmuxStreamMessage, CmuxTask } from '../api/types'
 import type { ToolCallView } from './sprintReducer'
 
 export type ChatItem =
@@ -25,6 +25,8 @@ export interface CmuxChatState {
   seen: Record<string, true>
   /** cmux message ids already shown. The same message can repeat in later lines; it shows once. */
   cmuxIds: Record<string, true>
+  /** Newest background tasks snapshot (the `tasks` event with the highest seq, sub). */
+  tasks?: { seq: number; sub: number; items: CmuxTask[] }
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
@@ -59,6 +61,7 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
   const items = [...state.items]
   let cmuxIds = state.cmuxIds
   let lastSeq = state.lastSeq
+  let tasks = state.tasks
   let unordered = false
   for (const e of [...fresh].sort(before)) {
     const key = keyOf(e)
@@ -67,7 +70,9 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     lastSeq = Math.max(lastSeq, e.seq)
     const last = items[items.length - 1]
     let item: ChatItem | undefined
-    if (e.kind === 'message') {
+    if (e.kind === 'tasks') {
+      if (!tasks || before(tasks, e) < 0) tasks = { seq: e.seq, sub: e.sub, items: e.items }
+    } else if (e.kind === 'message') {
       if (e.via === 'cmux' && e.messageId) {
         const id = e.messageId.toLowerCase()
         if (cmuxIds[id]) continue
@@ -96,5 +101,5 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     }
   }
   if (unordered) items.sort(before)
-  return { ...state, items, tools, seen, cmuxIds, lastSeq, unavailable: undefined }
+  return { ...state, items, tools, seen, cmuxIds, lastSeq, tasks, unavailable: undefined }
 }

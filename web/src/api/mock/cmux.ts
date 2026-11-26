@@ -12,6 +12,7 @@ import {
   type CmuxWorkspace,
   type CmuxWorkspaceList,
   type CmuxStreamMessage,
+  type CmuxTask,
   type CreateCmuxSessionInput,
   type CreatedCmuxSession,
   type CreatedProject,
@@ -28,6 +29,7 @@ type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'tasks'; items: CmuxTask[] }
 
 /** A step of a mock transcript: `gap` JSONL lines skipped (meta lines), `delay` ms in live playback. */
 interface Line {
@@ -116,6 +118,17 @@ const LIVE_SCRIPT: Line[] = [
   res('toolu_m07', ' Test Files  18 passed (18)\n      Tests  131 passed (131)'),
   a('타입 검사와 테스트가 모두 통과했습니다. 다음으로 390px과 1440px에서 스크린샷을 확인하겠습니다.'),
 ]
+
+/** Background tasks of the live session, `startedAt`/`endedAt` as seconds before load. */
+const LIVE_TASKS: (Omit<CmuxTask, 'startedAt' | 'endedAt'> & { startedAgo: number; endedAgo?: number })[] = [
+  { id: 'toolu_m0b', kind: 'bash', description: 'npm run dev (vite, port 5173)', startedAgo: 9 * 60 + 41, status: 'running' },
+  { id: 'toolu_m0c', kind: 'agent', description: 'cmux 목록 화면 코드 리뷰', subagentType: 'code-reviewer', startedAgo: 4 * 60 + 12, status: 'running' },
+  { id: 'toolu_m0d', kind: 'agent', description: '390px · 1440px 스크린샷 확인하고 깨진 레이아웃 찾기', subagentType: 'general-purpose', startedAgo: 65, status: 'running' },
+  { id: 'toolu_m0e', kind: 'agent', description: 'AppShell 탭 구성 조사', subagentType: 'Explore', startedAgo: 3 * 60, endedAgo: 8, status: 'completed' },
+  { id: 'toolu_m0f', kind: 'bash', description: 'npx tsc -b --watch', startedAgo: 7 * 60, endedAgo: 3, status: 'failed' },
+]
+/** The live session's 2nd agent finishes this long after load (ms at speed 1). */
+const LIVE_TASK_DONE_MS = 12_000
 
 interface SessionRecord {
   session: CmuxSession
@@ -342,7 +355,21 @@ export class MockCmux {
       const rec = this.records.get(sid)
       if (rec) rec.session.workspace = wid
     }
-    if (opts.autoStart ?? true) this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+    const liveRec = this.records.get(MOCK_CMUX_IDS.live)!
+    const tasks = LIVE_TASKS.map(({ startedAgo, endedAgo, ...t }) => ({
+      ...t,
+      startedAt: new Date(now - startedAgo * 1000).toISOString(),
+      ...(endedAgo !== undefined ? { endedAt: new Date(now - endedAgo * 1000).toISOString() } : {}),
+    }))
+    this.append(liveRec, { body: { kind: 'tasks', items: tasks } }, now)
+    if (opts.autoStart ?? true) {
+      this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+      this.later(() => {
+        const at = new Date(this.opts.now()).toISOString()
+        const items = tasks.map((t) => (t.id === 'toolu_m0d' ? { ...t, status: 'completed' as const, endedAt: at } : t))
+        this.push(liveRec, { body: { kind: 'tasks', items }, gap: 0 })
+      }, LIVE_TASK_DONE_MS / opts.speed)
+    }
     if (opts.trust) {
       const id = MOCK_CMUX_IDS.trust
       const cwd = `${MOCK_ROOT}/schedule-bot`

@@ -131,7 +131,21 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
     }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  /** Full snapshot of the session's background tasks; replaces the previous one. */
+  | { kind: 'tasks'; items: CmuxTask[] }
 )
+
+/** A background subagent, shell or workflow of a cmux session (runner/sodarun/tasks.py). */
+export interface CmuxTask {
+  id: string
+  kind: 'agent' | 'bash' | 'workflow'
+  /** Redacted on the Mac, at most 120 characters. */
+  description: string
+  subagentType?: string
+  startedAt: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  endedAt?: string
+}
 
 export interface CmuxSession {
   id: string
