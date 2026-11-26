@@ -105,6 +105,12 @@ plutil -lint "$PLIST" >/dev/null
 
 DOMAIN="gui/$(id -u)"
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+# bootout returns before the old process is gone; bootstrapping too early fails with
+# "Bootstrap failed: 5: Input/output error" and leaves the runner unloaded.
+for _ in $(seq 1 50); do
+  launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.2
+done
 launchctl bootstrap "$DOMAIN" "$PLIST"
 launchctl enable "$DOMAIN/$LABEL"
 
