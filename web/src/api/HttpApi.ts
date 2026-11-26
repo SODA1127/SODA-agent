@@ -28,6 +28,7 @@ import type {
   SentCmuxMessage,
   SentCmuxSlash,
   CmuxScreen,
+  SessionKey,
   AttachmentBegin,
   AttachmentStored,
 } from './types'
@@ -146,7 +147,7 @@ export class HttpApi implements ConsoleApi {
     return { screen: '', screenAt: new Date().toISOString(), ...toScreen(r.data) }
   }
 
-  async sendCmuxKey(sessionId: string, key: 'escape'): Promise<CmuxScreen> {
+  async sendCmuxKey(sessionId: string, key: SessionKey): Promise<CmuxScreen> {
     const r = await this.request<{ data?: unknown }>('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/key`, { key })
     return { screen: '', screenAt: new Date().toISOString(), ...toScreen(r.data) }
   }

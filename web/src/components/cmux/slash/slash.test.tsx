@@ -220,31 +220,34 @@ describe('slash menu in the composer', () => {
     expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
   })
 
-  it('/status shows the terminal screen card: refresh, Esc, full screen, hide', async () => {
+  it('/status shows the terminal screen card with the keypad; Esc closes the panel', async () => {
     const user = userEvent.setup()
     const box = await chat()
-    const read = vi.spyOn(api, 'readCmuxScreen')
     const key = vi.spyOn(api, 'sendCmuxKey')
     await user.type(box, '/status')
     await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
     const card = await screen.findByTestId('screen-card')
-    expect(card).toHaveTextContent('터미널 화면')
     expect(card).toHaveTextContent('/status')
-    expect(card).toHaveTextContent('선택은 Mac에서 해 주세요')
-    expect(screen.getByTestId('screen-text')).toHaveTextContent('Version:')
-    expect(screen.getByTestId('screen-at').textContent).toMatch(/\d\d:\d\d:\d\d/)
+    expect(card).toHaveAttribute('data-panel', 'open')
+    expect(screen.getByTestId('panel-banner')).toHaveTextContent('패널 열림 · 채팅 갱신 멈춤')
+    expect(screen.getByTestId('panel-notice')).toHaveTextContent('패널 열림 · 채팅 갱신 멈춤') // above the composer
+    expect(screen.getByTestId('screen-text')).toHaveTextContent('[Status]')
     expect(screen.queryByTestId('bubble-pending')).toBeNull() // not a chat message
-    await user.click(screen.getByTestId('screen-refresh'))
-    await waitFor(() => expect(read).toHaveBeenCalledWith(MOCK_CMUX_IDS.web))
+    await user.click(screen.getByTestId('key-right'))
+    await waitFor(() => expect(screen.getByTestId('screen-text')).toHaveTextContent('[Config]'))
     await user.click(screen.getByTestId('screen-expand'))
-    expect(screen.getByTestId('screen-viewer')).toHaveTextContent('Session ID:')
+    expect(screen.getByTestId('screen-viewer')).toHaveTextContent('Theme')
     await user.keyboard('{Escape}') // closes the viewer only
     expect(screen.queryByTestId('screen-viewer')).toBeNull()
-    expect(key).not.toHaveBeenCalled()
-    await user.click(screen.getByTestId('screen-escape'))
-    await waitFor(() => expect(key).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, 'escape'))
+    expect(key).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByTestId('key-escape'))
     await waitFor(() => expect(screen.getByTestId('screen-text')).toHaveTextContent('? for shortcuts'))
-    await user.click(screen.getByRole('button', { name: '카드 닫기' }))
+    expect(key).toHaveBeenLastCalledWith(MOCK_CMUX_IDS.web, 'escape')
+    expect(screen.getByTestId('screen-card')).toHaveAttribute('data-panel', 'closed')
+    expect(screen.queryByTestId('panel-banner')).toBeNull()
+    expect(screen.queryByTestId('panel-notice')).toBeNull()
+    expect(screen.queryByTestId('keypad')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '카드 숨기기' })) // no panel: hides at once
     expect(screen.queryByTestId('screen-card')).toBeNull()
   })
 

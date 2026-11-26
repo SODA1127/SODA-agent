@@ -457,10 +457,11 @@ def test_clean_screen_redacts_and_caps():
     assert len(wide.encode()) <= SCREEN_MAX_BYTES and wide.splitlines()[-1] == "가" * 200
 
 
-def test_key_argv_allows_escape_only():
-    assert key_argv("/bin/cmux", WS, SURFACE, "escape") == ["/bin/cmux", "send-key", "--workspace", WS, "--surface",
-                                                            SURFACE, "--", "escape"]
-    for bad in ("enter", "ctrl+c", "up", "escape\n", ""):
+def test_key_argv_allowlist():
+    for key in ("escape", "left", "right", "up", "down", "tab", "enter"):
+        assert key_argv("/bin/cmux", WS, SURFACE, key) == ["/bin/cmux", "send-key", "--workspace", WS, "--surface",
+                                                           SURFACE, "--", key]
+    for bad in ("ctrl+c", "c-c", "esc ", "a", "space", "backspace", "escape\n", "", "--force"):
         with pytest.raises(RemoteError) as e:
             key_argv("/bin/cmux", WS, SURFACE, bad)
         assert e.value.code == "bad_key"
@@ -491,7 +492,7 @@ def test_read_screen_and_send_key_commands(tmp_path, home, project):
     assert ok and data["key"] == "escape" and "screen" in data
     assert run.calls[0][-2:] == ["--", "escape"] and SURFACE in run.calls[0] and "--force" not in run.calls[0]
     run.calls.clear()
-    for key in ("enter", "ctrl+c"):
+    for key in ("ctrl+c", "x"):
         assert asyncio.run(ctl.execute({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": key}))[2] == "bad_key"
     assert run.calls == []
     audit = [json.loads(x) for x in cfg.audit_log.read_text().splitlines()]
@@ -503,3 +504,29 @@ def test_read_screen_and_send_key_commands(tmp_path, home, project):
     assert asyncio.run(ctl.execute({"type": "read_screen", "reqId": "r" * 8, "sessionId": SID}))[2] == "remote_disabled"
     assert parse_hub_message(json.dumps({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": "escape"}))
     assert parse_hub_message(json.dumps({"type": "read_screen", "reqId": "r" * 8, "sessionId": "x"})) is None
+
+
+def test_send_key_rate_limit_per_session_and_audit(tmp_path, home, project):
+    run = FakeRun(screens=[STATUS_SCREEN])
+    ctl, cfg = make(tmp_path, home, run, sessions=[
+        {"id": SID, "cwd": "/x", "workspace": WS, "surface": SURFACE, "pidExists": True},
+        {"id": SID[:-1] + "2", "cwd": "/x", "workspace": WS, "surface": SURFACE, "pidExists": True},
+    ])
+    t = [100.0]
+    ctl.clock = lambda: t[0]
+
+    def key(k, sid=SID):
+        return asyncio.run(ctl.execute({"type": "send_key", "reqId": "r" * 8, "sessionId": sid, "key": k}))
+
+    keys = ["left", "right", "up", "down", "tab", "enter", "escape", "left", "right", "up"]
+    for k in keys:
+        assert key(k)[0], k
+    assert key("left") == (False, None, "rate_limited")
+    assert key("left", SID[:-1] + "2")[0]  # another session has its own budget
+    t[0] += 5.1
+    assert key("down")[0]
+    sent = [a[-1] for a in run.calls if a[1] == "send-key"]
+    assert sent == [*keys, "left", "down"]
+    audit = [json.loads(x) for x in cfg.audit_log.read_text().splitlines()]
+    assert [a["detail"] for a in audit if a["result"] == "ok"][:3] == ["key=left", "key=right", "key=up"]
+    assert audit[10]["result"] == "refused" and audit[10]["detail"].startswith("rate_limited")

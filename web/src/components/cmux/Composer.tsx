@@ -18,6 +18,7 @@ import { useSendCmux } from '../../state/useSendCmux'
 import { EyeIcon, FilmIcon, PaperclipIcon, SendIcon, XIcon } from '../icons'
 import { SlashBar, SlashMenu } from './slash/SlashMenu'
 import { useSlashCommands } from './slash/useSlashCommands'
+import { PanelNotice } from './slash/TerminalScreenCard'
 
 /** Lines the textarea grows to before it scrolls. */
 const MAX_ROWS_PX = 168
@@ -225,6 +226,7 @@ export function Composer({ sessionId, blocked, catalog }: { sessionId: string; b
     <footer className="pb-safe relative border-t border-border bg-surface/95 backdrop-blur" data-testid="composer">
       <SlashMenu slash={slash} />
       <form onSubmit={onSubmit} className="mx-auto max-w-3xl px-3 pt-2 pb-2 lg:px-8">
+        <PanelNotice sessionId={sessionId} />
         <SlashBar slash={slash} />
         {tiles.length > 0 && (
           <div className="mb-2 flex items-center gap-2" data-testid="attach-tiles">

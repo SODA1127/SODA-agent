@@ -30,8 +30,12 @@ INTERACTIVE_WAIT_SECONDS = 1.2
 KEY_SETTLE_SECONDS = 0.4
 SCREEN_MAX_LINES = 120
 SCREEN_MAX_BYTES = 16 * 1024
-#: Keys the console may send to a session. Esc closes a panel; picking stays at the Mac.
-SESSION_KEYS = frozenset({"escape"})
+#: Keys the console may send to a session's panel or picker (cmux send-key names). Nothing that
+#: types text or interrupts (no ctrl+c, no characters).
+SESSION_KEYS = frozenset({"escape", "left", "right", "up", "down", "tab", "enter"})
+#: At most KEY_RATE_LIMIT keys per KEY_RATE_WINDOW_SECONDS per session.
+KEY_RATE_LIMIT = 10
+KEY_RATE_WINDOW_SECONDS = 5.0
 _SCREEN_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -130,7 +134,7 @@ def key_argv(cmux: str, workspace: str, surface: str, key: str) -> list[str]:
     """One allowed key (SESSION_KEYS) to one named surface. No ``--force``: cmux refuses while a
     permission question is open, so Esc never answers one."""
     if key not in SESSION_KEYS:
-        raise RemoteError("bad_key", "only escape may be sent")
+        raise RemoteError("bad_key", f"only {', '.join(sorted(SESSION_KEYS))} may be sent")
     return [cmux, "send-key", "--workspace", check_workspace_ref(workspace),
             "--surface", check_surface_ref(surface), "--", key]
 

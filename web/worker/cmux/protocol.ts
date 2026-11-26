@@ -143,6 +143,10 @@ export interface SlashEntry {
   hint?: string
 }
 
+/** Keys a console may press in a session's panel (runner/sodarun/slash.py SESSION_KEYS). */
+export const SESSION_KEYS = ['escape', 'left', 'right', 'up', 'down', 'tab', 'enter'] as const
+export type SessionKey = (typeof SESSION_KEYS)[number]
+
 export const SLASH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 export const MAX_SLASH_BYTES = 2048
 export const MAX_CATALOG_ITEMS = 500
@@ -169,8 +173,8 @@ export type ConsoleCommand =
   | { type: 'send_slash'; sessionId: string; text: string }
   /** The session's visible terminal screen (read only; still a step-up action). */
   | { type: 'read_screen'; sessionId: string }
-  /** One allowed key to the session's surface: `escape` only. */
-  | { type: 'send_key'; sessionId: string; key: 'escape' }
+  /** One allowed key to the session's surface (a panel or picker): SESSION_KEYS only. */
+  | { type: 'send_key'; sessionId: string; key: SessionKey }
   | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
   | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
   | { type: 'permission_decision'; askId: string; allow: boolean }
@@ -468,8 +472,8 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
     case 'send_key': {
       const { sessionId, key } = body
       if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
-      if (key !== 'escape') return { error: 'bad_key' }
-      return { type, sessionId, key }
+      if (!isStr(key) || !SESSION_KEYS.includes(key as SessionKey)) return { error: 'bad_key' }
+      return { type, sessionId, key: key as SessionKey }
     }
     case 'send_slash': {
       const { sessionId } = body

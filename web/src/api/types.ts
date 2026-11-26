@@ -228,6 +228,10 @@ export interface SentCmuxSlash {
   screenAt?: string
 }
 
+/** Keys a console may press in a session's panel or picker (runner/sodarun/slash.py SESSION_KEYS). */
+export const SESSION_KEYS = ['escape', 'left', 'right', 'up', 'down', 'tab', 'enter'] as const
+export type SessionKey = (typeof SESSION_KEYS)[number]
+
 /** A session's visible terminal screen (`read_screen`, or after `send_key`). Redacted on the Mac. */
 export interface CmuxScreen {
   screen: string

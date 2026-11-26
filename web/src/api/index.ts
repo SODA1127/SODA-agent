@@ -1,7 +1,7 @@
 import type { CmuxCallback, CmuxLiveCallback, ConsoleApi, EventCallback, StatusCallback } from './ConsoleApi'
 import { HttpApi } from './HttpApi'
 import { MockApi } from './mock/MockApi'
-import type { AttachmentBegin, CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision } from './types'
+import type { AttachmentBegin, CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision, SessionKey } from './types'
 
 export type { ConsoleApi } from './ConsoleApi'
 export { ApiError, errorText, isStepUpRequired } from './ConsoleApi'
@@ -43,7 +43,7 @@ export class CompositeApi implements ConsoleApi {
   sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
   sendCmuxSlash = (sessionId: string, text: string) => this.cmux.sendCmuxSlash(sessionId, text)
   readCmuxScreen = (sessionId: string) => this.cmux.readCmuxScreen(sessionId)
-  sendCmuxKey = (sessionId: string, key: 'escape') => this.cmux.sendCmuxKey(sessionId, key)
+  sendCmuxKey = (sessionId: string, key: SessionKey) => this.cmux.sendCmuxKey(sessionId, key)
   requestCmuxCatalog = (sessionId: string) => this.cmux.requestCmuxCatalog(sessionId)
   requestCmuxHistory = (sessionId: string, beforeSeq: number, limit: number, clientReqId?: string) =>
     this.cmux.requestCmuxHistory(sessionId, beforeSeq, limit, clientReqId)

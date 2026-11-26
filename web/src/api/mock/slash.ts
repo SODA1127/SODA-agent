@@ -18,24 +18,35 @@ export const MOCK_CATALOG: SlashEntry[] = [
   { name: 'cloudflare:build-agent', description: 'Build an AI agent on Cloudflare using the Agents SDK', source: 'plugin' },
 ]
 
-/** A Claude Code `/status` panel, as the runner would read it off the screen (made up). */
-export function mockStatusScreen(cwd: string, sessionId: string): string {
-  return [
-    ' Settings:  Status   Config   Usage   (←/→ or tab to cycle)',
-    '',
-    ' Version:          2.1.400',
-    ' Session name:     /rename to add a name',
-    ` Session ID:       ${sessionId}`,
-    ` cwd:              ${cwd}`,
-    ' Login method:     Claude account',
-    '',
-    ' Model:            Default (Opus)',
-    ' Memory:           project: CLAUDE.md · user: ~/.claude/CLAUDE.md',
-    ' MCP servers:      cloudflare ✔ · matlab ✔ · pencil ✘ (needs auth)',
-    ' Setting sources:  User settings, Project local settings, a rather long list that runs past the card width',
-    '',
-    ' Esc to cancel',
-  ].join('\n')
+export const MOCK_PANEL_TABS = ['Status', 'Config', 'Usage'] as const
+
+/** A Claude Code `/status` settings panel, as the runner would read it off the screen (made up). */
+export function mockStatusScreen(cwd: string, sessionId: string, tab = 0): string {
+  const tabs = MOCK_PANEL_TABS.map((t, i) => (i === tab ? `[${t}]` : ` ${t} `)).join('  ')
+  const body: Record<number, string[]> = {
+    0: [
+      ' Version:          2.1.400',
+      ' Session name:     /rename to add a name',
+      ` Session ID:       ${sessionId}`,
+      ` cwd:              ${cwd}`,
+      ' Login method:     Claude account',
+      '',
+      ' Model:            Default (Opus)',
+      ' Memory:           project: CLAUDE.md · user: ~/.claude/CLAUDE.md',
+      ' MCP servers:      cloudflare ✔ · matlab ✔ · pencil ✘ (needs auth)',
+      ' Setting sources:  User settings, Project local settings, a rather long list that runs past the card width',
+    ],
+    1: [
+      ' ❯ Theme                     Dark mode',
+      '   Verbose output            false',
+      '   Auto-compact              true',
+      '   Notifications             Auto',
+      '',
+      ' Enter to select · ↑/↓ to navigate',
+    ],
+    2: [' Current session        41.2k in · 6.8k out', ' Current week           23% used', ' Resets                 Mon 09:00'],
+  }
+  return [` Settings:  ${tabs}   (←/→ or tab to cycle)`, '', ...body[tab], '', ' Esc to close'].join('\n')
 }
 
 /** The prompt again after Esc. */

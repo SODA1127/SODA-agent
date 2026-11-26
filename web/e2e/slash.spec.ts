@@ -115,7 +115,7 @@ test('catalog missed by the stream: / still opens the menu, then the full list a
   }
 })
 
-test('/status: the terminal screen card, then Esc and full screen', async ({ page }, info) => {
+test('/status: panel card with keypad, tabs switch, Esc closes, the banner goes', async ({ page }, info) => {
   await page.goto(`/cmux/${CMUX_WEB}?stepup=1`)
   const box = page.getByRole('textbox', { name: '메시지' })
   await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
@@ -123,22 +123,63 @@ test('/status: the terminal screen card, then Esc and full screen', async ({ pag
   await box.press('Escape')
   await page.getByTestId('composer-send').click()
   const card = page.getByTestId('screen-card')
-  await expect(card).toBeVisible()
-  await expect(card).toContainText('터미널 화면')
-  await expect(card).toContainText('Version:')
-  await expect(card).toContainText('선택은 Mac에서 해 주세요')
-  // Long lines scroll inside the card, never the page.
+  await expect(card).toHaveAttribute('data-panel', 'open')
+  await expect(page.getByTestId('panel-banner')).toContainText('패널 열림 · 채팅 갱신 멈춤')
+  await expect(page.getByTestId('panel-notice')).toContainText('패널 열림 · 채팅 갱신 멈춤')
+  await expect(page.getByTestId('keypad')).toBeVisible()
   const text = page.getByTestId('screen-text')
+  await expect(text).toContainText('[Status]')
+  // Long lines scroll inside the card, never the page; keypad targets are at least 44 px.
   expect(await text.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  for (const k of ['left', 'right', 'up', 'down', 'tab', 'escape', 'enter']) {
+    const b = (await page.getByTestId(`key-${k}`).boundingBox())!
+    expect(Math.min(b.width, b.height), k).toBeGreaterThanOrEqual(44)
+  }
   await assertNoPageOverflow(page)
   await assertNoHorizontalOverflow(page, info)
-  await card.scrollIntoViewIfNeeded()
-  await shot(page, info, '65-screen-card')
+  await page.getByTestId('key-right').click()
+  await expect(text).toContainText('[Config]')
+  await page.getByTestId('keypad').scrollIntoViewIfNeeded()
+  await shot(page, info, '65-screen-card-panel')
+  await page.getByTestId('key-enter').click()
+  await expect(page.getByTestId('key-enter')).toHaveText('한 번 더 눌러 확정')
+  await shot(page, info, '66-screen-enter-confirm')
+  if (!isMobile(info)) {
+    await text.focus()
+    await page.keyboard.press('ArrowLeft')
+    await expect(text).toContainText('[Status]')
+  }
   await page.getByTestId('screen-expand').click()
   await expect(page.getByTestId('screen-viewer')).toBeVisible()
-  await shot(page, info, '66-screen-viewer')
+  await shot(page, info, '67-screen-viewer')
   await page.getByRole('button', { name: '닫기', exact: true }).click()
-  await expect(page.getByTestId('screen-viewer')).toBeHidden()
-  await page.getByTestId('screen-escape').click()
-  await expect(page.getByTestId('screen-text')).toContainText('? for shortcuts')
+  await page.getByTestId('key-escape').click()
+  await expect(text).toContainText('? for shortcuts')
+  await expect(card).toHaveAttribute('data-panel', 'closed')
+  await expect(page.getByTestId('panel-banner')).toHaveCount(0)
+  await expect(page.getByTestId('panel-notice')).toHaveCount(0)
+})
+
+test('hiding the card while a panel is open asks; the notice above the composer stays', async ({ page }, info) => {
+  await page.goto(`/cmux/${CMUX_WEB}?stepup=1`)
+  const box = page.getByRole('textbox', { name: '메시지' })
+  await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
+  await box.fill('/status')
+  await box.press('Escape')
+  await page.getByTestId('composer-send').click()
+  await page.getByRole('button', { name: '카드 숨기기' }).click()
+  await expect(page.getByTestId('hide-ask')).toContainText('터미널 패널도 닫을까요?')
+  await page.getByTestId('hide-only').click()
+  await expect(page.getByTestId('screen-card')).toHaveCount(0)
+  await expect(page.getByTestId('panel-notice')).toContainText('화면 보기')
+  if (isMobile(info)) {
+    await box.focus()
+    await keyboard(page, KEYBOARD)
+    const cb = (await page.getByTestId('composer').boundingBox())!
+    expect(Math.abs(cb.y + cb.height - (await visibleBottom(page)))).toBeLessThanOrEqual(2)
+  }
+  await assertNoHorizontalOverflow(page, info)
+  await shot(page, info, '68-panel-notice')
+  await page.getByTestId('panel-notice-show').click()
+  await expect(page.getByTestId('screen-card')).toBeVisible()
 })
