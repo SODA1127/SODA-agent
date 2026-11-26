@@ -8,6 +8,7 @@ import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
 import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
+import { MessageText } from '../MessageText'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
@@ -278,11 +279,11 @@ function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
     <div className={cx('flex flex-col', user ? 'items-end pl-10' : 'items-start pr-6 lg:pr-12')} data-testid={`bubble-${item.role}`}>
       <div
         className={cx(
-          'max-w-full rounded-2xl px-3.5 py-2.5',
+          'max-w-full min-w-0 rounded-2xl px-3.5 py-2.5',
           user ? 'rounded-br-md bg-accent text-accent-fg' : 'rounded-bl-md border border-border bg-surface',
         )}
       >
-        <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{item.text}</p>
+        <MessageText text={item.text} />
       </div>
       {(item.ts || item.via === 'cmux') && (
         <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-faint">
@@ -315,7 +316,7 @@ function PendingBubble({ p, sessionId }: { p: PendingMessage; sessionId: string 
           p.status === 'sending' && 'opacity-70',
         )}
       >
-        <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{p.text}</p>
+        <MessageText text={p.text} />
       </div>
       <div className="mt-1 flex max-w-full items-center gap-1.5 px-1 text-[11px]" role="status" data-testid="pending-status">
         {p.status === 'sending' && (

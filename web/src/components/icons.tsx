@@ -165,3 +165,10 @@ export const BellIcon = (p: IconProps) => (
     <path d="M10 20a2 2 0 0 0 4 0" />
   </Svg>
 )
+export const ImageIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <circle cx="9" cy="10" r="1.6" />
+    <path d="M20.5 16l-5-5-9 8.5" />
+  </Svg>
+)
