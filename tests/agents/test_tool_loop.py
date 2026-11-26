@@ -201,6 +201,41 @@ def test_cancel_mid_turn_fills_remaining(tmp_path):
     assert_paired(r.transcript)
 
 
+def test_cancel_during_llm_call_with_plain_answer_is_cancelled(tmp_path):
+    """A cancel that arrives while complete() runs wins over the answer.
+
+    ACP answers a cancelled session/prompt with stopReason "cancelled", so the
+    loop does too. The answer text is kept in final_text and the transcript.
+    """
+    cancel = threading.Event()
+
+    class CancellingProvider(ScriptedProvider):
+        def complete(self, messages, tools, max_output_tokens=4096):
+            cancel.set()
+            return super().complete(messages, tools, max_output_tokens)
+
+    provider = CancellingProvider([final("answer")])
+    events: list[AgentEvent] = []
+    r = ToolLoopAgent(provider, ToolRegistry(), ToolContext(cwd=tmp_path), cancel=cancel,
+                      on_event=events.append).run("t", "s")
+    assert (r.stop_reason, r.final_text, r.rounds) == ("cancelled", "answer", 1)
+    assert r.transcript[-1] == Message("assistant", "answer")
+    assert events[-1].data["stop_reason"] == "cancelled"
+
+
+def test_cancel_during_llm_call_with_length_cut_is_cancelled(tmp_path):
+    cancel = threading.Event()
+
+    class CancellingProvider(ScriptedProvider):
+        def complete(self, messages, tools, max_output_tokens=4096):
+            cancel.set()
+            return super().complete(messages, tools, max_output_tokens)
+
+    provider = CancellingProvider([Completion("part", [], "length"), final("rest")])
+    r = ToolLoopAgent(provider, ToolRegistry(), ToolContext(cwd=tmp_path), cancel=cancel).run("t", "s")
+    assert (r.stop_reason, r.final_text, len(provider.calls)) == ("cancelled", "part", 1)
+
+
 def test_cancel_before_start(tmp_path):
     cancel = threading.Event()
     cancel.set()
@@ -273,6 +308,17 @@ def test_length_recovery_limit(tmp_path):
     assert "length" in r.error
     assert len(provider.calls) == 3
     assert r.final_text == "012"
+
+
+def test_length_recovery_count_resets_after_tool_turn(tmp_path):
+    # limit 1: two length cuts in a row would fail, but a tool turn between them resets the count
+    turns = [Completion("a", [], "length"), tools_turn(call("c1")),
+             Completion("b", [], "length"), final("B")]
+    agent, provider, _ = make(turns, tmp_path=tmp_path, config=LoopConfig(max_length_recoveries=1))
+    r = agent.run("t", "s")
+    assert r.stop_reason == "end_turn"
+    assert r.final_text == "bB"
+    assert len(provider.calls) == 4
 
 
 def test_length_with_tool_calls_executes_tools(tmp_path):

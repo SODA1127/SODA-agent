@@ -212,6 +212,11 @@ class ToolLoopAgent(BaseAgent):
                 answer_parts.append(comp.text)
                 last_text = "".join(answer_parts)
                 if comp.finish != "length":
+                    # A cancel that arrived during complete() wins over the answer:
+                    # ACP answers a cancelled session/prompt with "cancelled".
+                    # The answer stays in final_text and the transcript.
+                    if self.cancel.is_set():
+                        return "cancelled", last_text, ""
                     return "end_turn", last_text, ""
                 if recoveries >= cfg.max_length_recoveries:
                     return "error", last_text, f"output hit the length limit {recoveries + 1} times in a row"
