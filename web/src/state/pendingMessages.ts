@@ -27,6 +27,9 @@ export interface PendingMessage {
   afterSeq?: number
 }
 
+/** A "전달 대기" bubble this old may be hidden by hand (it only hides it on this device). */
+export const STALE_QUEUED_MS = 10 * 60 * 1000
+
 /** A bubble the transcript never confirmed is dropped after this. */
 export const PENDING_TTL_MS = 6 * 60 * 60 * 1000
 /** A transcript event older than the send (minus phone/Mac clock skew) never matches by text. Later is fine. */
@@ -160,6 +163,20 @@ export class PendingStore {
       sessionId,
       list.map((p) => (p.localId === localId ? { ...p, ...patch } : p)),
     )
+  }
+
+  /** The user dismissed a bubble (✕): gone from memory and sessionStorage. Returns it for undo. */
+  dismiss(sessionId: string, localId: string): PendingMessage | undefined {
+    const p = this.get(sessionId).find((x) => x.localId === localId)
+    if (p) this.remove(sessionId, [localId])
+    return p
+  }
+
+  /** Undo of a dismiss: back in its place (by send time), unless already back or now shown. */
+  restore(sessionId: string, p: PendingMessage): void {
+    const list = this.get(sessionId)
+    if (list.some((x) => x.localId === p.localId)) return
+    this.set(sessionId, [...list, p].sort((a, b) => a.createdAt - b.createdAt))
   }
 
   remove(sessionId: string, localIds: string[]): void {
