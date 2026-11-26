@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CmuxEvent } from '../api/types'
-import { applyCmux, initialCmuxState, type CmuxChatState } from './cmuxReducer'
+import { applyCmux, historyBefore, initialCmuxState, type CmuxChatState } from './cmuxReducer'
 
 const m = (seq: number, text: string, role: 'user' | 'assistant' = 'assistant', sub = 0): CmuxEvent => ({
   seq,
@@ -44,7 +44,9 @@ describe('applyCmux', () => {
 
   it('reset clears history but keeps the runner flag', () => {
     let s = applyCmux(fold([m(1, 'a')]), { type: 'runner', online: true })
+    s = applyCmux(s, { type: 'catalog', items: [{ name: 'compact', description: 'c', source: 'builtin' }] })
     s = applyCmux(s, { type: 'reset' })
+    expect(s.catalog?.map((e) => e.name)).toEqual(['compact']) // the menu survives a transcript reset
     expect(s.items).toEqual([])
     expect(s.lastSeq).toBe(0)
     expect(s.runnerOnline).toBe(true)
@@ -115,5 +117,58 @@ describe('applyCmux tasks snapshots', () => {
     expect(s.tasks?.items[0].status).toBe('completed')
     // A reconnect that starts past the snapshot (since=lastSeq) still applies it.
     expect(fold([m(9, 'x')], [snap(2)]).tasks?.items).toHaveLength(1)
+  })
+})
+
+describe('older history pages', () => {
+  const hist = (events: CmuxEvent[], fromSeq: number, hasMore: boolean, final = true) =>
+    ({ type: 'history', events, fromSeq, toSeq: 999, hasMore, final }) as const
+
+  it('prepends in seq order, drops duplicates, keeps lastSeq, and records where it stops', () => {
+    let s = fold([m(300, 'live a'), m(305, 'live b')])
+    expect(historyBefore(s)).toBe(300)
+    s = applyCmux(s, { type: 'history_request' })
+    expect(s.historyLoading).toBe(true)
+    s = applyCmux(s, hist([m(120, 'old 1'), m(250, 'old 2')], 100, true, false))
+    expect(s.historyLoading).toBe(true) // not final yet
+    s = applyCmux(s, hist([m(299, 'old 3'), m(300, 'live a')], 100, true))
+    expect(s.items.map((i) => i.seq)).toEqual([120, 250, 299, 300, 305])
+    expect(s.lastSeq).toBe(305)
+    expect(s.historyLoading).toBe(false)
+    expect(s.historyFrom).toBe(100)
+    expect(historyBefore(s)).toBe(100)
+    s = applyCmux(s, hist([m(5, 'first')], 1, false))
+    expect(s.hasMore).toBe(false)
+    expect(s.items[0].seq).toBe(5)
+  })
+
+  it('cmux ids from history count for dedupe and reconcile; errors stop loading', () => {
+    const cm: CmuxEvent = { seq: 50, sub: 0, kind: 'message', role: 'user', text: 'x', via: 'cmux', from: 'SODA 콘솔', messageId: 'H-1' }
+    let s = fold([m(300, 'live')])
+    s = applyCmux(s, hist([cm], 1, false))
+    expect(s.cmuxIds).toEqual({ 'h-1': true })
+    s = applyCmux(s, { type: 'events', events: [{ ...cm, seq: 310 }] }) // the same message again later
+    expect(s.items.filter((i) => i.kind === 'message' && i.messageId)).toHaveLength(1)
+    let t = applyCmux(fold([m(9, 'a')]), { type: 'history_request' })
+    t = applyCmux(t, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error: 'runner_offline' })
+    expect(t).toMatchObject({ historyLoading: false, historyError: 'runner_offline' })
+    expect(t.hasMore).toBeUndefined()
+    expect(applyCmux(t, { type: 'reset' }).historyError).toBeUndefined()
+  })
+})
+
+describe('applyCmux tasks and history', () => {
+  it('an older history page never replaces the current tasks', () => {
+    const now: CmuxEvent = { seq: 50, sub: 1000, kind: 'tasks', items: [] }
+    const old: CmuxEvent = {
+      seq: 5,
+      sub: 1000,
+      kind: 'tasks',
+      items: [{ id: 't', kind: 'agent', description: 'old', startedAt: '2026-11-26T09:00:00Z', status: 'running' }],
+    }
+    const s = fold([m(50, 'x'), now])
+    const after = applyCmux(s, { type: 'history', events: [m(5, 'y'), old], fromSeq: 1, toSeq: 49, hasMore: false, final: true })
+    expect(after.tasks?.items).toEqual([])
+    expect(after.items.map((i) => i.seq)).toEqual([5, 50])
   })
 })

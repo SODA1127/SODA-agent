@@ -21,7 +21,9 @@ import {
   type RepoProject,
   type RepoProjectList,
   type SentCmuxMessage,
+  type SentCmuxSlash,
   type StepUpState,
+  MAX_SLASH_BYTES,
   type AttachmentBegin,
   type AttachmentStored,
   ATTACH_IMAGE_MAX_BYTES,
@@ -29,6 +31,7 @@ import {
   ATTACH_VIDEO_MAX_BYTES,
   CONSOLE_SENDER,
 } from '../types'
+import { MOCK_CATALOG, mockSlashReply } from './slash'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
@@ -201,11 +204,29 @@ export interface MockCmuxOptions {
   sendFailures?: number
   /** The transcript line shows up before the send result (a race the console must handle). */
   eventFirst?: boolean
+  /** The next this many slash commands answer `busy`. */
+  slashBusy?: number
+  /** The home session gets a long transcript (about 1 300 lines) for paging back through history. */
+  longHistory?: boolean | 'sparse'
   /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
   attachFailures?: number
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
+const MOCK_BACKLOG_LINES = 200
+
+/** A long session for history paging: numbered turns with tool lines in between (most lines map to no bubble). */
+function longHistory(sparse = false): Line[] {
+  const out: Line[] = []
+  for (let i = 1; i <= 160; i++) {
+    // sparse: like a tool-heavy session, most of the last 200 lines map to no bubble.
+    out.push({ body: { kind: 'message', role: 'user', text: `${i}번째 요청: 회의 메모 ${i}장을 정리해 줘.` }, gap: sparse ? 60 : 3 })
+    out.push({ body: { kind: 'tool_call', id: `toolu_h${i}`, name: 'Read', input: `notes/meeting-${i}.md` }, gap: 1 })
+    out.push({ body: { kind: 'tool_result', id: `toolu_h${i}`, ok: true, text: `# 회의 ${i}\n- 결정 사항 ${i}` } })
+    out.push({ body: { kind: 'message', role: 'assistant', text: `${i}번 회의 메모를 정리했습니다. 결정 사항 1건, 할 일 2건입니다.` }, gap: 1 })
+  }
+  return out
+}
 
 /** A random UUID (crypto.randomUUID needs a secure context; the e2e preview is plain http). */
 function mockUuid(): string {
@@ -335,6 +356,7 @@ export class MockCmux {
   private readonly live = new Set<{ cb: (m: CmuxLiveMessage) => void; open: boolean; closed: boolean; onStatus?: StatusCallback }>()
   private replyCursor = 0
   private sendFailures: number
+  private slashBusy: number
   private attachFailures: number
   private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
@@ -346,6 +368,7 @@ export class MockCmux {
     this.runnerOnline = opts.runnerOnline ?? true
     this.remoteDisabled = opts.remoteDisabled ?? false
     this.sendFailures = opts.sendFailures ?? 0
+    this.slashBusy = opts.slashBusy ?? 0
     this.attachFailures = opts.attachFailures ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
@@ -383,8 +406,9 @@ export class MockCmux {
         subs: new Set(),
       }
       this.records.set(id, rec)
-      let t = now - minsAgo * 60_000 - HISTORY[id].length * 20_000
-      for (const line of HISTORY[id]) this.append(rec, line, (t += 20_000))
+      const lines = id === MOCK_CMUX_IDS.home && opts.longHistory ? longHistory(opts.longHistory === 'sparse') : HISTORY[id]
+      let t = now - minsAgo * 60_000 - lines.length * 20_000
+      for (const line of lines) this.append(rec, line, (t += 20_000))
     }
     const seedWs: Record<string, string> = {
       [MOCK_CMUX_IDS.live]: MOCK_WS_IDS.harness,
@@ -609,6 +633,29 @@ export class MockCmux {
     return { state, messageId }
   }
 
+  /** Like the runner: a known `/name`, one plain line, and only while the session is not running. */
+  async sendSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    if (!rec.session.pidExists) throw new ApiError(409, 'session_ended', 'session_ended')
+    const t = text.replace(/ +$/, '')
+    const m = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(?: .*)?$/.exec(t)
+    if (!m || /[\u0000-\u001f\u007f\\]/.test(t)) throw new ApiError(400, 'bad_input', 'bad_input')
+    if (new TextEncoder().encode(t).byteLength > MAX_SLASH_BYTES) throw new ApiError(400, 'too_large', 'too_large')
+    if (!MOCK_CATALOG.some((e) => e.name === m[1])) throw new ApiError(400, 'unknown_command', 'unknown_command')
+    if (this.slashBusy > 0 || rec.session.status === 'running') {
+      this.slashBusy = Math.max(0, this.slashBusy - 1)
+      throw new ApiError(409, 'busy', 'busy')
+    }
+    this.later(() => {
+      this.push(rec, { body: { kind: 'message', role: 'user', text: t }, gap: 2 })
+      this.later(() => this.push(rec, { body: { kind: 'message', role: 'assistant', text: mockSlashReply(m[1]) } }), 900 / this.opts.speed)
+    }, 500 / this.opts.speed)
+    return { command: m[1], confirmed: true }
+  }
+
   // ---- attachments: same checks as the runner, files are not kept ----------------------
 
   async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
@@ -803,10 +850,13 @@ export class MockCmux {
         cb({ type: 'unavailable', reason: 'unknown_session' })
         return
       }
+      cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
       rec.subs.add(sub)
-      // Like the hub: history after `since`, then the newest tasks snapshot whatever `since` is.
+      // Like the runner: no `since` → the last 200 lines only; older ones come with history().
+      // Like the hub: the newest tasks snapshot goes along whatever `since` is.
+      const from = since > 0 ? since : Math.max(0, rec.nextSeq - MOCK_BACKLOG_LINES)
       const tasks = rec.events.findLast((e) => e.kind === 'tasks')
-      const events = rec.events.filter((e) => e.seq > since && e.kind !== 'tasks')
+      const events = rec.events.filter((e) => e.seq > from && e.kind !== 'tasks')
       if (tasks) events.push(tasks)
       if (events.length) cb({ type: 'events', events: structuredClone(events) })
     }, this.opts.latency)
@@ -814,6 +864,21 @@ export class MockCmux {
       sub.closed = true
       rec?.subs.delete(sub)
     }
+  }
+
+  /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
+  history(id: string, beforeSeq: number, limit: number, cb: (m: CmuxStreamMessage) => void): void {
+    const rec = this.records.get(id)
+    this.later(() => {
+      if (!rec) {
+        cb({ type: 'history', events: [], fromSeq: 1, toSeq: 0, hasMore: false, final: true, error: 'no_transcript' })
+        return
+      }
+      const last = Math.min(beforeSeq - 1, rec.nextSeq)
+      const first = Math.max(1, last - Math.min(limit, 200) + 1)
+      const events = rec.events.filter((e) => e.seq >= first && e.seq <= last && e.kind !== 'tasks') // history, not state
+      cb({ type: 'history', events: structuredClone(events), fromSeq: first, toSeq: last, hasMore: first > 1, final: true })
+    }, Math.max(this.opts.latency, 350 / this.opts.speed))
   }
 
   /** Drops every open cmux stream for `ms`. */

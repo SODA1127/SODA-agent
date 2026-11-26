@@ -63,6 +63,7 @@ def test_hello_sessions_subscribe_tail_unsubscribe(tmp_path, monkeypatch):
     monkeypatch.setattr(client_mod, "list_workspaces", no_workspaces)
     sock_dir = Path(tempfile.mkdtemp(prefix="sr", dir="/tmp"))
     monkeypatch.setattr(client_mod, "TAIL_POLL_SECONDS", 0.05)
+    monkeypatch.setenv("HOME", str(tmp_path))  # the catalog scans ~/.claude
 
     async def scenario():
         got: dict = {}
@@ -77,6 +78,7 @@ def test_hello_sessions_subscribe_tail_unsubscribe(tmp_path, monkeypatch):
             got["hello"] = await recv(ws)
             got["sessions"] = await recv(ws)
             await ws.send(json.dumps({"type": "subscribe", "sessionId": SID}))
+            got["catalog"] = await recv(ws)
             got["backlog"] = await recv(ws)
             with open(transcript, "a") as f:
                 f.write(line("assistant", "live") + BG_AGENT)
@@ -108,6 +110,9 @@ def test_hello_sessions_subscribe_tail_unsubscribe(tmp_path, monkeypatch):
     assert got["hello"]["type"] == "hello"
     assert got["hello"]["remote"] == {"disabled": False, "roots": [str(tmp_path / "roots")]}
     assert got["sessions"] == {"type": "sessions", "items": join_titles(items, {})}
+    cat = got["catalog"]
+    assert cat["type"] == "catalog" and cat["sessionId"] == SID
+    assert {e["source"] for e in cat["items"]} == {"builtin"} and any(e["name"] == "compact" for e in cat["items"])
     b = got["backlog"]
     assert b["type"] == "transcript" and b["backlog"] is True and b["cursor"] == 3 and "reset" not in b
     assert [(e["seq"], e["role"], e["text"]) for e in b["events"][:-1]] == [(1, "user", "hi"), (2, "assistant", "hello")]

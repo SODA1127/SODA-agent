@@ -149,6 +149,7 @@ async function runnerConnect(request: Request, env: Env): Promise<Response> {
 
 const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
 const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
+const SLASH_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/slash$/
 const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
 const SESSION_ACTION_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(trust|close)$/
 const ATTACH_BEGIN_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/attachments$/
@@ -176,6 +177,13 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!SESSION_ID_RE.test(msg[1])) return json({ error: 'bad_session_id' }, 400)
     return writeCommand(request, env, url, nowMs, 'send_message', { sessionId: msg[1] })
+  }
+  // A slash command is typed into the session's terminal prompt (a message would arrive quoted).
+  const slash = SLASH_PATH.exec(url.pathname)
+  if (slash) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(slash[1])) return json({ error: 'bad_session_id' }, 400)
+    return writeCommand(request, env, url, nowMs, 'send_slash', { sessionId: slash[1] })
   }
   // Attachments: begin → chunks (one POST per 512 KiB, each forwarded to the runner at once, never
   // stored) → end, or abort. Every step is a write: same origin + step-up, like messages.

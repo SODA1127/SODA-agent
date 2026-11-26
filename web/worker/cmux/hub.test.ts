@@ -271,6 +271,49 @@ describe('RunnerHub', () => {
     expect(runner.messages().at(-1)).toEqual({ type: 'subscribe', sessionId: SID, since: 2 })
   })
 
+  it('older history: forwards the request, answers only the asker, never touches the live buffer', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const b = view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(300), msg(301)], { backlog: true }))
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
+    const req = runner.messages().at(-1)!
+    expect(req).toMatchObject({ type: 'history', sessionId: SID, beforeSeq: 300, limit: 200 })
+    expect(req.reqId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    // A second request from the same socket while one is in flight is ignored.
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
+    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(1)
+    const page = (events: CmuxEvent[], final: boolean) =>
+      JSON.stringify({ type: 'transcript', sessionId: SID, events, cursor: 0, history: true, reqId: req.reqId, fromSeq: 100, toSeq: 299, hasMore: true, final })
+    const bBefore = b.messages().length
+    await hub.webSocketMessage(asWs(runner), page([msg(120), msg(150)], false))
+    await hub.webSocketMessage(asWs(runner), page([msg(200)], true))
+    expect(a.messages().slice(-2)).toEqual([
+      { type: 'history', events: [msg(120), msg(150)], fromSeq: 100, toSeq: 299, hasMore: true, final: false },
+      { type: 'history', events: [msg(200)], fromSeq: 100, toSeq: 299, hasMore: true, final: true },
+    ])
+    expect(b.messages()).toHaveLength(bBefore) // the other viewer gets nothing
+    // The live buffer still holds only live events: a new viewer gets 300 and 301.
+    const c = view()
+    expect(c.messages()[1]).toEqual({ type: 'events', events: [msg(300), msg(301)] })
+    // After the final frame the socket may ask again; an unknown reqId is dropped.
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 100, limit: 50 }))
+    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(2)
+    const aCount = a.messages().length
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'transcript', sessionId: SID, events: [msg(5)], cursor: 0, history: true, reqId: 'zzzzzzzzzz', fromSeq: 1, toSeq: 9, hasMore: false, final: true }))
+    expect(a.messages()).toHaveLength(aCount)
+  })
+
+  it('older history: bad requests are ignored; without a runner the console hears so', async () => {
+    const a = view()
+    for (const bad of [{ type: 'history', beforeSeq: 0, limit: 10 }, { type: 'history', beforeSeq: 5, limit: 201 }, { type: 'history', beforeSeq: '5', limit: 1 }, { type: 'nope' }]) {
+      await hub.webSocketMessage(asWs(a), JSON.stringify(bad))
+    }
+    expect(a.messages().filter((m) => m.type === 'history')).toEqual([])
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 50, limit: 10 }))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'history', final: true, error: 'runner_offline', events: [] })
+  })
+
   it('relays live events to the session viewers only, and resets', async () => {
     const runner = await connectRunner()
     const a = view(SID)
@@ -376,6 +419,28 @@ describe('RunnerHub', () => {
     expect(runner.messages()).toEqual([{ type: 'unsubscribe', sessionId: SID }])
   })
 
+  it('relays the slash catalog to viewers and replays it to late ones', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const items = [
+      { name: 'compact', description: '요약', source: 'builtin' },
+      { name: 'superpowers:brainstorming', description: 'b', source: 'plugin', hint: '[topic]' },
+      { name: 'model', description: 'm', source: 'builtin', interactive: true },
+      { name: 'bad name', description: 'x', source: 'user' },
+      { name: 'evil', description: 'x', source: 'root' },
+      { name: 'compact', description: 'dup', source: 'user' },
+    ]
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID, items }))
+    const want = { type: 'catalog', items: [items[0], items[1], items[2]] }
+    expect(a.messages().at(-1)).toEqual(want)
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1)], { backlog: true }))
+    const late = view()
+    expect(late.messages()).toEqual([{ type: 'runner', online: true }, want, { type: 'events', events: [msg(1)] }])
+    // Nobody watching and no buffer: not kept.
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID2, items }))
+    expect(view(SID2).messages()).toEqual([{ type: 'runner', online: true }])
+  })
+
   it('forwards unavailable to the viewers', async () => {
     const runner = await connectRunner()
     const a = view()
@@ -442,6 +507,18 @@ describe('RunnerHub remote control', () => {
     expect(commandStatus({ ok: false, error: 'remote_disabled' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'not_runner_session' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'trust_path_mismatch' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'busy' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'not_idle' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'unknown_command' })).toBe(400)
+  })
+
+  it('forwards send_slash and waits for its result', async () => {
+    const runner = await connectRunner()
+    const pending = hub.command({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    const sent = runner.messages().at(-1)!
+    expect(sent).toMatchObject({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: sent.reqId, ok: false, error: 'busy' }))
+    expect(await pending).toEqual({ ok: false, error: 'busy' })
   })
 
   it('answers runner_offline without a runner, and fails waiting commands when it leaves', async () => {

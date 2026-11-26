@@ -26,6 +26,7 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  SentCmuxSlash,
   AttachmentBegin,
   AttachmentStored,
 } from './types'
@@ -56,6 +57,9 @@ export class HttpApi implements ConsoleApi {
     return this.request('GET', '/api/cmux/workspaces')
   }
 
+  /** Open chat sockets by session, for history requests. */
+  private readonly streams = new Map<string, WebSocket>()
+
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
     return this.openSocket(
       `/api/cmux/sessions/${encodeURIComponent(sessionId)}/stream`,
@@ -66,7 +70,18 @@ export class HttpApi implements ConsoleApi {
       },
       onStatus,
       true,
+      (ws) => {
+        if (ws) this.streams.set(sessionId, ws)
+        else this.streams.delete(sessionId)
+      },
     )
+  }
+
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+    const ws = this.streams.get(sessionId)
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    ws.send(JSON.stringify({ type: 'history', beforeSeq, limit }))
+    return true
   }
 
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
@@ -103,6 +118,18 @@ export class HttpApi implements ConsoleApi {
     const state = typeof r.data?.state === 'string' ? r.data.state : undefined
     const messageId = typeof r.data?.messageId === 'string' && r.data.messageId.length <= 128 ? r.data.messageId : undefined
     return { ...(state ? { state } : {}), ...(messageId ? { messageId } : {}) }
+  }
+
+  async sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
+    const r = await this.request<{ data?: { command?: unknown; confirmed?: unknown } }>(
+      'POST',
+      `/api/cmux/sessions/${encodeURIComponent(sessionId)}/slash`,
+      { text },
+    )
+    return {
+      ...(typeof r.data?.command === 'string' ? { command: r.data.command.slice(0, 128) } : {}),
+      ...(typeof r.data?.confirmed === 'boolean' ? { confirmed: r.data.confirmed } : {}),
+    }
   }
 
   async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
@@ -199,6 +226,7 @@ export class HttpApi implements ConsoleApi {
     onData: (data: string) => void,
     onStatus: StatusCallback | undefined,
     keepalive: boolean,
+    onSocket?: (ws: WebSocket | null) => void,
   ): () => void {
     const origin = this.base || window.location.origin
     const url = new URL(path, origin)
@@ -217,6 +245,7 @@ export class HttpApi implements ConsoleApi {
       }
     }
     ws.onopen = () => {
+      onSocket?.(ws)
       onStatus?.('open')
       if (keepalive) ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(WS_PING), WS_PING_MS)
     }
@@ -229,11 +258,13 @@ export class HttpApi implements ConsoleApi {
     }
     ws.onclose = () => {
       clearInterval(ping)
+      onSocket?.(null)
       if (!closedByUs) onStatus?.('closed')
     }
     return () => {
       closedByUs = true
       clearInterval(ping)
+      onSocket?.(null)
       ws.close()
     }
   }

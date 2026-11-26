@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react'
 import { useApi } from '../../api/ApiContext'
 import { errorText } from '../../api/ConsoleApi'
-import { MAX_MESSAGE_BYTES, type AttachmentStored } from '../../api/types'
+import { MAX_MESSAGE_BYTES, type AttachmentStored, type SlashEntry } from '../../api/types'
 import { useIsDesktop } from '../../hooks/useMediaQuery'
 import { cx } from '../../lib/format'
 import {
@@ -16,6 +16,8 @@ import {
 import { isStepUpCancelled, useStepUp } from '../../state/StepUpContext'
 import { useSendCmux } from '../../state/useSendCmux'
 import { EyeIcon, FilmIcon, PaperclipIcon, SendIcon, XIcon } from '../icons'
+import { SlashBar, SlashMenu } from './slash/SlashMenu'
+import { useSlashCommands } from './slash/useSlashCommands'
 
 /** Lines the textarea grows to before it scrolls. */
 const MAX_ROWS_PX = 168
@@ -44,7 +46,7 @@ let tileSeq = 0
  * 📎 attaches up to 4 images or videos. They upload first (512 KiB chunks, progress, cancel);
  * the message then carries a "첨부:" block with their paths in the session folder.
  */
-export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: string }) {
+export function Composer({ sessionId, blocked, catalog }: { sessionId: string; blocked?: string; catalog?: SlashEntry[] }) {
   const api = useApi()
   const { guard } = useStepUp()
   const { send: sendMessage } = useSendCmux(sessionId)
@@ -59,7 +61,10 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
   const owned = useRef(new Set<string>()) // object URLs still owned by the composer
   const bytes = enc.encode(text).byteLength
   const tooLong = bytes > MAX_MESSAGE_BYTES
-  const canSend = !blocked && !uploading && (text.trim().length > 0 || tiles.length > 0) && !tooLong
+  // `/name …` with a known name is typed into the terminal prompt instead (slash/useSlashCommands).
+  // A command cannot carry attachments: the hook reports that as its problem.
+  const slash = useSlashCommands({ sessionId, catalog, text, setText, inputRef: area, attachments: tiles.length })
+  const canSend = !blocked && !uploading && (text.trim().length > 0 || tiles.length > 0) && !tooLong && !slash.command?.problem
 
   // Grow with the content up to MAX_ROWS_PX, then scroll inside.
   useLayoutEffect(() => {
@@ -155,6 +160,14 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
 
   const send = async () => {
     if (!canSend) return
+    if (!slash.confirmPlain(text)) return
+    if (slash.command) {
+      const typed = text
+      setText('')
+      area.current?.focus()
+      if ((await slash.run(typed)) === 'cancelled') setText((cur) => cur || typed)
+      return
+    }
     const sentTiles = tiles
     const stored = sentTiles.length ? await uploadAll() : []
     if (!stored) return
@@ -184,6 +197,7 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash.onKeyDown(e)) return
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send()
@@ -208,8 +222,10 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
   }
 
   return (
-    <footer className="pb-safe border-t border-border bg-surface/95 backdrop-blur" data-testid="composer">
+    <footer className="pb-safe relative border-t border-border bg-surface/95 backdrop-blur" data-testid="composer">
+      <SlashMenu slash={slash} />
       <form onSubmit={onSubmit} className="mx-auto max-w-3xl px-3 pt-2 pb-2 lg:px-8">
+        <SlashBar slash={slash} />
         {tiles.length > 0 && (
           <div className="mb-2 flex items-center gap-2" data-testid="attach-tiles">
             <ul className="flex min-w-0 flex-1 gap-2 overflow-x-auto pt-1 pb-1">
@@ -264,6 +280,7 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
             placeholder="Claude에게 메시지"
             enterKeyHint="enter"
             aria-invalid={tooLong}
+            {...slash.inputProps}
             className="block min-h-11 min-w-0 flex-1 resize-none rounded-xl border border-border-strong bg-bg px-3.5 py-2.5 text-[15px] leading-snug outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/25"
           />
           <button

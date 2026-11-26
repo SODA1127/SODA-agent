@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MockApi } from '../api/mock/MockApi'
 import { MOCK_CMUX_IDS, MOCK_WS_IDS } from '../api/mock/cmux'
@@ -100,4 +101,34 @@ describe('CmuxScreen', () => {
     expect(await screen.findByTestId('bubble-user')).toHaveTextContent('users-api')
   })
 
+})
+
+describe('older history', () => {
+  it('starts with the tail, loads older pages on tap until 대화의 시작, and keeps them across a remount', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, cmuxLongHistory: true })
+    const route = `/cmux/${MOCK_CMUX_IDS.home}`
+    const first = renderWithApp(<CmuxScreen />, { api, route, path: '/cmux/:sessionId' })
+    await waitFor(() => expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('160번째 요청'))
+    // Only the last 200 lines: the early turns are not there yet.
+    expect(screen.queryByText(/^1번째 요청/)).toBeNull()
+    const tail = screen.getAllByTestId('bubble-user').length
+    expect(tail).toBeLessThan(60)
+    let pages = 0
+    while (!screen.queryByTestId('history-start') && pages < 12) {
+      await user.click(await screen.findByTestId('history-more'))
+      await waitFor(() => expect(screen.queryByTestId('history-loading')).toBeNull())
+      pages += 1
+    }
+    expect(screen.getByTestId('history-start')).toHaveTextContent('대화의 시작')
+    expect(pages).toBeGreaterThan(3)
+    const users = screen.getAllByTestId('bubble-user')
+    expect(users).toHaveLength(160) // every turn once (deduped by seq)
+    expect(users[0]).toHaveTextContent('1번째 요청')
+    // Leave the chat and come back (same app): the history is still there.
+    first.unmount()
+    renderWithApp(<CmuxScreen />, { api, route, path: '/cmux/:sessionId' })
+    await waitFor(() => expect(screen.getAllByTestId('bubble-user')).toHaveLength(160))
+    expect(screen.getByTestId('history-start')).toBeInTheDocument()
+  })
 })

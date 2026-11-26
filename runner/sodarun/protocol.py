@@ -11,6 +11,8 @@ Runner → hub::
     # events: transcript.py; plus {seq, sub: 1000, kind: "tasks", items} (tasks.py), a full snapshot
     # of the background tasks, sent with every subscribe answer and whenever the set changes
     {"type": "unavailable", "sessionId", "reason": "unknown_session" | "no_transcript"}
+    {"type": "catalog", "sessionId", "items": [{name, description, source, interactive?, hint?}, …]}
+                         # on subscribe: slash commands and skills (catalog.py), ≤ 500 items, ≤ 64 KiB
 
     {"type": "status", "remote": {"disabled": bool}}   # when remote.disabled appears/goes
     {"type": "projects", "items": [ProjectItem, …]}    # every 30 s when changed, and on list_projects
@@ -27,6 +29,7 @@ Hub → runner::
     {"type": "unsubscribe", "sessionId"}
     {"type": "pong"}
     {"type": "send_message", "reqId", "sessionId", "text"}
+    {"type": "send_slash", "reqId", "sessionId", "text"}  # "/name args" typed into the prompt (slash.py)
     {"type": "create_project", "reqId", "name", "description"?, "initPrompt"?}
     {"type": "create_session", "reqId", "projectPath", "prompt", "name"?}
     {"type": "list_projects", "reqId"}
@@ -37,6 +40,7 @@ Hub → runner::
     {"type": "attach_chunk", "reqId", "uploadId", "index", "data"}   # data: base64, ≤ 512 KiB raw
     {"type": "attach_end", "reqId", "uploadId"}
     {"type": "attach_abort", "reqId", "uploadId"}
+    {"type": "history", "reqId", "sessionId", "beforeSeq", "limit"}   # older lines → history_frames
     # (attachments.py; ``name`` is the user's file name and is never used or logged)
 
 Write commands are checked again here (remote.py); the runner does not trust the hub.
@@ -98,6 +102,37 @@ def transcript_frames(session_id: str, events: list[dict[str, Any]], cursor: int
     return frames
 
 
+def history_frames(session_id: str, req_id: str, events: list[dict[str, Any]], *, from_seq: int, to_seq: int,
+                   has_more: bool, target_bytes: int = TARGET_FRAME_BYTES, error: str | None = None) -> list[str]:
+    """One older page as ``transcript`` frames with ``history: true``. Every frame carries the page
+    range; the last one has ``final: true``. The hub sends them only to the console that asked and
+    never into its live buffer."""
+    frames: list[str] = []
+    batch: list[dict[str, Any]] = []
+    size = 0
+
+    def emit(final: bool) -> None:
+        msg: dict[str, Any] = {"type": "transcript", "sessionId": session_id, "events": batch, "history": True,
+                               "reqId": req_id, "fromSeq": from_seq, "toSeq": to_seq, "hasMore": has_more,
+                               "cursor": batch[-1]["seq"] if batch else 0, "final": final}
+        if error and final:
+            msg["error"] = error
+        frames.append(_dump(msg))
+
+    for ev in events:
+        n = len(_dump(ev).encode("utf-8")) + 1
+        if n > MAX_FRAME_BYTES - 1024:
+            continue
+        if batch and size + n > target_bytes:
+            emit(final=False)
+            batch = []
+            size = 0
+        batch.append(ev)
+        size += n
+    emit(final=True)
+    return frames
+
+
 def hello(version: str, remote: dict[str, Any] | None = None) -> str:
     msg: dict[str, Any] = {"type": "hello", "version": version}
     if remote is not None:
@@ -130,6 +165,7 @@ REQ_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 ASK_ID_RE = re.compile(r"^[a-f0-9]{24}\Z")
 _COMMAND_FIELDS: dict[str, dict[str, type]] = {
     "send_message": {"sessionId": str, "text": str},
+    "send_slash": {"sessionId": str, "text": str},
     "create_project": {"name": str},
     "create_session": {"projectPath": str, "prompt": str},
     "list_projects": {},
@@ -140,6 +176,7 @@ _COMMAND_FIELDS: dict[str, dict[str, type]] = {
     "attach_chunk": {"uploadId": str, "index": int, "data": str},
     "attach_end": {"uploadId": str},
     "attach_abort": {"uploadId": str},
+    "history": {"sessionId": str, "beforeSeq": int, "limit": int},
 }
 _OPTIONAL_STR = {"create_project": ("description", "initPrompt"), "create_session": ("name",)}
 ATTACH_COMMANDS = ("attach_begin", "attach_chunk", "attach_end", "attach_abort")
@@ -164,9 +201,12 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(v, str):
             return None
         out[key] = v
+    if t == "history" and not (SESSION_ID_RE.match(out["sessionId"]) and 1 <= out["beforeSeq"] <= 10**12
+                               and 1 <= out["limit"] <= 200):
+        return None
     if t in ATTACH_COMMANDS and not UPLOAD_ID_RE.match(out["uploadId"]):
         return None
-    if t in ("send_message", "trust_folder", "close_session", "attach_begin") and not SESSION_ID_RE.match(out["sessionId"]):
+    if t in ("send_message", "send_slash", "trust_folder", "close_session", "attach_begin") and not SESSION_ID_RE.match(out["sessionId"]):
         return None
     if t == "permission_decision" and not ASK_ID_RE.match(out["askId"]):
         return None
@@ -175,6 +215,10 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 def sessions_frame(items: list[Any]) -> str:
     return _dump({"type": "sessions", "items": items})
+
+
+def catalog_frame(session_id: str, items: list[Any]) -> str:
+    return _dump({"type": "catalog", "sessionId": session_id, "items": items})
 
 
 def unavailable(session_id: str, reason: str) -> str:
