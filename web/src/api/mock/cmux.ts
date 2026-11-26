@@ -22,6 +22,7 @@ import {
   type RepoProjectList,
   type SentCmuxMessage,
   type SentCmuxSlash,
+  type CmuxScreen,
   type StepUpState,
   MAX_SLASH_BYTES,
   type AttachmentBegin,
@@ -31,7 +32,7 @@ import {
   ATTACH_VIDEO_MAX_BYTES,
   CONSOLE_SENDER,
 } from '../types'
-import { MOCK_CATALOG, mockSlashReply } from './slash'
+import { MOCK_CATALOG, mockPromptScreen, mockSlashReply, mockStatusScreen } from './slash'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
@@ -359,6 +360,8 @@ export class MockCmux {
   private replyCursor = 0
   private sendFailures: number
   private slashBusy: number
+  /** Sessions with a mock panel (/status …) open in the terminal. */
+  private readonly panelOpen = new Set<string>()
   private attachFailures: number
   private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
@@ -635,6 +638,24 @@ export class MockCmux {
     return { state, messageId }
   }
 
+  async readScreen(sessionId: string): Promise<CmuxScreen> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    const open = this.panelOpen.has(sessionId)
+    return { screen: open ? mockStatusScreen(rec.session.cwd, sessionId) : mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+  }
+
+  async sendKey(sessionId: string, key: string): Promise<CmuxScreen> {
+    await this.wait()
+    this.guardWrite()
+    if (key !== 'escape') throw new ApiError(400, 'bad_key', 'bad_key')
+    if (!this.records.has(sessionId)) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    this.panelOpen.delete(sessionId)
+    return { screen: mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+  }
+
   /** The runner's answer to a catalog request, after a short delay. */
   catalog(sessionId: string, cb: (m: CmuxStreamMessage) => void): void {
     if (!this.records.has(sessionId)) return
@@ -656,6 +677,12 @@ export class MockCmux {
     if (this.slashBusy > 0 || rec.session.status === 'running') {
       this.slashBusy = Math.max(0, this.slashBusy - 1)
       throw new ApiError(409, 'busy', 'busy')
+    }
+    if (MOCK_CATALOG.find((e) => e.name === m[1])?.interactive) {
+      // A panel opens in the terminal; nothing reaches the transcript. The runner reads the screen.
+      await new Promise((r) => setTimeout(r, 300 / this.opts.speed))
+      this.panelOpen.add(sessionId)
+      return { command: m[1], confirmed: true, screen: mockStatusScreen(rec.session.cwd, sessionId), screenAt: new Date(this.opts.now()).toISOString() }
     }
     this.later(() => {
       this.push(rec, { body: { kind: 'message', role: 'user', text: t }, gap: 2 })

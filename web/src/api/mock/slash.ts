@@ -18,6 +18,31 @@ export const MOCK_CATALOG: SlashEntry[] = [
   { name: 'cloudflare:build-agent', description: 'Build an AI agent on Cloudflare using the Agents SDK', source: 'plugin' },
 ]
 
+/** A Claude Code `/status` panel, as the runner would read it off the screen (made up). */
+export function mockStatusScreen(cwd: string, sessionId: string): string {
+  return [
+    ' Settings:  Status   Config   Usage   (←/→ or tab to cycle)',
+    '',
+    ' Version:          2.1.400',
+    ' Session name:     /rename to add a name',
+    ` Session ID:       ${sessionId}`,
+    ` cwd:              ${cwd}`,
+    ' Login method:     Claude account',
+    '',
+    ' Model:            Default (Opus)',
+    ' Memory:           project: CLAUDE.md · user: ~/.claude/CLAUDE.md',
+    ' MCP servers:      cloudflare ✔ · matlab ✔ · pencil ✘ (needs auth)',
+    ' Setting sources:  User settings, Project local settings, a rather long list that runs past the card width',
+    '',
+    ' Esc to cancel',
+  ].join('\n')
+}
+
+/** The prompt again after Esc. */
+export function mockPromptScreen(): string {
+  return ['╭──────────────────────────────────────────────╮', '│ >                                            │', '╰──────────────────────────────────────────────╯', '  ? for shortcuts'].join('\n')
+}
+
 /** What the mock session says after a slash command. */
 export function mockSlashReply(name: string): string {
   if (name === 'compact') return '대화를 요약했습니다. 이전 내용은 요약본으로 이어집니다.'

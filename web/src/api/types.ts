@@ -220,6 +220,16 @@ export interface SentCmuxSlash {
   command?: string
   /** The runner saw the prompt clear within 2 s. */
   confirmed?: boolean
+  /** Interactive commands (a panel or picker): the terminal screen 1.2 s later, redacted, ≤ 16 KiB. */
+  screen?: string
+  screenAt?: string
+}
+
+/** A session's visible terminal screen (`read_screen`, or after `send_key`). Redacted on the Mac. */
+export interface CmuxScreen {
+  screen: string
+  /** ISO time the runner read it. */
+  screenAt: string
 }
 
 /** Frames on `WS /api/cmux/sessions/:id/stream`. */

@@ -4,6 +4,7 @@ import { ApiError, errorText } from '../../../api/ConsoleApi'
 import type { SlashEntry } from '../../../api/types'
 import { isStepUpCancelled, useStepUp } from '../../../state/StepUpContext'
 import { BUILTIN_SLASH } from './builtins'
+import { screenStore } from './screenStore'
 import { filterSlash, menuQuery, normalizeSlash, parseCommand, type SlashCommand } from './filter'
 
 export type SlashStatus =
@@ -128,6 +129,10 @@ export function useSlashCommands({
       try {
         const r = await guard(() => api.sendCmuxSlash(sessionId, body))
         setStatus({ kind: 'sent', text: body, confirmed: r.confirmed })
+        // A panel or picker: the runner sent its screen (it is not in the transcript).
+        if (r.screen !== undefined) {
+          screenStore.set(sessionId, { command: r.command ?? body.slice(1).split(' ')[0], screen: r.screen, at: r.screenAt ?? new Date().toISOString() })
+        }
         return 'sent'
       } catch (e) {
         if (isStepUpCancelled(e)) {

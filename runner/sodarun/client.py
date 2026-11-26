@@ -299,7 +299,7 @@ class Runner:
                 if self._projects_wakeup:
                     self._projects_wakeup.set()
                 await self.send(command_result(msg["reqId"], True))
-            elif msg["type"] in ("send_message", "send_slash", "create_project", "create_session", "trust_folder", "close_session"):
+            elif msg["type"] in ("send_message", "send_slash", "read_screen", "send_key", "create_project", "create_session", "trust_folder", "close_session"):
                 asyncio.create_task(self.run_command(msg))
             elif msg["type"] == "history":
                 asyncio.create_task(self.history(msg))

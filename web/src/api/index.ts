@@ -42,6 +42,8 @@ export class CompositeApi implements ConsoleApi {
   createCmuxSession = (input: CreateCmuxSessionInput) => this.cmux.createCmuxSession(input)
   sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
   sendCmuxSlash = (sessionId: string, text: string) => this.cmux.sendCmuxSlash(sessionId, text)
+  readCmuxScreen = (sessionId: string) => this.cmux.readCmuxScreen(sessionId)
+  sendCmuxKey = (sessionId: string, key: 'escape') => this.cmux.sendCmuxKey(sessionId, key)
   requestCmuxCatalog = (sessionId: string) => this.cmux.requestCmuxCatalog(sessionId)
   requestCmuxHistory = (sessionId: string, beforeSeq: number, limit: number) => this.cmux.requestCmuxHistory(sessionId, beforeSeq, limit)
   beginAttachment = (sessionId: string, meta: AttachmentBegin) => this.cmux.beginAttachment(sessionId, meta)

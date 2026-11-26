@@ -157,6 +157,10 @@ export type RunnerMessage =
 export type ConsoleCommand =
   | { type: 'send_message'; sessionId: string; text: string }
   | { type: 'send_slash'; sessionId: string; text: string }
+  /** The session's visible terminal screen (read only; still a step-up action). */
+  | { type: 'read_screen'; sessionId: string }
+  /** One allowed key to the session's surface: `escape` only. */
+  | { type: 'send_key'; sessionId: string; key: 'escape' }
   | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
   | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
   | { type: 'permission_decision'; askId: string; allow: boolean }
@@ -441,6 +445,17 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
       if (!isStr(text) || !text.trim() || hasNul(text)) return { error: 'bad_input' }
       if (utf8Len(text) > MAX_TEXT_BYTES) return { error: 'too_large' }
       return { type, sessionId, text }
+    }
+    case 'read_screen': {
+      const { sessionId } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      return { type, sessionId }
+    }
+    case 'send_key': {
+      const { sessionId, key } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      if (key !== 'escape') return { error: 'bad_key' }
+      return { type, sessionId, key }
     }
     case 'send_slash': {
       const { sessionId } = body

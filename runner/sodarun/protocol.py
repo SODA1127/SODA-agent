@@ -30,6 +30,9 @@ Hub → runner::
     {"type": "pong"}
     {"type": "send_message", "reqId", "sessionId", "text"}
     {"type": "send_slash", "reqId", "sessionId", "text"}  # "/name args" typed into the prompt (slash.py)
+                         # data: {sessionId, command, confirmed, screen?, screenAt?} (screen: interactive commands)
+    {"type": "read_screen", "reqId", "sessionId"}      # the visible screen, redacted, ≤ 16 KiB
+    {"type": "send_key", "reqId", "sessionId", "key"}  # key: "escape" only; then the screen again
     {"type": "create_project", "reqId", "name", "description"?, "initPrompt"?}
     {"type": "create_session", "reqId", "projectPath", "prompt", "name"?}
     {"type": "list_projects", "reqId"}
@@ -167,6 +170,8 @@ ASK_ID_RE = re.compile(r"^[a-f0-9]{24}\Z")
 _COMMAND_FIELDS: dict[str, dict[str, type]] = {
     "send_message": {"sessionId": str, "text": str},
     "send_slash": {"sessionId": str, "text": str},
+    "read_screen": {"sessionId": str},
+    "send_key": {"sessionId": str, "key": str},
     "create_project": {"name": str},
     "create_session": {"projectPath": str, "prompt": str},
     "list_projects": {},
@@ -207,7 +212,7 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if t in ATTACH_COMMANDS and not UPLOAD_ID_RE.match(out["uploadId"]):
         return None
-    if t in ("send_message", "send_slash", "trust_folder", "close_session", "attach_begin") and not SESSION_ID_RE.match(out["sessionId"]):
+    if t in ("send_message", "send_slash", "read_screen", "send_key", "trust_folder", "close_session", "attach_begin") and not SESSION_ID_RE.match(out["sessionId"]):
         return None
     if t == "permission_decision" and not ASK_ID_RE.match(out["askId"]):
         return None

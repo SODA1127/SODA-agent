@@ -166,6 +166,8 @@ const WRITES: [string, unknown][] = [
   [`/api/cmux/attachments/${UPLOAD}/end`, {}],
   [`/api/cmux/attachments/${UPLOAD}/abort`, {}],
   [`/api/cmux/sessions/${SID}/slash`, { text: '/compact keep the plan ' }],
+  [`/api/cmux/sessions/${SID}/screen`, {}],
+  [`/api/cmux/sessions/${SID}/key`, { key: 'escape' }],
 ]
 
 describe('write endpoints', () => {
@@ -230,6 +232,22 @@ describe('write endpoints', () => {
     ])
     // Trailing spaces from the menu are dropped.
     expect(env.RUNNER_HUB.commands[10]).toEqual({ type: 'send_slash', sessionId: SID, text: '/compact keep the plan' })
+    expect(env.RUNNER_HUB.commands.slice(11, 13)).toEqual([
+      { type: 'read_screen', sessionId: SID },
+      { type: 'send_key', sessionId: SID, key: 'escape' },
+    ])
+  })
+
+  it('send_key: escape only', async () => {
+    const cookie = await cookies()
+    for (const key of ['enter', 'ctrl+c', 'ESCAPE', 'escape ', undefined]) {
+      const res = await handle(post(`/api/cmux/sessions/${SID}/key`, { key }, { cookie }), env, NOW)
+      expect(res.status, String(key)).toBe(400)
+      expect(await res.json()).toEqual({ error: 'bad_key' })
+    }
+    // A key in the path is not a key: the body decides.
+    expect((await handle(post(`/api/cmux/sessions/${SID}/key`, { key: 'escape', sessionId: 'other-1234567' }, { cookie }), env, NOW)).status).toBe(200)
+    expect(env.RUNNER_HUB.commands).toEqual([{ type: 'send_key', sessionId: SID, key: 'escape' }])
   })
 
   it('slash commands: one plain line of at most 2 KiB that starts with /name', async () => {

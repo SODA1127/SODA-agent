@@ -309,6 +309,14 @@ export class MockApi implements ConsoleApi {
     return this.cmux.sendSlash(sessionId, text)
   }
 
+  readCmuxScreen(sessionId: string) {
+    return this.cmux.readScreen(sessionId)
+  }
+
+  sendCmuxKey(sessionId: string, key: 'escape') {
+    return this.cmux.sendKey(sessionId, key)
+  }
+
   beginAttachment(sessionId: string, meta: AttachmentBegin) {
     return this.cmux.beginAttachment(sessionId, meta)
   }

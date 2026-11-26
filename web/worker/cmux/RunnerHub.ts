@@ -54,6 +54,8 @@ const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   send_message: 30_000,
   // sidebar check, type, Enter, then up to 2 s of screen reads.
   send_slash: 20_000,
+  read_screen: 15_000,
+  send_key: 15_000,
   create_session: 60_000,
   create_project: 90_000,
   permission_decision: 15_000,
@@ -84,6 +86,7 @@ export function commandStatus(r: CommandResult): number {
     case 'size_mismatch':
     case 'sha_mismatch':
     case 'unknown_command':
+    case 'bad_key':
       return 400
     case 'bad_type':
       return 415

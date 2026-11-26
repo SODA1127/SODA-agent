@@ -405,3 +405,90 @@ def test_subscribed_sessions_get_the_catalog_again_periodically(tmp_path, home, 
 
     asyncio.run(go())
     assert len(sent) >= 2 and all(m["type"] == "catalog" and m["sessionId"] == SID for m in sent)
+
+
+# ---- built-ins and terminal screens of interactive commands ------------------------------
+
+from sodarun.catalog import BLOCKED_NAMES, BUILTINS  # noqa: E402
+from sodarun.slash import SCREEN_MAX_BYTES, SCREEN_MAX_LINES, clean_screen, key_argv, screen_argv  # noqa: E402
+
+
+def test_builtins_list_and_blocked_names(home):
+    names = {b["name"] for b in BUILTINS}
+    for want in ("status", "cost", "context", "model", "mcp", "agents", "permissions", "memory", "config", "doctor",
+                 "usage", "hooks", "ide", "login", "clear", "compact"):
+        assert want in names, want
+    assert not names & BLOCKED_NAMES
+    assert BLOCKED_NAMES == {"logout", "exit", "quit", "bug", "terminal-setup", "vim", "upgrade"}
+    status = next(b for b in BUILTINS if b["name"] == "status")
+    assert status["interactive"] is True
+    assert not next(b for b in BUILTINS if b["name"] == "compact").get("interactive")
+    # A user command or skill with a blocked name is never offered either.
+    write(home / ".claude" / "commands" / "exit.md", "bye")
+    write(home / ".claude" / "skills" / "vim" / "SKILL.md", "---\ndescription: v\n---\n")
+    got = {e["name"] for e in build_catalog(None, home)}
+    assert not got & BLOCKED_NAMES and "status" in got
+
+
+def test_screen_argv_is_the_viewport_of_one_surface():
+    assert screen_argv("/bin/cmux", WS, SURFACE) == ["/bin/cmux", "read-screen", "--workspace", WS, "--surface", SURFACE]
+    with pytest.raises(RemoteError):
+        screen_argv("/bin/cmux", WS, "")
+
+
+def test_clean_screen_redacts_and_caps():
+    s = clean_screen(f"\n\n  Status  \nkey token={SECRET}\x1b[0m\nAuthorization: Bearer abc.def\n\n\n")
+    assert s.splitlines()[0] == "  Status"
+    assert SECRET not in s and "abc.def" not in s and "\x1b" not in s and s.count("«redacted»") == 2
+    long = clean_screen("\n".join(f"line {i}" for i in range(500)))
+    assert len(long.splitlines()) == SCREEN_MAX_LINES and long.endswith("line 499")
+    wide = clean_screen("\n".join("가" * 200 for _ in range(100)))
+    assert len(wide.encode()) <= SCREEN_MAX_BYTES and wide.splitlines()[-1] == "가" * 200
+
+
+def test_key_argv_allows_escape_only():
+    assert key_argv("/bin/cmux", WS, SURFACE, "escape") == ["/bin/cmux", "send-key", "--workspace", WS, "--surface",
+                                                            SURFACE, "--", "escape"]
+    for bad in ("enter", "ctrl+c", "up", "escape\n", ""):
+        with pytest.raises(RemoteError) as e:
+            key_argv("/bin/cmux", WS, SURFACE, bad)
+        assert e.value.code == "bad_key"
+
+
+STATUS_SCREEN = f"\n Settings  Status  Config\n Version: 2.1.400\n Model: opus\n api_key={SECRET}\n Esc to cancel\n"
+
+
+def test_send_slash_interactive_returns_the_screen(tmp_path, home, project):
+    run = FakeRun(screens=[STATUS_SCREEN])
+    ctl, _ = make(tmp_path, home, run)
+    ok, data, err = asyncio.run(ctl.execute(msg("/status")))
+    assert ok, err
+    assert [a[1] for a in run.calls] == ["sidebar-state", "send", "send-key", "read-screen"]
+    assert run.calls[-1] == screen_argv("/bin/cmux", WS, SURFACE)
+    assert data["command"] == "status" and data["confirmed"] is True
+    assert "Version: 2.1.400" in data["screen"] and SECRET not in data["screen"]
+    assert data["screenAt"].endswith("Z")
+
+
+def test_read_screen_and_send_key_commands(tmp_path, home, project):
+    run = FakeRun(screens=[STATUS_SCREEN])
+    ctl, cfg = make(tmp_path, home, run)
+    ok, data, _ = asyncio.run(ctl.execute({"type": "read_screen", "reqId": "r" * 8, "sessionId": SID}))
+    assert ok and "Model: opus" in data["screen"] and [a[1] for a in run.calls] == ["read-screen"]
+    run.calls.clear()
+    ok, data, _ = asyncio.run(ctl.execute({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": "escape"}))
+    assert ok and data["key"] == "escape" and "screen" in data
+    assert run.calls[0][-2:] == ["--", "escape"] and SURFACE in run.calls[0] and "--force" not in run.calls[0]
+    run.calls.clear()
+    for key in ("enter", "ctrl+c"):
+        assert asyncio.run(ctl.execute({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": key}))[2] == "bad_key"
+    assert run.calls == []
+    audit = [json.loads(x) for x in cfg.audit_log.read_text().splitlines()]
+    assert [(a["command"], a["result"]) for a in audit] == [
+        ("read_screen", "ok"), ("send_key", "ok"), ("send_key", "refused"), ("send_key", "refused")]
+    assert audit[1]["detail"] == "key=escape" and SECRET not in json.dumps(audit)
+    cfg.disable_file.write_text("")
+    assert asyncio.run(ctl.execute({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": "escape"}))[2] == "remote_disabled"
+    assert asyncio.run(ctl.execute({"type": "read_screen", "reqId": "r" * 8, "sessionId": SID}))[2] == "remote_disabled"
+    assert parse_hub_message(json.dumps({"type": "send_key", "reqId": "r" * 8, "sessionId": SID, "key": "escape"}))
+    assert parse_hub_message(json.dumps({"type": "read_screen", "reqId": "r" * 8, "sessionId": "x"})) is None

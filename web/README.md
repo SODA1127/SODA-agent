@@ -113,6 +113,8 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |
 | `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message --json` (16 KiB max) → `{data: {sessionId, messageId, state}}` (`queued`/`delivered`) |
 | `POST /api/cmux/sessions/:id/slash {text}` | write: types `/name args` into the session's prompt (see "Slash commands") → `{data: {sessionId, command, confirmed}}`; 409 `busy` while Claude works |
+| `POST /api/cmux/sessions/:id/screen` | write (step-up, though read only): the session's visible terminal screen, redacted, ≤ 120 lines / 16 KiB → `{data: {screen, screenAt}}` |
+| `POST /api/cmux/sessions/:id/key {key}` | write: `key` must be `escape`; `cmux send-key` to the session's own surface (no `--force`), then the screen again |
 | `POST /api/cmux/permissions/:askId {decision}` | write: answer a permission ask (`allow`/`deny`) |
 
 A sent message shows at once as a bubble ("보내는 중" → "전달 대기"/"전달됨", or "전송 실패" with a retry). The runner maps
@@ -199,6 +201,14 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
   `cmux send --workspace <ws> --surface <stored surface> -- <text>` (no `--force`: cmux refuses over a draft or a
   dialog), then `send-key enter`, and reads the screen for up to 2 s to see the prompt clear (`confirmed`). An
   unknown `/word` is sent as a normal message after a confirm.
+  Built-ins follow code.claude.com/docs/en/commands; `/logout`, `/exit`, `/quit`, `/bug`, `/terminal-setup`, `/vim` and
+  `/upgrade` are never offered or typed. Interactive ones (`/status`, `/usage`, `/model`, `/config` …) open a panel
+  that writes nothing to the transcript, so the runner reads the screen 1.2 s after Enter (`cmux read-screen`,
+  viewport only) and the console shows a "터미널 화면" card (memory only): 새로고침 reads it again, 닫기 (Esc) sends one
+  `escape` (`send_key`, allowlist of one, audited), 화면 확대 opens it full screen. Picking in a picker stays at the Mac.
+  The catalog reaches the console on subscribe, every 60 s, on `{type:'catalog_request'}` (the composer asks when `/`
+  is typed without one; 1 per 10 s per socket) and from DO storage after hibernation; until then the menu shows the
+  built-ins with "명령 목록 불러오는 중…". A fullwidth `／` (Korean iOS keyboard) counts as `/`.
 - cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
   `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
 

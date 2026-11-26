@@ -9,6 +9,7 @@ import { CmuxScreen } from '../../../screens/CmuxScreen'
 import { forgetSeen, pendingStore } from '../../../state/pendingMessages'
 import { renderWithApp } from '../../../test/render'
 import { BLOCKED_SLASH, BUILTIN_SLASH } from './builtins'
+import { screenStore } from './screenStore'
 import { filterSlash, menuQuery, normalizeSlash, parseCommand } from './filter'
 
 const E = (name: string, source: SlashEntry['source'] = 'user'): SlashEntry => ({ name, description: name, source })
@@ -66,6 +67,7 @@ afterEach(() => {
   pendingStore.clear()
   forgetSeen()
   window.__desktop = false
+  screenStore.clear()
   vi.restoreAllMocks()
 })
 
@@ -216,6 +218,43 @@ describe('slash menu in the composer', () => {
     await user.type(box, '/clear')
     await user.keyboard('{Escape}')
     expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
+  })
+
+  it('/status shows the terminal screen card: refresh, Esc, full screen, hide', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    const read = vi.spyOn(api, 'readCmuxScreen')
+    const key = vi.spyOn(api, 'sendCmuxKey')
+    await user.type(box, '/status')
+    await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
+    const card = await screen.findByTestId('screen-card')
+    expect(card).toHaveTextContent('터미널 화면')
+    expect(card).toHaveTextContent('/status')
+    expect(card).toHaveTextContent('선택은 Mac에서 해 주세요')
+    expect(screen.getByTestId('screen-text')).toHaveTextContent('Version:')
+    expect(screen.getByTestId('screen-at').textContent).toMatch(/\d\d:\d\d:\d\d/)
+    expect(screen.queryByTestId('bubble-pending')).toBeNull() // not a chat message
+    await user.click(screen.getByTestId('screen-refresh'))
+    await waitFor(() => expect(read).toHaveBeenCalledWith(MOCK_CMUX_IDS.web))
+    await user.click(screen.getByTestId('screen-expand'))
+    expect(screen.getByTestId('screen-viewer')).toHaveTextContent('Session ID:')
+    await user.keyboard('{Escape}') // closes the viewer only
+    expect(screen.queryByTestId('screen-viewer')).toBeNull()
+    expect(key).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('screen-escape'))
+    await waitFor(() => expect(key).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, 'escape'))
+    await waitFor(() => expect(screen.getByTestId('screen-text')).toHaveTextContent('? for shortcuts'))
+    await user.click(screen.getByRole('button', { name: '카드 닫기' }))
+    expect(screen.queryByTestId('screen-card')).toBeNull()
+  })
+
+  it('a non-interactive command leaves no card', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '/compact')
+    await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(screen.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent'))
+    expect(screen.queryByTestId('screen-card')).toBeNull()
   })
 
   it('a command cannot carry attachments', async () => {

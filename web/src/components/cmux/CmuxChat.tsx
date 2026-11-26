@@ -16,6 +16,7 @@ import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
 import { Composer } from './Composer'
 import { TasksPanel } from './TasksPanel'
+import { TerminalScreenCard } from './slash/TerminalScreenCard'
 import { TrustCard } from './TrustCard'
 
 /** Distance from the bottom (px) that still counts as "following". */
@@ -229,6 +230,7 @@ export function CmuxChat({
             ) : (
               <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} />
             )}
+            <TerminalScreenCard sessionId={sessionId} />
           </div>
         </div>
         {unseen > 0 && (
