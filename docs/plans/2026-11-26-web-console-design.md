@@ -93,3 +93,38 @@ API (`ConsoleApi` 인터페이스, 구현체 `MockApi` / `HttpApi`):
 - 원격 스프린트 프로필 상한 `workspace-write`. `full`은 Mac 로컬 실행만.
 - 권한 ASK 120초 무응답 → 거부.
 - DO가 이벤트를 보관(최근 N개 스프린트), `since=seq`로 이어 받기. 실행기 오프라인이면 콘솔에 표시, 기록은 계속 조회 가능.
+
+## cmux 세션 보기 (2026-11-26 추가)
+
+Mac에서 cmux로 띄운 Claude Code 세션을 콘솔에서 채팅 형태로 본다. 1단계는 보기 전용(a). 검증 후 2단계에서 메시지 보내기(b)를 TOTP 2차 인증과 함께 붙인다.
+
+### 소스 (Mac)
+- 세션 목록: `cmux sessions list` (agent, session id, workspace, surface, cwd, active, updated, pid_exists).
+- 대화 기록: `~/.claude/projects/*/<session-id>.jsonl` (세션 id로 검색). 줄 단위 JSON.
+- 2단계 보내기: `cmux agent message <surface> -` (stdin). 1단계에서는 구현하지 않는다.
+
+### 구성
+```
+콘솔 ──cookie──▶ Worker ──▶ DO RunnerHub(단일 인스턴스) ◀──WS Bearer RUNNER_TOKEN── Mac soda-runner
+```
+- `soda-runner` (Python, `runner/`): DO에 밖으로 나가는 WebSocket 유지, 끊기면 지수 backoff 재연결(최대 60초), 30초 ping.
+- 실행기 → DO: `hello{version}`, `sessions{items}`(5초마다 변화가 있을 때), `transcript{sessionId, events, cursor, reset?}`.
+- DO → 실행기: `subscribe{sessionId, since?}`, `unsubscribe{sessionId}`. 구독자가 0이 되면 unsubscribe.
+- 콘솔 ↔ Worker: `GET /api/cmux/sessions`(DO 메모리 스냅샷 + 실행기 online 여부), `WS /api/cmux/sessions/:id/stream`(쿠키 인증, 접속 시 최근 이벤트부터 이어 받기).
+- DO는 기록을 **메모리에만** 둔다(세션당 최근 500개). storage에 쓰지 않는다. 실행기가 끊기면 콘솔에 offline 표시.
+- 실행기 인증: Worker secret `RUNNER_TOKEN`(32바이트 이상), 상수 시간 비교. 로컬 원본 `~/.config/soda-console/runner.json`(600).
+
+### JSONL → 채팅 이벤트
+- `user` 텍스트 → `{role:'user', text}`; `assistant` text 블록 → `{role:'assistant', text}`; `tool_use` → `{kind:'tool_call', id, name, input(요약 2 KiB)}`; `tool_result` → `{kind:'tool_result', id, ok, text(앞뒤 4 KiB)}`.
+- thinking, system/meta, 첨부 이미지 본문은 보내지 않는다(이미지는 자리표시).
+- 모든 텍스트는 실행기에서 **보내기 전에** redaction(하네스와 같은 패턴: `sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `xox[bp]-`, `AKIA…`, `Bearer`, `token=/password=/secret=/api_key=`, URL userinfo). 비밀이 Mac 밖으로 나가지 않게 한다.
+- 이벤트에 `seq`(파일 줄 번호 기반)를 붙여 중복 무시·이어 받기.
+
+### 콘솔 화면
+- 탭 추가: `cmux`. 세션 목록(작업 디렉토리 basename, 경로, 살아 있음 배지, 마지막 활동 상대시간, 정렬: 최근 활동순) → 채팅 화면(사용자/어시스턴트 버블, 접히는 도구 카드, 자동 스크롤 + "새 메시지" 버튼, offline 배너).
+- 1단계에는 입력창 없음. 하단에 "보기 전용" 표시.
+- MockApi에 cmux 목업 데이터 추가(실행기 없이 화면 개발).
+
+### 실행기 실행
+- `runner/soda_runner.py`, 설정 `~/.config/soda-console/runner.json`(`url`, `token`).
+- launchd 에이전트 `com.soda.runner`(로그인 시 시작, 죽으면 재시작). 설치 스크립트 `runner/install.sh`, 제거 `runner/uninstall.sh`.
