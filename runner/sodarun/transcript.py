@@ -9,7 +9,8 @@ Event shapes (all text redacted and size-capped here, before it leaves the Mac):
     {seq, sub, ts, kind: "message", role: "user" | "assistant", text}
     {seq, sub, ts, kind: "message", role: "user", text, via: "cmux", from, messageId}  # cmux agent message
     {seq, sub, ts, kind: "tool_call", id, name, input}      # input: summary ≤ 2 KiB
-    {seq, sub, ts, kind: "tool_result", id, ok, text}       # text: first + last 4 KiB
+    {seq, sub, ts, kind: "tool_result", id, ok, text, agentId?}  # text: first + last 4 KiB;
+                                                            # agentId: an Agent call (subagents.py)
 
 Not sent: thinking, system lines, meta/sidechain/compact-summary user lines,
 attachments, API bookkeeping lines, image data (a placeholder is sent instead).
@@ -26,6 +27,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .subagents import AGENT_ID_RE
 from .redact import (
     MESSAGE_EDGE_BYTES,
     TOOL_RESULT_EDGE_BYTES,
@@ -136,14 +138,15 @@ def _result_text(content: Any) -> str:
     return "\n".join(parts)
 
 
-def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
-    """Events for one parsed JSONL line."""
+def map_line(seq: int, obj: Any, *, sidechain: bool = False) -> list[dict[str, Any]]:
+    """Events for one parsed JSONL line. ``sidechain``: a subagent transcript (every line is one)."""
     if not isinstance(obj, dict):
         return []
     kind = obj.get("type")
     if kind == "attachment":
         return _number(seq, obj, _attachment_events(obj.get("attachment")))
-    if kind not in ("user", "assistant") or any(obj.get(f) for f in _SKIP_FLAGS if f not in _CMUX_ONLY_FLAGS):
+    skip = _SKIP_FLAGS if not sidechain else tuple(f for f in _SKIP_FLAGS if f != "isSidechain")
+    if kind not in ("user", "assistant") or any(obj.get(f) for f in skip if f not in _CMUX_ONLY_FLAGS):
         return []
     cmux_only = any(obj.get(f) for f in _CMUX_ONLY_FLAGS)
     if cmux_only and kind != "user":
@@ -195,12 +198,17 @@ def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
             })
         elif btype == "tool_result" and kind == "user":
             flush_text()
-            events.append({
+            result: dict[str, Any] = {
                 "kind": "tool_result",
                 "id": cut_head(str(b.get("tool_use_id") or ""), 128),
                 "ok": not b.get("is_error", False),
                 "text": safe_text(_result_text(b.get("content")), TOOL_RESULT_EDGE_BYTES),
-            })
+            }
+            extra = obj.get("toolUseResult")
+            agent = extra.get("agentId") if isinstance(extra, dict) else None
+            if isinstance(agent, str) and AGENT_ID_RE.match(agent):
+                result["agentId"] = agent  # an Agent call: its transcript opens as a sub-session
+            events.append(result)
         # thinking, redacted_thinking, server tool blocks …: not sent
     flush_text()
     return _number(seq, obj, events)
@@ -226,10 +234,10 @@ def _number(seq: int, obj: dict[str, Any], events: list[dict[str, Any]]) -> list
     return events
 
 
-def map_raw_line(seq: int, raw: bytes | str) -> list[dict[str, Any]]:
+def map_raw_line(seq: int, raw: bytes | str, *, sidechain: bool = False) -> list[dict[str, Any]]:
     """Parse and map one line. Lines that are not JSON give no events."""
     try:
         obj = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         return []
-    return map_line(seq, obj)
+    return map_line(seq, obj, sidechain=sidechain)

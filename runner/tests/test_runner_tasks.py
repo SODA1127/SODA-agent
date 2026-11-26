@@ -65,9 +65,10 @@ def feed(tracker, lines):
 def test_launch_is_running_with_description_and_type():
     t = TaskTracker()
     changed = feed(t, bg_agent("toolu_a1", "a0123456789abcdef", "Implement Phase 1 tool layer"))
-    assert changed == [True, False]
+    assert changed == [True, True]  # the result names the agent (its transcript)
     assert t.snapshot(now(2)) == [{"id": "toolu_a1", "kind": "agent", "description": "Implement Phase 1 tool layer",
-                                   "subagentType": "general-purpose", "startedAt": at(0), "status": "running"}]
+                                   "subagentType": "general-purpose", "startedAt": at(0), "status": "running",
+                                   "agentId": "a0123456789abcdef"}]
 
 
 def test_notification_completes_and_fails():
@@ -115,7 +116,7 @@ def test_replay_is_idempotent_and_duplicates_apply_once():
     ]
     t = TaskTracker()
     changed = feed(t, lines)
-    assert changed == [True, False, True, False, False]
+    assert changed == [True, True, True, False, False]
     first = t.snapshot(now(7))
     assert first[0]["endedAt"] == at(4)  # the first sighting wins
     t.reset()
