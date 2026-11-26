@@ -34,6 +34,8 @@ export interface CmuxChatState {
   /** An older page was asked for and has not fully arrived. */
   historyLoading?: boolean
   historyError?: string
+  /** The console's id of the older page in flight: replies to an older request do not end it. */
+  historyReq?: string
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
@@ -42,7 +44,12 @@ export interface CmuxChatState {
 }
 
 /** Stream frames plus the chat's own history bookkeeping. */
-export type CmuxAction = CmuxStreamMessage | { type: 'history_request' } | { type: 'history_failed'; error: string }
+export type CmuxAction =
+  | CmuxStreamMessage
+  | { type: 'history_request'; clientReqId?: string }
+  | { type: 'history_failed'; error: string; clientReqId?: string }
+  /** The chat socket (re)opened: a page asked on the old socket will not come. */
+  | { type: 'history_reset' }
 
 /** Where the next older page ends: before the first line loaded so far. */
 export function historyBefore(state: CmuxChatState): number {
@@ -62,22 +69,31 @@ const before = (a: { seq: number; sub: number }, b: { seq: number; sub: number }
 export function applyCmux(state: CmuxChatState, msg: CmuxAction): CmuxChatState {
   switch (msg.type) {
     case 'history_request':
-      return { ...state, historyLoading: true, historyError: undefined }
+      return { ...state, historyLoading: true, historyError: undefined, historyReq: msg.clientReqId }
     case 'history_failed':
-      return { ...state, historyLoading: false, historyError: msg.error }
+      if (msg.clientReqId && msg.clientReqId !== state.historyReq) return state // an older request's timer
+      return { ...state, historyLoading: false, historyError: msg.error, historyReq: undefined }
+    case 'history_reset':
+      return state.historyLoading ? { ...state, historyLoading: false, historyReq: undefined } : state
     case 'history': {
+      // A reply to an older request (replaced, or timed out): keep its events, leave the loading state alone.
+      const stale = !!msg.clientReqId && msg.clientReqId !== state.historyReq
       // Older lines are prepended (sorted by seq, duplicates dropped); they never move lastSeq.
       const lastSeq = state.lastSeq
       // A tasks snapshot is current state: an old page never carries one that counts.
       const older = msg.events.filter((e) => e.kind !== 'tasks')
       const merged = older.length ? applyEvents(state, older) : state
       const next: CmuxChatState = { ...merged, lastSeq: lastSeq || merged.lastSeq }
-      if (!msg.final) return next
-      if (msg.error) return { ...next, historyLoading: false, historyError: msg.error }
+      if (!msg.final || (stale && msg.error)) return next
+      if (msg.error) return { ...next, historyLoading: false, historyError: msg.error, historyReq: undefined }
+      if (stale) {
+        return { ...next, historyFrom: Math.min(state.historyFrom ?? Infinity, msg.fromSeq), hasMore: state.hasMore === false ? false : msg.hasMore }
+      }
       return {
         ...next,
         historyLoading: false,
         historyError: undefined,
+        historyReq: undefined,
         historyFrom: Math.min(state.historyFrom ?? Infinity, msg.fromSeq),
         hasMore: msg.hasMore,
       }

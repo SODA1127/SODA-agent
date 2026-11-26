@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MockApi } from '../api/mock/MockApi'
 import { MOCK_CMUX_IDS, MOCK_WS_IDS } from '../api/mock/cmux'
 import { renderWithApp } from '../test/render'
@@ -130,5 +130,29 @@ describe('older history', () => {
     renderWithApp(<CmuxScreen />, { api, route, path: '/cmux/:sessionId' })
     await waitFor(() => expect(screen.getAllByTestId('bubble-user')).toHaveLength(160))
     expect(screen.getByTestId('history-start')).toBeInTheDocument()
+  })
+})
+
+describe('older history: a lost reply', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('stops the spinner after 15 s with 불러오지 못했어요 · 다시 시도, and the retry loads', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, cmuxLongHistory: true, cmuxHistoryDrop: 1 })
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.home}`, path: '/cmux/:sessionId' })
+    await waitFor(() => expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('160번째 요청'))
+    const before = screen.getAllByTestId('bubble-user').length
+    await user.click(screen.getByTestId('history-more'))
+    expect(screen.getByTestId('history-loading')).toBeInTheDocument()
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(screen.getByTestId('history-loading')).toBeInTheDocument()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(screen.queryByTestId('history-loading')).toBeNull()
+    expect(screen.getByTestId('history-more')).toHaveTextContent('불러오지 못했어요 · 다시 시도')
+    await user.click(screen.getByTestId('history-more'))
+    await vi.advanceTimersByTimeAsync(100)
+    await waitFor(() => expect(screen.getAllByTestId('bubble-user').length).toBeGreaterThan(before))
+    expect(screen.getByTestId('history-more')).toHaveTextContent('이전 대화 불러오기')
   })
 })

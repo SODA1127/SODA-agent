@@ -190,7 +190,7 @@ export const HISTORY_MAX_LIMIT = 200
 export const HISTORY_MAX_SEQ = 1e12
 
 /** Console → hub on its stream socket: the page of lines before `beforeSeq`. */
-export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number } | null {
+export function parseConsoleStreamMessage(text: string): { type: 'history'; beforeSeq: number; limit: number; clientReqId?: string } | null {
   let v: unknown
   try {
     v = JSON.parse(text)
@@ -201,7 +201,9 @@ export function parseConsoleStreamMessage(text: string): { type: 'history'; befo
   const { beforeSeq, limit } = v
   if (!Number.isSafeInteger(beforeSeq) || (beforeSeq as number) < 1 || (beforeSeq as number) > HISTORY_MAX_SEQ) return null
   if (!Number.isSafeInteger(limit) || (limit as number) < 1 || (limit as number) > HISTORY_MAX_LIMIT) return null
-  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number }
+  const id = v.clientReqId
+  const clientReqId = typeof id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(id) ? id : undefined
+  return { type: 'history', beforeSeq: beforeSeq as number, limit: limit as number, ...(clientReqId ? { clientReqId } : {}) }
 }
 
 /** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
@@ -219,7 +221,7 @@ export type ConsoleMessage =
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
   | { type: 'catalog'; items: SlashEntry[] }
-  | ({ type: 'history'; events: CmuxEvent[] } & Omit<HistoryPage, 'reqId'>)
+  | ({ type: 'history'; events: CmuxEvent[]; clientReqId?: string } & Omit<HistoryPage, 'reqId'>)
 
 const enc = new TextEncoder()
 

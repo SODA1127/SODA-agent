@@ -92,7 +92,7 @@ export interface ConsoleApi {
    * Asks the open stream of `sessionId` for the lines before `beforeSeq` (≤ 200). The answer comes
    * on that stream as `{type:'history', …}` frames. False when the stream is not open.
    */
-  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
   /** Types `/name args` into the session's terminal prompt (only while it is idle; `busy` otherwise). */
   sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>

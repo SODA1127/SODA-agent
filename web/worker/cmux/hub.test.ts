@@ -185,6 +185,14 @@ describe('protocol', () => {
 class FakeSocket {
   sent: string[] = []
   readyState = 1
+  /** Like workerd: survives hibernation (the hub instance is new, the socket and this are not). */
+  attachment: unknown = null
+  serializeAttachment(v: unknown) {
+    this.attachment = structuredClone(v)
+  }
+  deserializeAttachment() {
+    return this.attachment
+  }
   closed?: { code?: number; reason?: string }
   send(s: string) {
     if (this.readyState !== 1) throw new Error('closed')
@@ -271,47 +279,81 @@ describe('RunnerHub', () => {
     expect(runner.messages().at(-1)).toEqual({ type: 'subscribe', sessionId: SID, since: 2 })
   })
 
-  it('older history: forwards the request, answers only the asker, never touches the live buffer', async () => {
+  const histReq = (beforeSeq: number, clientReqId?: string) =>
+    JSON.stringify({ type: 'history', beforeSeq, limit: 200, ...(clientReqId ? { clientReqId } : {}) })
+  const histPage = (reqId: unknown, events: CmuxEvent[], final: boolean, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: 'transcript', sessionId: SID, events, cursor: 0, history: true, reqId, fromSeq: 100, toSeq: 299, hasMore: true, final, ...extra })
+
+  it('older history: forwards the request, answers only the asker (echoing clientReqId), never touches the live buffer', async () => {
     const runner = await connectRunner()
     const a = view()
     const b = view()
     await hub.webSocketMessage(asWs(runner), transcript([msg(300), msg(301)], { backlog: true }))
-    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
+    await hub.webSocketMessage(asWs(a), histReq(300, 'c1'))
     const req = runner.messages().at(-1)!
     expect(req).toMatchObject({ type: 'history', sessionId: SID, beforeSeq: 300, limit: 200 })
     expect(req.reqId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
-    // A second request from the same socket while one is in flight is ignored.
-    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 300, limit: 200 }))
-    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(1)
-    const page = (events: CmuxEvent[], final: boolean) =>
-      JSON.stringify({ type: 'transcript', sessionId: SID, events, cursor: 0, history: true, reqId: req.reqId, fromSeq: 100, toSeq: 299, hasMore: true, final })
+    expect(req).not.toHaveProperty('clientReqId') // stays between the console and the hub
     const bBefore = b.messages().length
-    await hub.webSocketMessage(asWs(runner), page([msg(120), msg(150)], false))
-    await hub.webSocketMessage(asWs(runner), page([msg(200)], true))
+    await hub.webSocketMessage(asWs(runner), histPage(req.reqId, [msg(120), msg(150)], false))
+    await hub.webSocketMessage(asWs(runner), histPage(req.reqId, [msg(200)], true))
     expect(a.messages().slice(-2)).toEqual([
-      { type: 'history', events: [msg(120), msg(150)], fromSeq: 100, toSeq: 299, hasMore: true, final: false },
-      { type: 'history', events: [msg(200)], fromSeq: 100, toSeq: 299, hasMore: true, final: true },
+      { type: 'history', events: [msg(120), msg(150)], fromSeq: 100, toSeq: 299, hasMore: true, final: false, clientReqId: 'c1' },
+      { type: 'history', events: [msg(200)], fromSeq: 100, toSeq: 299, hasMore: true, final: true, clientReqId: 'c1' },
     ])
     expect(b.messages()).toHaveLength(bBefore) // the other viewer gets nothing
-    // The live buffer still holds only live events: a new viewer gets 300 and 301.
     const c = view()
-    expect(c.messages()[1]).toEqual({ type: 'events', events: [msg(300), msg(301)] })
-    // After the final frame the socket may ask again; an unknown reqId is dropped.
-    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 100, limit: 50 }))
-    expect(runner.messages().filter((m) => m.type === 'history')).toHaveLength(2)
+    expect(c.messages()).toContainEqual({ type: 'events', events: [msg(300), msg(301)] }) // live buffer: live only
+    // After the final frame a late or unknown reply is dropped.
     const aCount = a.messages().length
-    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'transcript', sessionId: SID, events: [msg(5)], cursor: 0, history: true, reqId: 'zzzzzzzzzz', fromSeq: 1, toSeq: 9, hasMore: false, final: true }))
+    await hub.webSocketMessage(asWs(runner), histPage(req.reqId, [msg(5)], true))
+    await hub.webSocketMessage(asWs(runner), histPage('zzzzzzzzzz', [msg(5)], true))
     expect(a.messages()).toHaveLength(aCount)
   })
 
-  it('older history: bad requests are ignored; without a runner the console hears so', async () => {
+  it('older history survives hibernation: a new hub instance routes the reply by the socket attachment', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    await hub.webSocketMessage(asWs(a), histReq(500, 'h1'))
+    const req = runner.messages().at(-1)!
+    // The hub is evicted and woken: a fresh instance over the same state and sockets.
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+    await hub.webSocketMessage(asWs(runner), histPage(req.reqId, [msg(400)], true))
+    expect(a.messages().at(-1)).toEqual({ type: 'history', events: [msg(400)], fromSeq: 100, toSeq: 299, hasMore: true, final: true, clientReqId: 'h1' })
+  })
+
+  it('older history: a newer request replaces an older one; the old reply is dropped', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    await hub.webSocketMessage(asWs(a), histReq(500, 'old'))
+    const first = runner.messages().at(-1)!
+    await hub.webSocketMessage(asWs(a), histReq(500, 'new'))
+    const second = runner.messages().at(-1)!
+    expect(second.reqId).not.toBe(first.reqId)
+    await hub.webSocketMessage(asWs(runner), histPage(first.reqId, [msg(1)], true))
+    expect(a.messages().filter((m) => m.type === 'history')).toEqual([])
+    await hub.webSocketMessage(asWs(runner), histPage(second.reqId, [msg(2)], true))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'history', clientReqId: 'new', events: [msg(2)] })
+  })
+
+  it('older history errors at once: no runner, runner leaves mid-request, runner reconnects mid-request', async () => {
     const a = view()
     for (const bad of [{ type: 'history', beforeSeq: 0, limit: 10 }, { type: 'history', beforeSeq: 5, limit: 201 }, { type: 'history', beforeSeq: '5', limit: 1 }, { type: 'nope' }]) {
       await hub.webSocketMessage(asWs(a), JSON.stringify(bad))
     }
     expect(a.messages().filter((m) => m.type === 'history')).toEqual([])
-    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 50, limit: 10 }))
-    expect(a.messages().at(-1)).toMatchObject({ type: 'history', final: true, error: 'runner_offline', events: [] })
+    await hub.webSocketMessage(asWs(a), histReq(50, 'x1'))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'history', final: true, error: 'runner_offline', clientReqId: 'x1', events: [] })
+    // Mid-request the runner reconnects (a new hello): the old request will never be answered.
+    const runner = await connectRunner()
+    await hub.webSocketMessage(asWs(a), histReq(50, 'x2'))
+    await hub.webSocketMessage(asWs(runner), '{"type":"hello","version":"0.1.0"}')
+    expect(a.messages().filter((m) => m.type === 'history').at(-1)).toMatchObject({ final: true, error: 'runner_reconnected', clientReqId: 'x2' })
+    // Mid-request the runner leaves.
+    await hub.webSocketMessage(asWs(a), histReq(50, 'x3'))
+    runner.readyState = 3
+    await hub.webSocketClose(asWs(runner), 1006, '')
+    expect(a.messages().filter((m) => m.type === 'history').at(-1)).toMatchObject({ final: true, error: 'runner_offline', clientReqId: 'x3' })
   })
 
   it('relays live events to the session viewers only, and resets', async () => {
