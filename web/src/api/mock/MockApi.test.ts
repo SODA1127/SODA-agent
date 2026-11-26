@@ -43,7 +43,6 @@ async function runUntil(events: SprintEvent[], pred: (e: SprintEvent) => boolean
   throw new Error('condition not reached')
 }
 
-const types = (events: SprintEvent[]) => events.map((e) => e.type)
 
 describe('MockApi seed', () => {
   it('lists projects with their last sprint', async () => {

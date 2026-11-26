@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `wrangler dev` (never commit .dev.vars).
+# This example hash is for the password: soda-local-dev
+CONSOLE_PASSWORD_HASH='{"alg":"PBKDF2-SHA256","iter":100000,"salt":"AwoRGB8mLTQ7QklQV15lbA==","hash":"4ZbvH6HyNTumS1K8smkxktIGmgIjIFwqdeZwBFYCCkE="}'
+SESSION_SECRET=local-dev-only-session-secret-change-me-0123456789
