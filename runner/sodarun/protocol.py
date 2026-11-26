@@ -28,6 +28,8 @@ Hub → runner::
     {"type": "create_session", "reqId", "projectPath", "prompt", "name"?}
     {"type": "list_projects", "reqId"}
     {"type": "permission_decision", "reqId", "askId", "allow"}
+    {"type": "trust_folder", "reqId", "sessionId"}      # answer Claude's folder trust prompt (checked on screen)
+    {"type": "close_session", "reqId", "sessionId"}     # close a console-created session's workspace
 
 Write commands are checked again here (remote.py); the runner does not trust the hub.
 """
@@ -120,6 +122,8 @@ _COMMAND_FIELDS: dict[str, dict[str, type]] = {
     "create_session": {"projectPath": str, "prompt": str},
     "list_projects": {},
     "permission_decision": {"askId": str, "allow": bool},
+    "trust_folder": {"sessionId": str},
+    "close_session": {"sessionId": str},
 }
 _OPTIONAL_STR = {"create_project": ("description", "initPrompt"), "create_session": ("name",)}
 
@@ -142,7 +146,7 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(v, str):
             return None
         out[key] = v
-    if t == "send_message" and not SESSION_ID_RE.match(out["sessionId"]):
+    if t in ("send_message", "trust_folder", "close_session") and not SESSION_ID_RE.match(out["sessionId"]):
         return None
     if t == "permission_decision" and not ASK_ID_RE.match(out["askId"]):
         return None

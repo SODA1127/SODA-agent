@@ -6,6 +6,7 @@ Each returns ``(ok, data, error)`` for ``command_result``. Rules live in :mod:`r
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -21,7 +22,11 @@ from .config import RunnerConfig
 from .remote import (
     MAX_MESSAGE_BYTES, MAX_PROMPT_BYTES, AuditLog, RemoteError, check_description, check_session_name,
     check_text, ensure_settings, message_argv, new_project_path, new_workspace_argv, prepare_launch,
-    project_dir, require_enabled,
+    project_dir, replace_file, require_enabled, resolve_in_roots,
+)
+from .trust import (
+    close_workspace_argv, list_surfaces_argv, parse_single_terminal_surface, parse_trust_screen, path_matches,
+    read_screen_argv, send_key_argv,
 )
 
 log = logging.getLogger(__name__)
@@ -46,6 +51,8 @@ class Started:
     workspace_ref: str = ""
     #: Claude Code shows its folder trust prompt; only someone at the Mac can answer it.
     needs_trust: bool = False
+    #: The new workspace's only terminal surface (UUID), so keys never go to the focused one.
+    surface: str = ""
 
     def item(self) -> dict[str, Any]:
         it: dict[str, Any] = {
@@ -60,6 +67,11 @@ class Started:
 
 _TRUST_MARKERS = ("trust this folder", "quick safety check")
 TRUST_CHECK_AFTER_SECONDS = 4
+#: How long the runner waits for the dialog to go away after Enter (polls every TRUST_POLL_SECONDS).
+TRUST_CONFIRM_SECONDS = 3.0
+TRUST_POLL_SECONDS = 0.5
+#: Console-created sessions are remembered this long (close_session works only for them).
+CREATED_TTL_SECONDS = 7 * 24 * 3600
 
 
 def screen_needs_trust(text: str) -> bool:
@@ -102,6 +114,41 @@ class RemoteControl:
     started: dict[str, Started] = field(default_factory=dict)
     hook_command: str = sys.executable
     hook_script: Path = HOOK_SCRIPT
+    sleep: Callable[[float], Any] = asyncio.sleep
+    #: Every session this runner created: {id: {cwd, workspaceRef, surface, created}}. Kept in
+    #: <stateDir>/created.json so "세션 닫기" still works after a runner restart.
+    created: dict[str, dict[str, Any]] | None = None
+
+    def _created(self) -> dict[str, dict[str, Any]]:
+        if self.created is None:
+            self.created = {}
+            path = self.config.state_dir / "created.json"
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    now = time.time()
+                    self.created = {k: v for k, v in raw.items()
+                                    if isinstance(v, dict) and now - float(v.get("created", 0)) < CREATED_TTL_SECONDS}
+            except (OSError, ValueError):
+                pass
+        return self.created
+
+    def _remember(self, st: Started) -> None:
+        reg = self._created()
+        reg[st.id] = {"cwd": st.cwd, "workspaceRef": st.workspace_ref, "workspace": st.workspace,
+                      "surface": st.surface, "created": st.created}
+        self._save_created()
+
+    def _save_created(self) -> None:
+        try:
+            from .remote import private_dir
+            private_dir(self.config.state_dir)
+            replace_file(self.config.state_dir / "created.json", json.dumps(self._created()) + "\n")
+        except (OSError, RemoteError) as e:
+            log.warning("cannot save created sessions: %s", e)
+
+    def is_created(self, session_id: str) -> bool:
+        return session_id in self._created()
 
     # ---- helpers ---------------------------------------------------------------
 
@@ -124,10 +171,10 @@ class RemoteControl:
         cmux = self.cmux()
         changed = False
         for st in list(self.started.values()):
-            if not cmux or not st.workspace_ref or now - st.created < TRUST_CHECK_AFTER_SECONDS:
+            if not cmux or not st.workspace_ref or not st.surface or now - st.created < TRUST_CHECK_AFTER_SECONDS:
                 continue
-            code, out, _err = await self.runner([cmux, "read-screen", "--workspace", st.workspace_ref, "--lines", "40"])
-            flag = code == 0 and screen_needs_trust(out)
+            code, out, _err = await self.runner(read_screen_argv(cmux, st.workspace_ref, st.surface))
+            flag = code == 0 and parse_trust_screen(out).showing
             if flag != st.needs_trust:
                 st.needs_trust = flag
                 changed = True
@@ -146,11 +193,17 @@ class RemoteControl:
             "send_message": lambda: msg.get("sessionId", ""),
             "create_project": lambda: msg.get("name", ""),
             "create_session": lambda: msg.get("projectPath", ""),
+            "trust_folder": lambda: msg.get("sessionId", ""),
+            "close_session": lambda: msg.get("sessionId", ""),
         }[t]()
         try:
             require_enabled(self.config.disable_file)
             if t == "send_message":
                 data = await self.send_message(msg["sessionId"], msg.get("text"))
+            elif t == "trust_folder":
+                data = await self.trust_folder(msg["sessionId"])
+            elif t == "close_session":
+                data = await self.close_session(msg["sessionId"])
             elif t == "create_project":
                 data = await self.create_project(msg.get("name"), msg.get("description"), msg.get("initPrompt"))
             else:
@@ -175,11 +228,89 @@ class RemoteControl:
         if not session.get("pidExists"):
             raise RemoteError("session_ended", "the session is not running")
         argv = message_argv(self._cmux(), str(session.get("surface") or ""))
-        code, _out, err = await self.runner(argv, stdin=text.encode("utf-8"))
+        code, out, err = await self.runner(argv, stdin=text.encode("utf-8"))
         if code != 0:
             log.warning("cmux agent message exited %s: %s", code, err.strip()[:200])
             raise RemoteError("cmux_failed", "cmux could not deliver the message")
-        return {"sessionId": session_id}
+        state = parse_message_state(out)
+        if state == "failed":
+            raise RemoteError("cmux_failed", "cmux could not deliver the message")
+        return {"sessionId": session_id, **({"state": state} if state else {})}
+
+    # ---- folder trust ------------------------------------------------------------
+
+    def _trust_target(self, session_id: str) -> Started:
+        if not self.is_created(session_id):
+            raise RemoteError("not_runner_session", "only sessions created from the console")
+        st = self.started.get(session_id)
+        if st is None or not st.needs_trust:
+            raise RemoteError("not_trust_pending", "this session is not waiting for folder trust")
+        if not st.surface or not st.workspace_ref:
+            raise RemoteError("no_surface", "the session's cmux surface is unknown")
+        # The folder must still be one the runner may touch.
+        real = resolve_in_roots(st.cwd, self.config.roots)
+        if str(real) != st.cwd:
+            raise RemoteError("trust_path_mismatch", "the session folder moved")
+        return st
+
+    async def _screen(self, cmux: str, st: Started):
+        code, out, _err = await self.runner(read_screen_argv(cmux, st.workspace_ref, st.surface))
+        if code != 0:
+            raise RemoteError("cmux_failed", "cannot read the session screen")
+        return parse_trust_screen(out)
+
+    async def trust_folder(self, session_id: str) -> dict[str, Any]:
+        """Answers Claude Code's trust dialog with "Yes, I trust this folder", after checking the screen.
+
+        The dialog starts on "No, exit". Each key is sent only after a fresh screen read shows
+        this exact dialog for this session's own folder: one Down to move to "Yes" (when the
+        pointer is on "No" and "Yes" is right below), then one Enter. Nothing else is ever pressed.
+        """
+        st = self._trust_target(session_id)
+        cmux = self._cmux()
+        screen = await self._screen(cmux, st)
+        if not screen.showing:
+            st.needs_trust = False
+            raise RemoteError("trust_prompt_gone", "the trust prompt is no longer showing")
+        if not path_matches(screen.path, st.cwd):
+            raise RemoteError("trust_path_mismatch", "the prompt names a different folder")
+        if screen.highlighted == "no" and screen.yes_below_no:
+            await self._key(cmux, st, "down")
+            screen = await self._screen(cmux, st)
+            if not screen.showing or not path_matches(screen.path, st.cwd):
+                raise RemoteError("trust_prompt_changed", "the prompt changed after moving to Yes")
+        if screen.highlighted != "yes":
+            raise RemoteError("trust_option_unclear", "the trust option is not selected")
+        await self._key(cmux, st, "enter")
+        waited = 0.0
+        while waited < TRUST_CONFIRM_SECONDS:
+            await self.sleep(TRUST_POLL_SECONDS)
+            waited += TRUST_POLL_SECONDS
+            if not (await self._screen(cmux, st)).showing:
+                st.needs_trust = False
+                return {"sessionId": session_id, "trusted": True}
+        raise RemoteError("trust_still_showing", "the prompt is still on screen")
+
+    async def _key(self, cmux: str, st: Started, key: str) -> None:
+        code, _out, err = await self.runner(send_key_argv(cmux, st.workspace_ref, st.surface, key))
+        if code != 0:
+            log.warning("cmux send-key %s exited %s: %s", key, code, err.strip()[:200])
+            raise RemoteError("cmux_failed", "cmux could not send the key")
+
+    async def close_session(self, session_id: str) -> dict[str, Any]:
+        """Closes the workspace of a console-created session (that workspace only)."""
+        rec = self._created().get(session_id)
+        if rec is None:
+            raise RemoteError("not_runner_session", "only sessions created from the console")
+        target = rec.get("workspace") or rec.get("workspaceRef") or ""
+        code, _out, err = await self.runner(close_workspace_argv(self._cmux(), str(target)))
+        if code != 0:
+            log.warning("cmux close-workspace exited %s: %s", code, err.strip()[:200])
+            raise RemoteError("cmux_failed", "cmux could not close the workspace")
+        self.started.pop(session_id, None)
+        self._created().pop(session_id, None)
+        self._save_created()
+        return {"sessionId": session_id, "closed": True}
 
     async def create_project(self, name: Any, description: Any, init_prompt: Any) -> dict[str, Any]:
         desc = check_description(description)
@@ -222,12 +353,33 @@ class RemoteControl:
             log.warning("cmux new-workspace exited %s: %s", code, err.strip()[:200])
             raise RemoteError("cmux_failed", "cmux could not open a workspace")
         ref, ws = parse_new_workspace_output(out)
-        self.started[session_id] = Started(session_id, str(cwd), title, time.time(), ws, ref)
+        surface = ""
+        if ref or ws:
+            c2, o2, _e2 = await self.runner(list_surfaces_argv(cmux, ref or ws))
+            try:
+                surface = parse_single_terminal_surface(o2) if c2 == 0 else ""
+            except (RemoteError, ValueError):
+                surface = ""
+        st = Started(session_id, str(cwd), title, time.time(), ws, ref, surface=surface)
+        self.started[session_id] = st
+        self._remember(st)
         return {"sessionId": session_id, "cwd": str(cwd), "title": title, **({"workspaceRef": ref} if ref else {})}
+
+
+def parse_message_state(text: str) -> str:
+    """``state`` from ``cmux agent message --json`` (delivered, queued, failed…), or ""."""
+    try:
+        v = json.loads(text)
+    except ValueError:
+        return ""
+    st = v.get("state") if isinstance(v, dict) else None
+    return st[:32] if isinstance(st, str) else ""
 
 
 def _summary(msg: dict[str, Any]) -> str:
     t = msg["type"]
+    if t in ("trust_folder", "close_session"):
+        return t
     if t == "send_message":
         return f"{len(str(msg.get('text', '')).encode())} bytes"
     if t == "create_project":

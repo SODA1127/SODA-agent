@@ -156,7 +156,7 @@ def check_surface(surface: Any) -> str:
 
 def message_argv(cmux: str, surface: str) -> list[str]:
     """``cmux agent message <surface> --from … -- -``; the text goes on stdin."""
-    return [cmux, "agent", "message", check_surface(surface), "--from", MESSAGE_FROM, "--", "-"]
+    return [cmux, "agent", "message", check_surface(surface), "--from", MESSAGE_FROM, "--json", "--", "-"]
 
 
 def new_workspace_argv(cmux: str, *, title: str, cwd: Path, script: Path) -> list[str]:

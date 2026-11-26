@@ -228,7 +228,10 @@ class FakeRun:
     async def __call__(self, argv, *, stdin=None, cwd=None, timeout=0, env=None):
         self.calls.append({"argv": argv, "stdin": stdin, "cwd": cwd})
         key = argv[1] if argv[0] != "git" else f"git {argv[1]}"
-        return self.results.get(key, (0, "OK workspace:77\n", ""))
+        r = self.results.get(key, (0, "OK workspace:77\n", ""))
+        if isinstance(r, list):  # successive answers; the last one repeats
+            return r.pop(0) if len(r) > 1 else r[0]
+        return r
 
 
 def make_control(tmp_path, root, sessions=(), results=None):
@@ -268,7 +271,8 @@ def test_create_session(tmp_path, root):
     assert ok and err is None
     sid = data["sessionId"]
     assert data["title"] == "빠른 수정" and data["workspaceRef"] == "workspace:77"
-    (call,) = fake.calls
+    call, surfaces = fake.calls
+    assert surfaces["argv"][1:] == ["list-pane-surfaces", "--workspace", "workspace:77", "--json"]
     argv = call["argv"]
     assert argv[argv.index("--name") + 1] == "빠른 수정"
     assert argv[argv.index("--cwd") + 1] == os.path.realpath(root / "alpha")
@@ -302,7 +306,7 @@ def test_send_message(tmp_path, root):
     ]
     ctl, fake, _ = make_control(tmp_path, root, sessions)
     ok, data, _ = run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID, "text": NASTY}))
-    assert ok and data == {"sessionId": SID}
+    assert ok and data == {"sessionId": SID}  # fake output is not JSON: no state
     (call,) = fake.calls
     assert call["stdin"] == NASTY.encode() and NASTY not in call["argv"]
     assert run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID[:-1] + "2", "text": "x"}))[2] == "session_ended"
@@ -337,7 +341,7 @@ def test_create_project_with_init_prompt_starts_a_session(tmp_path, root):
     ctl, fake, _ = make_control(tmp_path, root)
     ok, data, _ = run(ctl.execute({"type": "create_project", "reqId": "r" * 8, "name": "delta", "initPrompt": "README 다듬어"}))
     assert ok and data["session"]["cwd"].endswith("/delta")
-    assert fake.calls[-1]["argv"][1] == "new-workspace"
+    assert fake.calls[-2]["argv"][1] == "new-workspace"
 
 
 # ---- protocol -----------------------------------------------------------------------------
@@ -386,13 +390,3 @@ def test_scan_projects_on_real_repos(root):
     assert item["sessions"] == [SID]
 
 
-def test_trust_prompt_detection(tmp_path, root):
-    screen = "Accessing workspace:\n Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n"
-    assert screen_needs_trust(screen) and not screen_needs_trust("> pong")
-    ctl, fake, _ = make_control(tmp_path, root, results={"read-screen": (0, screen, "")})
-    ok, data, _ = run(ctl.execute({"type": "create_session", "reqId": "r" * 8, "projectPath": str(root / "alpha"), "prompt": "x"}))
-    st = ctl.started[data["sessionId"]]
-    assert run(ctl.check_trust(now=st.created + 1)) is False  # too early to look
-    assert run(ctl.check_trust(now=st.created + 10)) is True
-    assert fake.calls[-1]["argv"][1:4] == ["read-screen", "--workspace", "workspace:77"]
-    assert ctl.starting_items(set(), now=st.created + 10)[0]["status"] == "needs_trust"

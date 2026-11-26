@@ -235,7 +235,7 @@ class Runner:
                 if self._projects_wakeup:
                     self._projects_wakeup.set()
                 await self.send(command_result(msg["reqId"], True))
-            elif msg["type"] in ("send_message", "create_project", "create_session"):
+            elif msg["type"] in ("send_message", "create_project", "create_session", "trust_folder", "close_session"):
                 asyncio.create_task(self.run_command(msg))
 
     async def run_command(self, msg: dict[str, Any]) -> None:
@@ -243,7 +243,7 @@ class Runner:
         log.info("command %s", msg["type"])
         ok, data, error = await self.control.execute(msg)
         await self.send(command_result(msg["reqId"], ok, error=error, data=data))
-        if ok and msg["type"] in ("create_project", "create_session"):
+        if ok and msg["type"] in ("create_project", "create_session", "trust_folder", "close_session"):
             await self.send(sessions_frame(self.sessions_for_hub()))
             if self._projects_wakeup:
                 self._projects_wakeup.set()
