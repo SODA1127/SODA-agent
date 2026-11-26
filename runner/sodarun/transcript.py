@@ -207,13 +207,38 @@ def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
 
 
 def _attachment_events(att: Any) -> list[dict[str, Any]]:
-    """cmux agent messages handed over as hook context (``hook_*`` attachments). Nothing else."""
-    if not isinstance(att, dict) or not str(att.get("type") or "").startswith("hook_"):
+    """cmux agent messages in attachments, and nothing else from them.
+
+    - ``hook_*`` (e.g. ``hook_additional_context``): delivered with a prompt the human submitted.
+    - ``queued_command``: delivered while Claude was busy; the block is in ``prompt``.
+
+    The same message id may also show up through another path; the console keeps one bubble per id.
+    """
+    if not isinstance(att, dict):
         return []
-    content = att.get("content")
-    texts = [content] if isinstance(content, str) else [c for c in content if isinstance(c, str)] if isinstance(
-        content, list) else []
-    return [e for t in texts for e in (_cmux_events(t) or [])]
+    kind = str(att.get("type") or "")
+    if kind.startswith("hook_"):
+        raw = att.get("content")
+    elif kind == "queued_command":
+        raw = att.get("prompt")
+    else:
+        return []
+    return [e for t in _texts(raw) for e in (_cmux_events(t) or [])]
+
+
+def _texts(raw: Any) -> list[str]:
+    """Strings of an attachment field: a string, a list of strings, or text blocks."""
+    if isinstance(raw, str):
+        return [raw]
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for c in raw:
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str):
+            out.append(c["text"])
+    return out
 
 
 def _number(seq: int, obj: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
