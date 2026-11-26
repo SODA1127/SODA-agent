@@ -238,16 +238,20 @@ describe('write endpoints', () => {
     ])
   })
 
-  it('send_key: escape only', async () => {
+  it('send_key: only the panel keys', async () => {
     const cookie = await cookies()
-    for (const key of ['enter', 'ctrl+c', 'ESCAPE', 'escape ', undefined]) {
+    for (const key of ['ctrl+c', 'c-c', 'ESCAPE', 'escape ', 'space', 'a', '', undefined, 7]) {
       const res = await handle(post(`/api/cmux/sessions/${SID}/key`, { key }, { cookie }), env, NOW)
       expect(res.status, String(key)).toBe(400)
       expect(await res.json()).toEqual({ error: 'bad_key' })
     }
-    // A key in the path is not a key: the body decides.
-    expect((await handle(post(`/api/cmux/sessions/${SID}/key`, { key: 'escape', sessionId: 'other-1234567' }, { cookie }), env, NOW)).status).toBe(200)
-    expect(env.RUNNER_HUB.commands).toEqual([{ type: 'send_key', sessionId: SID, key: 'escape' }])
+    expect(env.RUNNER_HUB.commands).toEqual([])
+    for (const key of ['escape', 'left', 'right', 'up', 'down', 'tab', 'enter']) {
+      expect((await handle(post(`/api/cmux/sessions/${SID}/key`, { key, sessionId: 'other-1234567' }, { cookie }), env, NOW)).status, key).toBe(200)
+    }
+    // The session comes from the path, never the body.
+    expect(env.RUNNER_HUB.commands.map((c) => (c as { sessionId: string }).sessionId)).toEqual(Array(7).fill(SID))
+    expect((await handle(post(`/api/cmux/sessions/${SID}/key`, { key: 'left' }, { cookie: await cookies({ stepUpAt: null }) }), env, NOW)).status).toBe(401)
   })
 
   it('slash commands: one plain line of at most 2 KiB that starts with /name', async () => {

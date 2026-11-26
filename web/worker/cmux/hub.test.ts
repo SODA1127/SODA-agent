@@ -664,6 +664,7 @@ describe('RunnerHub remote control', () => {
     expect(commandStatus({ ok: false, error: 'not_idle' })).toBe(409)
     expect(commandStatus({ ok: false, error: 'unknown_command' })).toBe(400)
     expect(commandStatus({ ok: false, error: 'bad_key' })).toBe(400)
+    expect(commandStatus({ ok: false, error: 'rate_limited' })).toBe(429)
   })
 
   it('forwards send_slash and waits for its result', async () => {

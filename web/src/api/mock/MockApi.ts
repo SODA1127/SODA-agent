@@ -17,6 +17,7 @@ import {
   type Decision,
   type DiffFile,
   type FetchMediaOptions,
+  type SessionKey,
   type Project,
   type Skill,
   type SprintDetail,
@@ -330,7 +331,7 @@ export class MockApi implements ConsoleApi {
     return this.cmux.readScreen(sessionId)
   }
 
-  sendCmuxKey(sessionId: string, key: 'escape') {
+  sendCmuxKey(sessionId: string, key: SessionKey) {
     return this.cmux.sendKey(sessionId, key)
   }
 

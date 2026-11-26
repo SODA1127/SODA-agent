@@ -7,6 +7,8 @@ export interface ScreenCard {
   screen: string
   /** ISO time the runner read the screen. */
   at: string
+  /** The user hid the card (the panel may still be open: the composer says so). */
+  hidden?: boolean
 }
 
 type Listener = () => void
@@ -27,6 +29,12 @@ export function createScreenStore() {
       const c = cards.get(sessionId)
       if (!c) return
       cards.set(sessionId, { ...c, screen, at })
+      emit()
+    },
+    setHidden(sessionId: string, hidden: boolean) {
+      const c = cards.get(sessionId)
+      if (!c || !!c.hidden === hidden) return
+      cards.set(sessionId, { ...c, hidden })
       emit()
     },
     remove(sessionId: string) {

@@ -26,7 +26,7 @@ from .remote import (
     project_dir, replace_file, require_enabled, resolve_in_roots,
 )
 from .slash import (
-    INTERACTIVE_WAIT_SECONDS, KEY_SETTLE_SECONDS, SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS,
+    INTERACTIVE_WAIT_SECONDS, KEY_RATE_LIMIT, KEY_RATE_WINDOW_SECONDS, KEY_SETTLE_SECONDS, SESSION_KEYS, SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS,
     check_slash, clean_screen, key_argv, prompt_shows, screen_argv, send_text_argv, sidebar_state_argv, slash_name,
     work_state,
 )
@@ -127,6 +127,9 @@ class RemoteControl:
     created: dict[str, dict[str, Any]] | None = None
     #: Slash commands and skills per cwd (the console's `/` menu; send_slash checks names against it).
     catalog: CatalogCache = field(default_factory=CatalogCache)
+    #: send_key times per session (rate limit), and the clock it uses.
+    key_times: dict[str, list[float]] = field(default_factory=dict)
+    clock: Callable[[], float] = time.monotonic
 
     def _created(self) -> dict[str, dict[str, Any]]:
         if self.created is None:
@@ -340,10 +343,19 @@ class RemoteControl:
         return {"sessionId": session_id, "screen": screen, "screenAt": _now_iso()}
 
     async def send_key(self, session_id: str, key: Any) -> dict[str, Any]:
-        """One allowed key (escape) to the session's own surface, then the screen again."""
+        """One allowed key (SESSION_KEYS) to the session's own surface, then the screen again.
+        At most KEY_RATE_LIMIT keys per KEY_RATE_WINDOW_SECONDS per session."""
+        if not isinstance(key, str) or key not in SESSION_KEYS:
+            raise RemoteError("bad_key", "key not allowed")
         _s, workspace, surface = self._live_target(session_id)
+        now = self.clock()
+        recent = [t for t in self.key_times.get(session_id, []) if now - t < KEY_RATE_WINDOW_SECONDS]
+        if len(recent) >= KEY_RATE_LIMIT:
+            self.key_times[session_id] = recent
+            raise RemoteError("rate_limited", "too many keys; wait a moment")
+        self.key_times[session_id] = [*recent, now]
         cmux = self._cmux()
-        argv = key_argv(cmux, workspace, surface, key if isinstance(key, str) else "")
+        argv = key_argv(cmux, workspace, surface, key)
         code, _out, err = await self.runner(argv)
         if code != 0:
             log.warning("cmux send-key exited %s: %s", code, err.strip()[:200])
@@ -525,7 +537,8 @@ def _summary(msg: dict[str, Any], data: dict[str, Any] | None = None) -> str:
     if t == "read_screen":
         return f"{len(str((data or {}).get('screen', '')).encode())} bytes"
     if t == "send_key":
-        return f"key={msg.get('key')}"
+        key = msg.get("key")
+        return f"key={key if key in SESSION_KEYS else '?'}"
     if t == "send_slash":  # the command name, never its arguments
         text = str(msg.get("text", ""))
         return f"/{slash_name(text) or '?'} {len(text.encode())} bytes confirmed={(data or {}).get('confirmed')}"

@@ -23,6 +23,7 @@ import type {
   SentCmuxMessage,
   SentCmuxSlash,
   CmuxScreen,
+  SessionKey,
   AttachmentBegin,
   AttachmentStored,
 } from './types'
@@ -56,7 +57,7 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/cmux/sessions/:id/messages  sendCmuxMessage
  *   POST /api/cmux/sessions/:id/slash     sendCmuxSlash
  *   POST /api/cmux/sessions/:id/screen    readCmuxScreen
- *   POST /api/cmux/sessions/:id/key       sendCmuxKey  ({key: 'escape'})
+ *   POST /api/cmux/sessions/:id/key       sendCmuxKey  ({key}: escape left right up down tab enter)
  *   POST /api/cmux/sessions/:id/trust     trustCmuxFolder
  *   POST /api/cmux/sessions/:id/close     closeCmuxSession
  *   POST /api/cmux/permissions/:askId  decideCmuxPermission
@@ -118,8 +119,8 @@ export interface ConsoleApi {
   sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>
   /** The session's visible terminal screen (read only, but a step-up action like every cmux write). */
   readCmuxScreen(sessionId: string): Promise<CmuxScreen>
-  /** One key to the session's terminal: `escape` only (closes a panel). Returns the screen after it. */
-  sendCmuxKey(sessionId: string, key: 'escape'): Promise<CmuxScreen>
+  /** One key to the session's panel or picker (SESSION_KEYS; 10 per 5 s). Returns the screen after it. */
+  sendCmuxKey(sessionId: string, key: SessionKey): Promise<CmuxScreen>
   /** Attachment upload: begin → chunks (base64, ≤ 512 KiB raw each, in order) → end, or abort. Writes. */
   beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void>
   sendAttachmentChunk(uploadId: string, index: number, data: string): Promise<void>

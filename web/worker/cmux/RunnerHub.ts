@@ -125,6 +125,8 @@ export function commandStatus(r: CommandResult): number {
     case 'trust_prompt_changed':
     case 'trust_still_showing':
       return 409
+    case 'rate_limited':
+      return 429
     case 'runner_offline':
       return 503
     case 'timeout':

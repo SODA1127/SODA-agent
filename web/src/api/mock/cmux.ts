@@ -28,6 +28,7 @@ import {
   type CmuxScreen,
   type StepUpState,
   MAX_SLASH_BYTES,
+  SESSION_KEYS,
   type AttachmentBegin,
   type AttachmentStored,
   ATTACH_IMAGE_MAX_BYTES,
@@ -35,7 +36,7 @@ import {
   ATTACH_VIDEO_MAX_BYTES,
   CONSOLE_SENDER,
 } from '../types'
-import { MOCK_CATALOG, mockPromptScreen, mockSlashReply, mockStatusScreen } from './slash'
+import { MOCK_CATALOG, MOCK_PANEL_TABS, mockPromptScreen, mockSlashReply, mockStatusScreen } from './slash'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
@@ -438,8 +439,8 @@ export class MockCmux {
   private replyCursor = 0
   private sendFailures: number
   private slashBusy: number
-  /** Sessions with a mock panel (/status …) open in the terminal. */
-  private readonly panelOpen = new Set<string>()
+  /** Sessions with a mock panel (/status …) open in the terminal, and its tab. */
+  private readonly panelOpen = new Map<string, number>()
   private attachFailures: number
   private historyDrop: number
   private readonly uploads = new Map<string, { sessionId: string; mime: string; size: number; received: number; next: number; fail: boolean }>()
@@ -729,17 +730,29 @@ export class MockCmux {
     this.guardWrite()
     const rec = this.records.get(sessionId)
     if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
-    const open = this.panelOpen.has(sessionId)
-    return { screen: open ? mockStatusScreen(rec.session.cwd, sessionId) : mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+    return { screen: this.panelScreen(sessionId, rec.session.cwd), screenAt: new Date(this.opts.now()).toISOString() }
   }
 
   async sendKey(sessionId: string, key: string): Promise<CmuxScreen> {
     await this.wait()
     this.guardWrite()
-    if (key !== 'escape') throw new ApiError(400, 'bad_key', 'bad_key')
-    if (!this.records.has(sessionId)) throw new ApiError(404, 'unknown_session', 'unknown_session')
-    this.panelOpen.delete(sessionId)
-    return { screen: mockPromptScreen(), screenAt: new Date(this.opts.now()).toISOString() }
+    if (!(SESSION_KEYS as readonly string[]).includes(key)) throw new ApiError(400, 'bad_key', 'bad_key')
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    const tab = this.panelOpen.get(sessionId)
+    if (tab !== undefined) {
+      // ←/→ and Tab switch the panel tab, Esc closes it; ↑/↓/Enter change nothing here.
+      const n = MOCK_PANEL_TABS.length
+      if (key === 'escape') this.panelOpen.delete(sessionId)
+      else if (key === 'right' || key === 'tab') this.panelOpen.set(sessionId, (tab + 1) % n)
+      else if (key === 'left') this.panelOpen.set(sessionId, (tab + n - 1) % n)
+    }
+    return { screen: this.panelScreen(sessionId, rec.session.cwd), screenAt: new Date(this.opts.now()).toISOString() }
+  }
+
+  private panelScreen(sessionId: string, cwd: string): string {
+    const tab = this.panelOpen.get(sessionId)
+    return tab === undefined ? mockPromptScreen() : mockStatusScreen(cwd, sessionId, tab)
   }
 
   /** The runner's answer to a catalog request, after a short delay. */
@@ -769,7 +782,7 @@ export class MockCmux {
     if (MOCK_CATALOG.find((e) => e.name === m[1])?.interactive) {
       // A panel opens in the terminal; nothing reaches the transcript. The runner reads the screen.
       await new Promise((r) => setTimeout(r, 300 / this.opts.speed))
-      this.panelOpen.add(sessionId)
+      this.panelOpen.set(sessionId, 0)
       return { command: m[1], confirmed: true, screen: mockStatusScreen(rec.session.cwd, sessionId), screenAt: new Date(this.opts.now()).toISOString() }
     }
     this.later(() => {
