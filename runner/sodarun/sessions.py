@@ -158,15 +158,20 @@ MAX_TITLE_CHARS = 200
 _WS_REF_RE = re.compile(r"^workspace:[0-9]{1,20}\Z")
 
 
-class WorkspaceInfo(TypedDict):
+class WorkspaceInfo(TypedDict, total=False):
     title: str
     ref: str
+    #: Sidebar order (window order × 10 000 + index in the window).
+    index: int
+    selected: bool
+    pinned: bool
+    cwd: str
 
 
-def parse_workspaces_json(text: str) -> dict[str, WorkspaceInfo]:
-    """``cmux workspace list --json`` → ``{workspace id: {title, ref}}``.
+def parse_workspaces_json(text: str, window_order: int = 0) -> dict[str, WorkspaceInfo]:
+    """``cmux workspace list --json`` → ``{workspace id: {title, ref, index, selected, pinned, cwd}}``.
 
-    Only the title and the ref are kept. ``description``,
+    Only these fields are kept. ``description``,
     ``latest_conversation_message`` and ``latest_submitted_message`` are private
     and large: they never leave this function.
     """
@@ -186,7 +191,17 @@ def parse_workspaces_json(text: str) -> dict[str, WorkspaceInfo]:
             title = r.get("title") if isinstance(r.get("title"), str) else ""
         title = " ".join(redact_secrets(title).split())[:MAX_TITLE_CHARS]
         ref = r.get("ref") if isinstance(r.get("ref"), str) and _WS_REF_RE.match(r["ref"]) else ""
-        out[wid] = {"title": title, "ref": ref}
+        idx = r.get("index")
+        idx = idx if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < 10_000 else 9_999
+        cwd = r.get("current_directory")
+        out[wid] = {
+            "title": title,
+            "ref": ref,
+            "index": window_order * 10_000 + idx,
+            "selected": r.get("selected") is True,
+            "pinned": r.get("pinned") is True,
+            "cwd": redact_secrets(cwd)[:1024] if isinstance(cwd, str) else "",
+        }
     return out
 
 
@@ -254,12 +269,12 @@ async def list_workspaces(cmux: str, timeout: float = 10.0) -> dict[str, Workspa
     )
     merged: dict[str, WorkspaceInfo] = {}
     ok = False
-    for args in targets:
+    for order, args in enumerate(targets):
         text = await _run_json(cmux, args, timeout)
         if text is None:
             continue
         try:
-            merged.update(parse_workspaces_json(text))
+            merged.update(parse_workspaces_json(text, order))
             ok = True
         except ValueError:
             log.debug("cmux workspace list JSON did not parse")

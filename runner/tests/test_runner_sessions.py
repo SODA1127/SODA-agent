@@ -76,8 +76,10 @@ WS_JSON = json.dumps({
 
 def test_parse_workspaces_keeps_only_title_and_ref():
     ws = parse_workspaces_json(WS_JSON)
-    assert ws["WS-1"] == {"title": "soda-agent 하네스 (block/buzz 참고)", "ref": "workspace:7"}
-    assert ws["WS-2"] == {"title": "배포 스크립트", "ref": "workspace:8"}  # custom title wins, spaces folded
+    assert ws["WS-1"] == {"title": "soda-agent 하네스 (block/buzz 참고)", "ref": "workspace:7", "index": 9_999,
+                          "selected": False, "pinned": False, "cwd": "/Users/me/a"}
+    assert ws["WS-2"]["title"] == "배포 스크립트" and ws["WS-2"]["ref"] == "workspace:8"  # custom title wins, spaces folded
+    assert parse_workspaces_json(json.dumps({"workspaces": [{"id": "W", "index": 3, "selected": True}]}), 2)["W"]["index"] == 20_003
     assert ws["WS-3"]["ref"] == "" and "abcdef1234567890" not in ws["WS-3"]["title"]  # redacted
     assert set(ws) == {"WS-1", "WS-2", "WS-3"}
     dumped = json.dumps(ws, ensure_ascii=False)

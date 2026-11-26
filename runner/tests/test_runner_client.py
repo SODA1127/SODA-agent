@@ -33,7 +33,7 @@ async def recv(ws):
     """Next frame, skipping the periodic projects scan (it races with everything else)."""
     while True:
         msg = json.loads(await asyncio.wait_for(ws.recv(), 5))
-        if msg["type"] != "projects":
+        if msg["type"] not in ("projects", "workspaces"):
             return msg
 
 

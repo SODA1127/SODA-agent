@@ -12,6 +12,7 @@ Runner → hub::
 
     {"type": "status", "remote": {"disabled": bool}}   # when remote.disabled appears/goes
     {"type": "projects", "items": [ProjectItem, …]}    # every 30 s when changed, and on list_projects
+    {"type": "workspaces", "items": [WorkspaceItem, …]}  # cmux sidebar mirror, every 5 s when changed
     {"type": "command_result", "reqId", "ok", "error"?, "data"?}
     {"type": "permission_ask", "askId", "sessionId", "cwd", "tool", "input", "reason", "ts", "title"?}
     {"type": "permission_closed", "askId", "by": "console" | "timeout" | "local" | "runner_offline" | "error"}
@@ -95,6 +96,10 @@ def hello(version: str, remote: dict[str, Any] | None = None) -> str:
     if remote is not None:
         msg["remote"] = remote
     return _dump(msg)
+
+
+def workspaces_frame(items: list[Any]) -> str:
+    return _dump({"type": "workspaces", "items": items})
 
 
 def status_frame(remote: dict[str, Any]) -> str:

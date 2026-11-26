@@ -26,8 +26,9 @@ from .hookserver import HookServer, PermissionBroker
 from .projects import scan_projects
 from .protocol import (
     MAX_FRAME_BYTES, PING, command_result, hello, parse_hub_message, projects_frame, sessions_frame, status_frame,
-    transcript_frames, unavailable,
+    transcript_frames, unavailable, workspaces_frame,
 )
+from . import workspaces as sidebar
 from .remote import AuditLog, remote_disabled
 from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
@@ -69,6 +70,9 @@ class Runner:
     last_pong: float = 0.0
     cmux_bin: str | None = None
     projects: list[Any] | None = None
+    sidebar_items: list[Any] | None = None
+    #: Seconds the last sidebar snapshot took (sidebar-state × workspaces + notifications).
+    sidebar_seconds: float = 0.0
     disabled: bool | None = None
     control: RemoteControl | None = None
     broker: PermissionBroker | None = None
@@ -122,6 +126,8 @@ class Runner:
                     await self.send(sessions_frame(self.sessions_for_hub()))
                 elif self.control and (self.control.started or started_before):
                     await self.send(sessions_frame(self.sessions_for_hub()))
+                if items is not None and self.workspaces is not None:
+                    await self.refresh_sidebar(cmux)
             await asyncio.sleep(SESSIONS_POLL_SECONDS)
 
     # ---- connection --------------------------------------------------------
@@ -183,6 +189,8 @@ class Runner:
                 await ws.send(sessions_frame(self.sessions_for_hub()))
             if self.projects is not None:
                 await ws.send(projects_frame(self.projects))
+            if self.sidebar_items is not None:
+                await ws.send(workspaces_frame(self.sidebar_items))
             tasks = [asyncio.create_task(c) for c in (self.read(ws), self.ping(ws), self.tail_forever())]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -198,6 +206,19 @@ class Runner:
             self.subs.clear()  # the hub subscribes again after the next hello
             if self.broker:
                 self.broker.hub_lost()  # nobody can answer open asks now: deny them
+
+    async def refresh_sidebar(self, cmux: str) -> None:
+        trust = [st.workspace_ref for st in (self.control.started.values() if self.control else []) if st.needs_trust]
+        try:
+            items, took = await sidebar.snapshot(cmux, dict(self.workspaces or {}), self.sessions_for_hub(), trust)
+        except Exception as e:  # noqa: BLE001 - the sidebar is a nicety; never stop the loop
+            log.warning("sidebar snapshot failed: %s", type(e).__name__)
+            return
+        self.sidebar_seconds = took
+        if items != self.sidebar_items:
+            self.sidebar_items = items
+            log.debug("workspaces changed: %d (%.2fs)", len(items), took)
+            await self.send(workspaces_frame(items))
 
     async def send_strict(self, text: str) -> None:
         """Like send, but raises when there is no connection (permission asks fail closed)."""
