@@ -144,7 +144,7 @@ describe('protocol', () => {
   })
 
   it('validates tasks snapshots', () => {
-    const parse = (items: unknown) =>
+    const parse = (items: unknown): unknown =>
       parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 5, events: [{ seq: 5, sub: 1000, kind: 'tasks', items }] }))
     const done = { ...TASK, id: 'toolu_02', kind: 'bash', status: 'failed', endedAt: '2026-11-26T09:05:00Z', subagentType: undefined }
     expect(parse([TASK, done])).toMatchObject({ events: [{ seq: 5, sub: 1000, kind: 'tasks', items: [TASK, { id: 'toolu_02', kind: 'bash', status: 'failed' }] }] })
