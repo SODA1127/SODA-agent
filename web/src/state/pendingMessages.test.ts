@@ -172,3 +172,27 @@ describe('pending bubble expiry', () => {
     expect(new PendingStore(() => storage as unknown as Storage, () => now.t).get(SID)).toEqual([])
   })
 })
+
+describe('dismiss and undo', () => {
+  it('dismiss drops the bubble from memory and sessionStorage; restore puts it back in order', () => {
+    const { store, storage, now } = makeStore()
+    const a = store.add(SID, 'first')
+    now.t += 1000
+    const b = store.add(SID, 'failed one')
+    now.t += 1000
+    store.add(SID, 'third')
+    store.update(SID, b.localId, { status: 'failed', error: 'x' })
+    const gone = store.dismiss(SID, b.localId)!
+    expect(gone.text).toBe('failed one')
+    expect(store.get(SID).map((p) => p.text)).toEqual(['first', 'third'])
+    expect(storage.getItem('soda.cmux.pending.v1')).not.toContain('failed one')
+    expect(store.dismiss(SID, 'nope')).toBeUndefined()
+    store.restore(SID, gone)
+    expect(store.get(SID).map((p) => p.text)).toEqual(['first', 'failed one', 'third'])
+    expect(store.get(SID)[1]).toMatchObject({ status: 'failed', error: 'x' })
+    store.restore(SID, gone) // twice: no duplicate
+    expect(store.get(SID)).toHaveLength(3)
+    expect(new PendingStore(() => storage as unknown as Storage, () => now.t).get(SID)).toHaveLength(3)
+    expect(a.localId).toBeTruthy()
+  })
+})

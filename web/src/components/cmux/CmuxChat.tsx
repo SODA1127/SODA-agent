@@ -3,10 +3,20 @@ import { Link, useNavigate } from 'react-router'
 import { CONSOLE_SENDER, type CmuxSession, type CmuxWorkspace, type RemoteState } from '../../api/types'
 import { clockTime, cx, relativeTime } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
-import { knownIds, noteChat, pendingStore, reconcile, STATUS_TEXT, usePendingMessages, type PendingMessage } from '../../state/pendingMessages'
+import {
+  knownIds,
+  noteChat,
+  pendingStore,
+  reconcile,
+  STALE_QUEUED_MS,
+  STATUS_TEXT,
+  usePendingMessages,
+  type PendingMessage,
+} from '../../state/pendingMessages'
+import { useNow } from '../../hooks/useNow'
 import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
-import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
+import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon, XIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
 import { previewOf, revokePreviews, splitAttachments } from '../../state/attachments'
 import { MediaThumb } from '../media/MediaThumb'
@@ -19,6 +29,9 @@ import { SubagentFooter, SubagentStatusBadge, SubagentSubtitle, subagentPath, us
 import { TasksPanel } from './TasksPanel'
 import { TerminalScreenCard } from './slash/TerminalScreenCard'
 import { TrustCard } from './TrustCard'
+
+/** How long "되돌리기" stays after a sent bubble was dismissed. */
+export const UNDO_MS = 4000
 
 /** Distance from the bottom (px) that still counts as "following". */
 const FOLLOW_SLACK = 80
@@ -80,6 +93,25 @@ export function CmuxChat({
     if (pendingAll.length) pendingStore.reconcile(sessionId, state)
   }, [pendingAll, state, sessionId])
   const sentCount = useRef(pending.length)
+  // ✕ on a sent bubble: gone at once, with 4 s to undo.
+  const [undo, setUndo] = useState<PendingMessage | null>(null)
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(undoTimer.current), [])
+  const dismiss = useCallback(
+    (p: PendingMessage) => {
+      const gone = pendingStore.dismiss(sessionId, p.localId)
+      if (!gone) return
+      setUndo(gone)
+      clearTimeout(undoTimer.current)
+      undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS)
+    },
+    [sessionId],
+  )
+  const undoDismiss = () => {
+    if (undo) pendingStore.restore(sessionId, undo)
+    clearTimeout(undoTimer.current)
+    setUndo(null)
+  }
   // Local thumbnails of files sent from here live as long as this chat.
   useEffect(() => () => revokePreviews(sessionId), [sessionId])
   const scroll = useRef<HTMLDivElement>(null)
@@ -237,12 +269,13 @@ export function CmuxChat({
             {!subagent && session?.status === 'needs_trust' ? (
               <TrustCard session={session} back={back ?? '/cmux'} />
             ) : (
-              <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} />
+              <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} onDismiss={dismiss} />
             )}
             <TerminalScreenCard sessionId={sessionId} />
           </div>
         </div>
-        {unseen > 0 && (
+        {undo && <UndoToast onUndo={undoDismiss} />}
+        {unseen > 0 && !undo && (
           <button
             type="button"
             data-testid="new-messages"
@@ -321,12 +354,14 @@ function ChatBody({
   pending,
   sessionId,
   onLoadEarlier,
+  onDismiss,
 }: {
   state: CmuxChatState
   open: boolean
   pending: PendingMessage[]
   sessionId: string
   onLoadEarlier: () => void
+  onDismiss: (p: PendingMessage) => void
 }) {
   if (state.items.length === 0 && pending.length === 0) {
     if (state.unavailable === 'starting') {
@@ -358,7 +393,7 @@ function ChatBody({
         </div>
       ))}
       {pending.map((p) => (
-        <PendingBubble key={p.localId} p={p} sessionId={sessionId} />
+        <PendingBubble key={p.localId} p={p} sessionId={sessionId} onDismiss={onDismiss} />
       ))}
     </div>
   )
@@ -476,9 +511,12 @@ function UserText({ text, sessionId }: { text: string; sessionId: string }) {
 export const sentBy = (from?: string) => (!from || from === CONSOLE_SENDER ? '콘솔에서 보냄' : `${from}에서 보냄`)
 
 /** A message sent from this console that the transcript does not show yet. */
-function PendingBubble({ p, sessionId }: { p: PendingMessage; sessionId: string }) {
+function PendingBubble({ p, sessionId, onDismiss }: { p: PendingMessage; sessionId: string; onDismiss: (p: PendingMessage) => void }) {
   const { retry } = useSendCmux(sessionId)
   const failed = p.status === 'failed'
+  // A queued bubble that waits long may be hidden locally (the message itself is not recalled).
+  const now = useNow(30_000, p.status === 'queued')
+  const staleQueued = p.status === 'queued' && now - p.createdAt >= STALE_QUEUED_MS
   return (
     <div className="flex flex-col items-end pl-10" data-testid="bubble-pending" data-status={p.status}>
       <div
@@ -500,15 +538,59 @@ function PendingBubble({ p, sessionId }: { p: PendingMessage; sessionId: string 
         {failed && p.error && <span className="min-w-0 truncate text-faint">· {p.error}</span>}
       </div>
       {failed && (
+        <div className="-mr-2 flex items-center">
+          <button
+            type="button"
+            onClick={() => void retry(p.localId)}
+            data-testid="pending-retry"
+            className="inline-flex min-h-11 items-center rounded-md px-3 text-[13px] font-medium text-accent underline underline-offset-2"
+          >
+            다시 보내기
+          </button>
+          <button
+            type="button"
+            onClick={() => onDismiss(p)}
+            aria-label="실패한 메시지 지우기"
+            data-testid="pending-dismiss"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-fg"
+          >
+            <XIcon size={16} />
+          </button>
+        </div>
+      )}
+      {staleQueued && (
         <button
           type="button"
-          onClick={() => void retry(p.localId)}
-          data-testid="pending-retry"
-          className="-mr-2 inline-flex min-h-11 items-center rounded-md px-3 text-[13px] font-medium text-accent underline underline-offset-2"
+          onClick={() => onDismiss(p)}
+          data-testid="pending-hide"
+          title="이 기기의 목록에서만 숨깁니다. 메시지는 취소되지 않습니다."
+          className="-mr-2 inline-flex min-h-11 items-center gap-1 rounded-md px-3 text-[12.5px] text-muted hover:text-fg"
         >
-          다시 보내기
+          <XIcon size={13} />
+          목록에서 지우기 <span className="text-faint">(이 기기에서만)</span>
         </button>
       )}
+    </div>
+  )
+}
+
+/** "지웠습니다 · 되돌리기" for 4 s after a bubble was dismissed. */
+function UndoToast({ onUndo }: { onUndo: () => void }) {
+  return (
+    <div
+      role="status"
+      data-testid="undo-toast"
+      className="pointer-events-auto absolute bottom-3 left-1/2 z-10 inline-flex min-h-11 -translate-x-1/2 items-center gap-3 rounded-full bg-fg py-1 pr-1.5 pl-4 text-[13.5px] text-bg shadow-lg shadow-black/20"
+    >
+      <span className="whitespace-nowrap">메시지를 목록에서 지웠습니다</span>
+      <button
+        type="button"
+        onClick={onUndo}
+        data-testid="undo-dismiss"
+        className="inline-flex min-h-11 items-center rounded-full px-3 font-semibold underline underline-offset-2"
+      >
+        되돌리기
+      </button>
     </div>
   )
 }
