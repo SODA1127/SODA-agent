@@ -82,8 +82,8 @@ DOWNSCALE_OVER_BYTES = 1536 * 1024
 DOWNSCALE_OVER_SIDE = 2048
 DOWNSCALE_SIDE = 1600
 POSTER_SIDE = 640
-SIPS_TIMEOUT_SECONDS = 30.0
-FFMPEG_TIMEOUT_SECONDS = 30.0
+SIPS_TIMEOUT_SECONDS = 20.0  # below the hub idle limit (25 s): an answer always comes
+FFMPEG_TIMEOUT_SECONDS = 20.0
 #: Places outside the roots where tools write screenshots and recordings.
 TMP_DIRS = ("/private/tmp", "/private/var/folders")
 #: More credential folders, refused for previews and downloads on top of ``is_sensitive``.

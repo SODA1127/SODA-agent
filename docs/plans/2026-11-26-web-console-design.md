@@ -116,7 +116,7 @@ Mac에서 cmux로 띄운 Claude Code 세션을 콘솔에서 채팅 형태로 본
 
 ### JSONL → 채팅 이벤트
 - `user` 텍스트 → `{role:'user', text}`; `assistant` text 블록 → `{role:'assistant', text}`; `tool_use` → `{kind:'tool_call', id, name, input(요약 2 KiB)}`; `tool_result` → `{kind:'tool_result', id, ok, text(앞뒤 4 KiB)}`.
-- thinking, system/meta, 첨부 이미지 본문은 보내지 않는다(이미지는 자리표시).
+- thinking, system/meta, 이미지 바이트는 보내지 않는다. 이미지·영상·파일은 `ref`만 가진 `media`/`file` 이벤트로 보낸다(아래 "Claude → 콘솔 미디어·파일").
 - 모든 텍스트는 실행기에서 **보내기 전에** redaction(하네스와 같은 패턴: `sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `xox[bp]-`, `AKIA…`, `Bearer`, `token=/password=/secret=/api_key=`, URL userinfo). 비밀이 Mac 밖으로 나가지 않게 한다.
 - 이벤트에 `seq`(파일 줄 번호 기반)를 붙여 중복 무시·이어 받기.
 
@@ -161,3 +161,11 @@ cmux 보기(a) 위에 쓰기 기능을 얹는다. 모두 Mac에서 코드를 실
 - 열린 승인 요청은 콘솔 전역 `WS /api/cmux/live`로 받는다(접속할 때마다 열린 것 전부 재전송). 승인 요청은 닫힐 때까지 DO storage(`ask:<id>`)에 둔다.
 - 즉시 잠금은 `POST /api/stepup {lock:true}`. 로그아웃도 step-up 쿠키를 지운다.
 - 처음 여는 폴더(새 프로젝트 포함)는 Claude Code의 폴더 신뢰 창이 먼저 뜬다. Mac에서만 답할 수 있다. 실행기가 `cmux read-screen`으로 감지해 `needs_trust`로 알리고, `~/.claude.json`은 건드리지 않는다.
+
+## Claude → 콘솔 미디어·파일 (2026-11-26 추가)
+
+- 이벤트에는 바이트가 없다. `media{ref, mime, source, role, name?, toolId?}`(인라인 base64 이미지 `<줄>:<순번>`, 이미지·영상 경로 `p:<sha1(path)[:16]>`), `file{ref, name, ext}`(그 밖의 파일 경로). 실행기는 세션마다 `ref → (줄, 순번) | 경로` 지도를 transcript 전체로 만든다(구독할 때). 지도에 없는 ref는 실제 파일이어도 거부한다.
+- 보기(비밀번호 세션): 채팅 소켓의 `fetch_media` → DO가 자기 reqId로 바꿔 전달 → `media_begin/chunk/end|error`를 요청한 소켓에만 돌려준다. 512 KiB 조각, 콘솔 ack, 최대 4조각 앞서감. 큰 이미지·HEIC는 `sips`로 1600px JPEG, 영상 포스터는 `ffmpeg`.
+- 받기(TOTP step-up): `POST /api/cmux/sessions/:id/downloads {ref}` → 1회용 티켓 → `fetch_file{…, ticket}`. 실행기에는 DO만 `stepUp: true`를 붙인다. 100MB 이하, 시간당 500MB. 뷰어의 저장도 받기와 같다.
+- 실행기 검사: 심볼릭 링크 아님, roots·세션 cwd·`/private/tmp`·`/private/var/folders` 안, 경로의 모든 부분에 민감 목록(대소문자 무시: `.env*`, 키, `id_rsa*`, `*secret*`, `*token*`, `.git/`, `.ssh/` …)을 열기 전에 적용, 일반 파일, 미리보기는 매직 바이트와 20/100MB. 감사 로그에는 ref·형식·크기·sha256 앞부분·결과만.
+- DO는 저장하지 않는다(티켓만 storage). 진행 중 전송은 소켓의 serializeAttachment에 두어 hibernation 뒤에도 응답이 소켓을 찾는다. DO 25초, 콘솔 30초 무응답이면 오류로 끝낸다.

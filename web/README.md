@@ -223,6 +223,31 @@ bytes, converts HEIC to JPEG (`sips`), and extracts up to 8 frames of a video (`
 `.soda-attachments/` to the repo's `info/exclude`; partial files go on abort, after 2 min idle and at runner start. The message
 then ends with a `첨부:` block of paths relative to the cwd, which Claude Code reads; the chat shows it as thumbnails/chips.
 
+### Claude's images, videos and files (Claude → console)
+
+The runner maps what Claude shows or makes to events without bytes (`runner/sodarun/mediarefs.py`):
+`{kind:"media", ref, mime, source, role, name?, toolId?}` for base64 images in the transcript (`<line>:<index>`) and
+image/video paths (`p:<sha1(path)[:16]>`) in Read/Write/Edit `file_path`, Bash commands and output, and assistant text;
+`{kind:"file", ref, name, ext}` for any other file path there. Per session the runner keeps the map
+`ref → (line, index) | path`, built from the whole transcript on subscribe: only refs in it can be fetched.
+
+- **View** (password session): the chat socket sends `fetch_media{reqId, sessionId, ref, variant?:"poster"}`; the hub
+  forwards with its own reqId and passes back `media_begin{ref, mime, size}` → `media_chunk{index, data}` (≤ 512 KiB,
+  each acked with `media_ack`, at most 4 ahead) → `media_end{sha256}` | `media_error{reason}`. Nothing is stored.
+  Images over 1.5 MB or 2048 px and HEIC become a 1600 px JPEG (`sips`); videos stream as they are, posters come from
+  `ffmpeg` (`no_poster` without it). Console: lazy thumbnails, a 100 MB blob LRU per session, a zoom viewer.
+- **Download** (step-up): `POST /api/cmux/sessions/:id/downloads {ref}` → a one-use 60 s ticket; then
+  `fetch_file{reqId, sessionId, ref, ticket}` on the chat socket. Only the hub sets `stepUp: true` toward the runner.
+  The original bytes, up to 100 MB; 500 MB per hour. Saving an image/video from the viewer is a download too.
+- **Runner checks** (`runner/sodarun/media.py`): ref in the map; no symlink; realpath under `roots`, the session cwd,
+  `/private/tmp` or `/private/var/folders`; a denylist on every path component (`.env*`, `*.pem`, `*.key`, `id_rsa*`,
+  `*secret*`, `*token*`, `credentials*`, `.git/`, `.ssh/`, `.aws/`, `.gnupg/`, `.config/gh|cmux|soda-console`,
+  `Library/Keychains`, `.claude.json`…) before anything is opened; a regular file (`O_NOFOLLOW`); previews also need
+  image/video magic bytes and ≤ 20 MB (image) / 100 MB (video). `remote.disabled` stops file reads (inline images in
+  the transcript still show). Audit: ref, mime or ext, size, sha256 prefix, result; never content or the path.
+- Limits: 3 transfers per chat socket at once, 60 starts a minute; 25 s without a runner frame ends a transfer in the
+  hub, 30 s in the console. Open transfers live in each socket's serialized attachment, so they survive hibernation.
+
 ## PWA (home screen app)
 
 - `public/manifest.webmanifest`: "SODA Console" / "SODA", `start_url` and `scope` `/`, `standalone`, light theme colours.
