@@ -92,6 +92,12 @@ export interface ConsoleApi {
    * Rejects with MediaFetchError (`reason`: not_found, too_large, unknown_ref, timeout, …).
    */
   fetchCmuxMedia(sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob>
+  /**
+   * The original bytes of a file (or image/video) the session referenced: `POST
+   * /api/cmux/sessions/:id/downloads {ref}` (step-up; 401 `stepup_required` otherwise) gives a
+   * one-use ticket, then fetch_file on the stream socket. Up to 100 MB; 500 MB per hour.
+   */
+  downloadCmuxFile(sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob>
   listRepoProjects(): Promise<RepoProjectList>
   createProject(input: CreateProjectInput): Promise<CreatedProject>
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>

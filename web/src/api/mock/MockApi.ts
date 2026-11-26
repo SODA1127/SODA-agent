@@ -284,6 +284,10 @@ export class MockApi implements ConsoleApi {
     return this.cmux.fetchMedia(sessionId, ref, opts)
   }
 
+  downloadCmuxFile(sessionId: string, ref: string, opts?: FetchMediaOptions) {
+    return this.cmux.downloadFile(sessionId, ref, opts)
+  }
+
   listRepoProjects() {
     return this.cmux.listProjects()
   }

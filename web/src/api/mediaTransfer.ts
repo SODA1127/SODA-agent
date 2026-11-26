@@ -4,14 +4,32 @@ import type { CmuxMediaBlob, CmuxMediaFrame, FetchMediaOptions } from './types'
 
 /** Raw bytes per chunk (the runner's CHUNK_BYTES). */
 export const MEDIA_CHUNK_BYTES = 512 * 1024
-/** No frame for this long: give up (the hub's own idle limit is 45 s). */
-export const MEDIA_IDLE_MS = 60_000
+/** No frame for this long: give up, so a lost reply shows an error (the hub's own limit is 25 s). */
+export const MEDIA_IDLE_MS = 30_000
 
 export class MediaFetchError extends Error {
   readonly reason: string
   constructor(reason: string) {
     super(reason)
     this.reason = reason
+  }
+}
+
+/** Short Korean text for a download (fetch_file) error. */
+export function downloadErrorText(reason: string): string {
+  switch (reason) {
+    case 'too_large':
+      return '너무 커요 (100MB 초과)'
+    case 'sensitive':
+      return '보안상 받을 수 없는 파일이에요'
+    case 'stepup_required':
+      return '인증이 필요해요'
+    case 'quota_exceeded':
+      return '한 시간 다운로드 한도(500MB)를 넘었어요'
+    case 'not_regular':
+      return '파일이 아니에요'
+    default:
+      return mediaErrorText(reason)
   }
 }
 
@@ -23,6 +41,10 @@ export function mediaErrorText(reason: string): string {
       return '파일이 없어요'
     case 'too_large':
       return '너무 커요'
+    case 'sensitive':
+      return '보안상 볼 수 없는 파일이에요'
+    case 'stepup_required':
+      return '인증이 필요해요'
     case 'unknown_ref':
     case 'outside_roots':
     case 'symlink':
@@ -48,6 +70,14 @@ export function mediaErrorText(reason: string): string {
     default:
       return '불러오지 못했어요'
   }
+}
+
+/** The short reason of any error a fetch or download can throw. */
+export function errorReason(e: unknown): string {
+  if (e instanceof MediaFetchError) return e.reason
+  const code = (e as { code?: unknown; status?: unknown } | null)?.code
+  if (typeof code === 'string' && code) return code
+  return 'failed'
 }
 
 export function newMediaReqId(): string {
@@ -130,6 +160,8 @@ export function fetchOverChannel(
   ref: string,
   opts: FetchMediaOptions = {},
   idleMs = MEDIA_IDLE_MS,
+  /** A download instead of a preview: fetch_file with the step-up ticket. */
+  download?: { ticket: string },
 ): Promise<CmuxMediaBlob> {
   return new Promise<CmuxMediaBlob>((resolve, reject) => {
     const reqId = newMediaReqId()
@@ -187,7 +219,10 @@ export function fetchOverChannel(
     if (opts.signal?.aborted) return onAbort()
     opts.signal?.addEventListener('abort', onAbort)
     arm()
-    if (!safeSend({ type: 'fetch_media', reqId, sessionId, ref, ...(opts.variant ? { variant: opts.variant } : {}) })) {
+    const ask = download
+      ? { type: 'fetch_file', reqId, sessionId, ref, ticket: download.ticket }
+      : { type: 'fetch_media', reqId, sessionId, ref, ...(opts.variant ? { variant: opts.variant } : {}) }
+    if (!safeSend(ask)) {
       finish(new MediaFetchError('disconnected'))
     }
   })

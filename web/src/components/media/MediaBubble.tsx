@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { mediaErrorText } from '../../api/mediaTransfer'
+import { useApi } from '../../api/ApiContext'
+import { downloadErrorText, errorReason, mediaErrorText } from '../../api/mediaTransfer'
 import { cx } from '../../lib/format'
-import { BrokenImageIcon, ImageIcon, PlayIcon, RetryIcon } from './mediaIcons'
+import { isStepUpCancelled, useStepUp } from '../../state/StepUpContext'
+import { BrokenImageIcon, DownloadIcon, ImageIcon, PlayIcon, RetryIcon } from './mediaIcons'
 import { MediaViewer } from './MediaViewer'
 import { useSessionMedia, type SessionMedia } from './mediaStore'
 import { saveBlob, saveName } from './save'
@@ -14,6 +16,29 @@ export interface MediaItemView {
   source: 'inline' | 'file'
   role: 'user' | 'assistant'
   name?: string
+}
+
+/**
+ * Saving the original leaves the Mac like any download: step-up, then fetch_file. Showing it does not.
+ */
+function useOriginalDownload(sessionId: string, item: MediaItemView, mime: () => string) {
+  const api = useApi()
+  const { guard } = useStepUp()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string>()
+  const save = async () => {
+    setSaving(true)
+    setError(undefined)
+    try {
+      const got = await guard(() => api.downloadCmuxFile(sessionId, item.ref))
+      await saveBlob(got.blob, saveName(item.name, item.ref, got.mime || mime()))
+    } catch (e) {
+      if (!isStepUpCancelled(e)) setError(downloadErrorText(errorReason(e)))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return { save, saving, error }
 }
 
 /** An image or video Claude showed or made: lazy thumbnail → full-screen viewer, or poster → inline video. */
@@ -29,7 +54,11 @@ export function MediaBubble({ sessionId, item }: { sessionId: string; item: Medi
       data-testid="bubble-media"
       data-kind={video ? 'video' : 'image'}
     >
-      {video ? <VideoTile store={store} item={item} near={near} /> : <ImageTile store={store} item={item} near={near} />}
+      {video ? (
+        <VideoTile store={store} item={item} near={near} sessionId={sessionId} />
+      ) : (
+        <ImageTile store={store} item={item} near={near} sessionId={sessionId} />
+      )}
       {item.name && (
         <div className="mt-1 max-w-full truncate px-1 text-[11px] text-faint" data-testid="media-caption" title={item.name}>
           {item.name}
@@ -88,9 +117,10 @@ function ErrorBox({ reason, onRetry, video = false }: { reason: string; onRetry:
   )
 }
 
-function ImageTile({ store, item, near }: { store: SessionMedia; item: MediaItemView; near: boolean }) {
+function ImageTile({ store, item, near, sessionId }: { store: SessionMedia; item: MediaItemView; near: boolean; sessionId: string }) {
   const { load, retry } = useMediaLoad(store, item.ref, undefined, near)
   const [open, setOpen] = useState(false)
+  const original = useOriginalDownload(sessionId, item, () => (load.status === 'ready' ? load.media.mime : item.mime))
   if (load.status === 'error') return <ErrorBox reason={load.reason} onRetry={retry} />
   if (load.status !== 'ready') return <Skeleton load={load} />
   const alt = item.name ?? 'Claude가 본 이미지'
@@ -115,14 +145,17 @@ function ImageTile({ store, item, near }: { store: SessionMedia; item: MediaItem
           alt={alt}
           name={item.name}
           onClose={() => setOpen(false)}
-          onSave={() => void saveBlob(load.media.blob, saveName(item.name, item.ref, load.media.mime))}
+          onSave={() => void original.save()}
+          saving={original.saving}
+          saveError={original.error}
         />
       )}
     </>
   )
 }
 
-function VideoTile({ store, item, near }: { store: SessionMedia; item: MediaItemView; near: boolean }) {
+function VideoTile({ store, item, near, sessionId }: { store: SessionMedia; item: MediaItemView; near: boolean; sessionId: string }) {
+  const original = useOriginalDownload(sessionId, item, () => item.mime)
   const poster = useMediaLoad(store, item.ref, 'poster', near)
   const [wanted, setWanted] = useState(false)
   const clip = useMediaLoad(store, item.ref, undefined, wanted)
@@ -130,15 +163,32 @@ function VideoTile({ store, item, near }: { store: SessionMedia; item: MediaItem
 
   if (clip.load.status === 'ready') {
     return (
-      <video
-        data-testid="media-video"
-        src={clip.load.media.url}
-        poster={posterUrl}
-        playsInline
-        controls
-        autoPlay
-        className="block aspect-video w-[280px] max-w-full rounded-2xl bg-black sm:w-[360px] lg:w-[440px]"
-      />
+      <div className="flex max-w-full flex-col items-start">
+        <video
+          data-testid="media-video"
+          src={clip.load.media.url}
+          poster={posterUrl}
+          playsInline
+          controls
+          autoPlay
+          className="block aspect-video w-[280px] max-w-full rounded-2xl bg-black sm:w-[360px] lg:w-[440px]"
+        />
+        <button
+          type="button"
+          onClick={() => void original.save()}
+          disabled={original.saving}
+          data-testid="media-video-download"
+          className="-ml-1 inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] font-medium text-accent disabled:opacity-60"
+        >
+          <DownloadIcon size={15} />
+          {original.saving ? '받는 중…' : '원본 받기'}
+        </button>
+        {original.error && (
+          <span role="alert" className="px-1 text-[12.5px] text-fail">
+            {original.error}
+          </span>
+        )}
+      </div>
     )
   }
   if (clip.load.status === 'error') {

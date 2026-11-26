@@ -16,6 +16,37 @@ export const MOCK_MEDIA_REFS = {
   gone: 'p:0d3a5e9f7c1b2a64',
 } as const
 
+/** Files the users-api session referenced (download chips). */
+export const MOCK_FILE_REFS = {
+  report: 'p:7d2f0a9c1e4b6835',
+  logs: 'p:b31e8c2f9a07d564',
+  env: 'p:e5a90d3c7f1b2468',
+  dump: 'p:2c8f4e1a6b9d0375',
+} as const
+
+export const MOCK_FILE_PATHS = {
+  report: '/Users/me/projects/users-api/reports/flaky-sort.pdf',
+  logs: '/private/tmp/users-api-logs.zip',
+  env: '/Users/me/projects/users-api/.env',
+  dump: '/Users/me/projects/users-api/dumps/prod-snapshot.sql.gz',
+}
+
+type FileEntry = { bytes: () => Uint8Array } | { error: string }
+
+const filler = (head: string, n: number) => {
+  const out = new Uint8Array(n)
+  for (let i = 0; i < n; i++) out[i] = (i * 131 + 7) & 0xff
+  out.set(Uint8Array.from(head, (c) => c.charCodeAt(0)))
+  return out
+}
+
+const FILES: Record<string, FileEntry> = {
+  [MOCK_FILE_REFS.report]: { bytes: () => filler('%PDF-1.4\n% mock report\n', 240 * 1024) },
+  [MOCK_FILE_REFS.logs]: { bytes: () => filler('PK\x03\x04', 560 * 1024) },
+  [MOCK_FILE_REFS.env]: { error: 'sensitive' },
+  [MOCK_FILE_REFS.dump]: { error: 'too_large' },
+}
+
 export const MOCK_MEDIA_PATHS = {
   card: `${ROOT}/shots/card-dark.png`,
   clip: `${ROOT}/shots/toggle-dark.webm`,
@@ -59,7 +90,24 @@ export async function mockFetchMedia(ctx: MockMediaContext, ref: string, opts: F
   const asset = opts.variant === 'poster' ? entry.poster : entry.asset
   if (!asset) throw new MediaFetchError('bad_request')
   const mime = opts.variant === 'poster' ? 'image/jpeg' : entry.mime
-  const bytes = await load(asset)
+  return play(ctx, ref, mime, await load(asset), opts)
+}
+
+/** A download (the caller checked the step-up): the original bytes of a file or media ref. */
+export async function mockDownload(ctx: MockMediaContext, ref: string, opts: FetchMediaOptions = {}): Promise<CmuxMediaBlob> {
+  if (!ctx.online()) throw new MediaFetchError('runner_offline')
+  const file = FILES[ref]
+  if (file) {
+    if ('error' in file) throw new MediaFetchError(file.error)
+    return play(ctx, ref, 'application/octet-stream', file.bytes(), opts, 'file')
+  }
+  const entry = MEDIA[ref]
+  if (!entry) throw new MediaFetchError('unknown_ref')
+  if ('error' in entry) throw new MediaFetchError(entry.error)
+  return play(ctx, ref, entry.mime, await load(entry.asset), opts)
+}
+
+async function play(ctx: MockMediaContext, ref: string, mime: string, bytes: Uint8Array, opts: FetchMediaOptions, pace = mime): Promise<CmuxMediaBlob> {
   const asm = new MediaAssembler(opts.onProgress)
   const frames: CmuxMediaFrame[] = [{ type: 'media_begin', reqId: 'mock', ref, mime, size: bytes.length }]
   // Small chunks so progress shows (the runner sends 512 KiB).
@@ -70,7 +118,7 @@ export async function mockFetchMedia(ctx: MockMediaContext, ref: string, opts: F
   frames.push({ type: 'media_end', reqId: 'mock', sha256: await sha256Hex(bytes) })
   for (const f of frames) {
     if (opts.signal?.aborted) throw new MediaFetchError('cancelled')
-    if (f.type === 'media_chunk') await ctx.sleep(ctx.chunkDelay(mime))
+    if (f.type === 'media_chunk') await ctx.sleep(ctx.chunkDelay(pace))
     const r = await asm.handle(f)
     if (r && typeof r === 'object') return r
   }

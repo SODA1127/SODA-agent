@@ -37,6 +37,7 @@ export class CompositeApi implements ConsoleApi {
   subscribeCmux = (sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback) =>
     this.cmux.subscribeCmux(sessionId, since, cb, onStatus)
   fetchCmuxMedia = (sessionId: string, ref: string, opts?: FetchMediaOptions) => this.cmux.fetchCmuxMedia(sessionId, ref, opts)
+  downloadCmuxFile = (sessionId: string, ref: string, opts?: FetchMediaOptions) => this.cmux.downloadCmuxFile(sessionId, ref, opts)
   // Remote control goes where cmux goes (the Mac runner).
   listRepoProjects = () => this.cmux.listRepoProjects()
   createProject = (input: CreateProjectInput) => this.cmux.createProject(input)

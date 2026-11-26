@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiContext } from '../../api/ApiContext'
+import { MockApi } from '../../api/mock/MockApi'
+import { renderWithApp } from '../../test/render'
 import type { ConsoleApi } from '../../api/ConsoleApi'
 import { MediaFetchError } from '../../api/mediaTransfer'
 import type { CmuxMediaBlob, FetchMediaOptions } from '../../api/types'
@@ -109,16 +110,15 @@ describe('cmuxReducer media', () => {
   })
 })
 
-function fakeApi(fetchCmuxMedia: ConsoleApi['fetchCmuxMedia']): ConsoleApi {
-  return { fetchCmuxMedia } as unknown as ConsoleApi
+/** A MockApi whose media fetch is the given function. */
+function fakeApi(fetchCmuxMedia: ConsoleApi['fetchCmuxMedia']): MockApi {
+  const api = new MockApi({ latency: 0, autoStart: false })
+  Object.assign(api, { fetchCmuxMedia })
+  return api
 }
 
-function renderBubble(api: ConsoleApi, item: Parameters<typeof MediaBubble>[0]['item']) {
-  return render(
-    <ApiContext.Provider value={api}>
-      <MediaBubble sessionId={SID} item={item} />
-    </ApiContext.Provider>,
-  )
+function renderBubble(api: MockApi, item: Parameters<typeof MediaBubble>[0]['item']) {
+  return renderWithApp(<MediaBubble sessionId={SID} item={item} />, { api })
 }
 
 describe('MediaBubble', () => {

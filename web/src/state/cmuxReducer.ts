@@ -29,6 +29,7 @@ export type ChatItem =
       toolId?: string
       ts?: string
     }
+  | { key: string; seq: number; sub: number; kind: 'file'; ref: string; name: string; ext: string; toolId?: string; ts?: string }
 
 export interface CmuxChatState {
   items: ChatItem[]
@@ -162,6 +163,23 @@ function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatStat
         mime: e.mime,
         source: e.source,
         ...(e.name ? { name: e.name } : {}),
+        ...(e.toolId ? { toolId: e.toolId } : {}),
+        ...(e.ts ? { ts: e.ts } : {}),
+      }
+    } else if (e.kind === 'file') {
+      if (e.toolId) {
+        const k = `${e.toolId}|${e.ref}`
+        if (toolMedia[k]) continue // the same file in a tool's input and its output
+        toolMedia = { ...toolMedia, [k]: true }
+      }
+      item = {
+        key,
+        seq: e.seq,
+        sub: e.sub,
+        kind: 'file',
+        ref: e.ref,
+        name: e.name,
+        ext: e.ext,
         ...(e.toolId ? { toolId: e.toolId } : {}),
         ...(e.ts ? { ts: e.ts } : {}),
       }

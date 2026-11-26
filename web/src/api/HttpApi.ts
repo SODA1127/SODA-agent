@@ -117,6 +117,26 @@ export class HttpApi implements ConsoleApi {
     )
   }
 
+  async downloadCmuxFile(sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob> {
+    const { ticket } = await this.request<{ ticket: string }>('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/downloads`, { ref })
+    const ws = await this.streamSocket(sessionId)
+    if (!ws) throw new MediaFetchError('disconnected')
+    return fetchOverChannel(
+      {
+        send: (text) => ws.send(text),
+        listen: (reqId, onFrame, onClose) => {
+          this.mediaListeners.set(reqId, { ws, onFrame, onClose })
+          return () => this.mediaListeners.delete(reqId)
+        },
+      },
+      sessionId,
+      ref,
+      opts,
+      undefined,
+      { ticket },
+    )
+  }
+
   /** An open stream socket of the session, if there is one now. */
   private openStream(sessionId: string): WebSocket | undefined {
     for (const ws of this.streams.get(sessionId) ?? []) if (ws.readyState === WebSocket.OPEN) return ws

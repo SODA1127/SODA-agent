@@ -8,6 +8,7 @@ import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
 import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
+import { FileChip } from '../media/FileChip'
 import { MediaBubble } from '../media/MediaBubble'
 import { previewOf, revokePreviews, splitAttachments } from '../../state/attachments'
 import { MediaThumb } from '../media/MediaThumb'
@@ -368,6 +369,7 @@ function HistoryTop({ state, onLoad }: { state: CmuxChatState; onLoad: () => voi
 
 function Item({ item, state, sessionId }: { item: ChatItem; state: CmuxChatState; sessionId: string }) {
   if (item.kind === 'media') return <MediaBubble sessionId={sessionId} item={item} />
+  if (item.kind === 'file') return <FileChip sessionId={sessionId} item={item} />
   if (item.kind === 'tool') {
     const call = state.tools[item.callId]
     return call ? (

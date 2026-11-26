@@ -170,6 +170,15 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
       /** The tool call it belongs to. */
       toolId?: string
     }
+  | {
+      /** Any other file the session referenced: a download chip (step-up). */
+      kind: 'file'
+      ref: string
+      name: string
+      /** Lower-case extension, '' when none. */
+      ext: string
+      toolId?: string
+    }
   /** Full snapshot of the session's background tasks; replaces the previous one. */
   | { kind: 'tasks'; items: CmuxTask[] }
 )

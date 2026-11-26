@@ -181,3 +181,40 @@ describe('MockApi media', () => {
     await expect(offline.fetchCmuxMedia('x', MOCK_MEDIA_REFS.card)).rejects.toMatchObject({ reason: 'runner_offline' })
   })
 })
+
+describe('HttpApi downloads', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('asks for a ticket (step-up), then fetch_file with it on the stream socket', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ ticket: 'ab'.repeat(16), expiresAt: 'x' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new HttpApi('https://console.example')
+    api.subscribeCmux('abc-12345678', 0, () => {})
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    const data = bytes(300)
+    const pending = api.downloadCmuxFile('abc-12345678', 'p:0123456789abcdef')
+    await vi.waitFor(() => expect(ws.sent.length).toBe(1))
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://console.example/api/cmux/sessions/abc-12345678/downloads',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ ref: 'p:0123456789abcdef' }) }),
+    )
+    const req = JSON.parse(ws.sent[0]) as { reqId: string }
+    expect(req).toMatchObject({ type: 'fetch_file', ref: 'p:0123456789abcdef', ticket: 'ab'.repeat(16) })
+    for (const f of await framesFor(data, 512, req.reqId)) ws.onmessage?.({ data: JSON.stringify(f) })
+    expect(new Uint8Array(await (await pending).blob.arrayBuffer())).toEqual(data)
+  })
+
+  it('no step-up: the ticket request fails with 401 stepup_required and nothing is sent', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'stepup_required' }, { status: 401 })))
+    const api = new HttpApi('https://console.example')
+    api.subscribeCmux('abc-12345678', 0, () => {})
+    FakeWebSocket.instances[0].open()
+    await expect(api.downloadCmuxFile('abc-12345678', 'p:0123456789abcdef')).rejects.toMatchObject({ status: 401, code: 'stepup_required' })
+    expect(FakeWebSocket.instances[0].sent).toEqual([])
+  })
+})

@@ -1,6 +1,6 @@
 // Synthetic cmux sessions, git projects and remote control for MockApi. No real transcript content.
 import { ApiError, type StatusCallback } from '../ConsoleApi'
-import { MOCK_MEDIA_PATHS, MOCK_MEDIA_REFS, mockFetchMedia } from './media'
+import { MOCK_FILE_PATHS, MOCK_FILE_REFS, MOCK_MEDIA_PATHS, MOCK_MEDIA_REFS, mockDownload, mockFetchMedia } from './media'
 import {
   MAX_MESSAGE_BYTES,
   PERMISSION_TIMEOUT_MS,
@@ -41,6 +41,7 @@ type Body =
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
   | { kind: 'media'; ref: string; mime: string; source: 'inline' | 'file'; role: 'user' | 'assistant'; name?: string; toolId?: string }
+  | { kind: 'file'; ref: string; name: string; ext: string; toolId?: string }
   | { kind: 'tasks'; items: CmuxTask[] }
 
 /** A step of a mock transcript: `gap` JSONL lines skipped (meta lines), `delay` ms in live playback. */
@@ -73,6 +74,13 @@ const md = (ref: string, mime: string, path: string | null, toolId?: string, rol
   },
   delay,
 })
+
+/** A file chip (download) the way the runner maps a referenced path. */
+const fl = (ref: string, path: string, toolId?: string, delay = 500): Line => {
+  const name = path.split('/').pop() ?? path
+  const m = /\.([A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)$/.exec(name)
+  return { body: { kind: 'file', ref, name, ext: m ? m[1].toLowerCase() : '', ...(toolId ? { toolId } : {}) }, delay }
+}
 
 const HARNESS_TITLE = 'soda-agent 하네스 (block/buzz 참고)'
 
@@ -129,6 +137,15 @@ const HISTORY: Record<string, Line[]> = {
     call('toolu_a02', 'Bash', `open ${MOCK_MEDIA_PATHS.gone}`),
     md(MOCK_MEDIA_REFS.gone, 'image/png', MOCK_MEDIA_PATHS.gone, 'toolu_a02'),
     res('toolu_a02', ''),
+    call('toolu_a03', 'Write', MOCK_FILE_PATHS.report),
+    fl(MOCK_FILE_REFS.report, MOCK_FILE_PATHS.report, 'toolu_a03'),
+    res('toolu_a03', `File created successfully at: ${MOCK_FILE_PATHS.report}`),
+    call('toolu_a04', 'Bash', `zip -qr ${MOCK_FILE_PATHS.logs} logs/`),
+    fl(MOCK_FILE_REFS.logs, MOCK_FILE_PATHS.logs, 'toolu_a04'),
+    res('toolu_a04', ''),
+    a(`테스트 DB 주소는 ${MOCK_FILE_PATHS.env} 에, 운영 스냅샷은 ${MOCK_FILE_PATHS.dump} 에 있습니다.`),
+    fl(MOCK_FILE_REFS.env, MOCK_FILE_PATHS.env),
+    fl(MOCK_FILE_REFS.dump, MOCK_FILE_PATHS.dump),
     a('정렬 기준이 `created_at`만이라 같은 시각에 만든 사용자의 순서가 바뀝니다. `id`를 두 번째 키로 넣겠습니다.'),
     a(
       [
@@ -894,17 +911,24 @@ export class MockCmux {
     }
   }
 
+  private mediaContext() {
+    return {
+      online: () => this.runnerOnline && this.downUntil <= this.opts.now(),
+      chunkDelay: (pace: string) => (pace.startsWith('video/') || pace === 'file' ? 160 : 25) / this.opts.speed,
+      sleep: (ms: number) => (ms > 0 ? new Promise<void>((r) => this.later(() => r(), ms)) : Promise.resolve()),
+    }
+  }
+
   /** Media bytes, as the runner would stream them (see ./media.ts). */
   fetchMedia(_sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob> {
-    return mockFetchMedia(
-      {
-        online: () => this.runnerOnline && this.downUntil <= this.opts.now(),
-        chunkDelay: (mime) => (mime.startsWith('video/') ? 160 : 25) / this.opts.speed,
-        sleep: (ms) => (ms > 0 ? new Promise((r) => this.later(() => r(undefined), ms)) : Promise.resolve()),
-      },
-      ref,
-      opts,
-    )
+    return mockFetchMedia(this.mediaContext(), ref, opts)
+  }
+
+  /** A download: the step-up first (like the worker route), then the original bytes. */
+  async downloadFile(_sessionId: string, ref: string, opts?: FetchMediaOptions): Promise<CmuxMediaBlob> {
+    await this.wait()
+    if (this.stepUpUntil <= this.opts.now()) throw new ApiError(401, 'stepup_required', 'stepup_required')
+    return mockDownload(this.mediaContext(), ref, opts)
   }
 
   /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
