@@ -120,6 +120,18 @@
       "title": "Reset the evaluation each Harness attempt so it never pairs with a different implementation",
       "file": "core/harness.py",
       "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-21",
+      "title": "Serialize --implement runs with a process lock so two concurrent runs cannot interleave on the same worktree",
+      "file": "jobs/improvement/daily_improve.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
+    },
+    {
+      "date": "2026-11-21",
+      "title": "Mark a sprint as FAILED (and exit non-zero in cli.py) when no attempt passed evaluation",
+      "file": "core/harness.py",
+      "note": "claude-sonnet-5-5 구현 → 리뷰 통과 → push 완료"
     }
   ],
   "rejected": [
