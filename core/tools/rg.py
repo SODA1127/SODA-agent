@@ -6,11 +6,14 @@ import subprocess
 
 from core.tools.base import Tool, ToolContext, ToolResult, truncate_middle
 from core.tools.paths import PathEscapeError, resolve_in_workspace
+from core.tools.process import Capture, kill_group, reap, wait_for_exit
 
 RG_TIMEOUT_S = 30
 MAX_RG_OUTPUT_BYTES = 50 * 1024
 MAX_RG_LINES = 2000
 MAX_RG_CONTEXT = 100
+MAX_RG_STDERR_BYTES = 8 * 1024
+NO_FILES_SEARCHED = "No files were searched"  # rg exit 2 on an empty/filtered tree
 MAX_RG_COLUMNS = 1000  # long lines (minified files) are shown as a preview
 
 
@@ -66,19 +69,29 @@ class RgTool(Tool):
         if str(rel) != ".":
             cmd += ["--", str(rel)]
 
+        proc = subprocess.Popen(
+            cmd, cwd=ctx.cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        )
+        out_cap = Capture(proc.stdout, MAX_RG_OUTPUT_BYTES)
+        err_cap = Capture(proc.stderr, MAX_RG_STDERR_BYTES)
         try:
-            proc = subprocess.run(
-                cmd, cwd=ctx.cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=RG_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
+            finished = wait_for_exit(proc, [out_cap, err_cap], RG_TIMEOUT_S)
+        except BaseException:
+            kill_group(proc)
+            reap(proc, [out_cap, err_cap])
+            raise
+        if not finished:
+            kill_group(proc)
+            reap(proc, [out_cap, err_cap])
             return ToolResult(False, f"rg: timed out after {RG_TIMEOUT_S}s; narrow the path or pattern")
-        if proc.returncode == 1:
+        stderr = err_cap.text().strip()
+        if proc.returncode == 1 or (proc.returncode == 2 and NO_FILES_SEARCHED in stderr):
             return ToolResult(True, "no matches")
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
-            return ToolResult(False, f"rg: exit {proc.returncode}: {err}")
+            return ToolResult(False, f"rg: exit {proc.returncode}: {stderr}")
 
-        lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+        lines = out_cap.text().splitlines()
         max_lines = MAX_RG_LINES
         out = "\n".join(lines[:max_lines])
         if len(lines) > max_lines:

@@ -113,3 +113,38 @@ def test_rg_missing(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
     r = RgTool().run({"pattern": "x"}, ctx)
     assert not r.ok
     assert "not installed" in r.text
+
+
+@needs_rg
+def test_empty_workspace_is_no_matches(tmp_path: Path):
+    ws = tmp_path / "empty"
+    ws.mkdir()
+    r = RgTool().run({"pattern": "x"}, ToolContext(cwd=ws.resolve()))
+    assert r.ok
+    assert r.text == "no matches"
+
+
+@needs_rg
+def test_glob_matching_nothing_is_no_matches(ctx: ToolContext):
+    r = RgTool().run({"pattern": "x", "glob": "*.nothing"}, ctx)
+    assert r.ok
+    assert r.text == "no matches"
+
+
+@needs_rg
+def test_output_capture_is_bounded(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rg_mod, "MAX_RG_OUTPUT_BYTES", 200)
+    (ctx.cwd / "many.txt").write_text("hit\n" * 5000)
+    r = RgTool().run({"pattern": "hit"}, ctx)
+    assert r.ok
+    assert "output capture stopped at 200 bytes" in r.text
+    assert len(r.text.encode()) < 400
+
+
+@needs_rg
+def test_does_not_buffer_whole_output(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    def boom(*a, **kw):
+        raise AssertionError("subprocess.run buffers unbounded output")
+
+    monkeypatch.setattr(rg_mod.subprocess, "run", boom)
+    assert RgTool().run({"pattern": "TOKEN_X"}, ctx).ok
