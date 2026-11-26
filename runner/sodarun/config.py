@@ -40,6 +40,9 @@ class RunnerConfig:
     state_dir: Path = DEFAULT_STATE_DIR
     audit_log: Path = DEFAULT_AUDIT_LOG
     disable_file: Path = DISABLE_FILE
+    # cmux "Password mode" socket password. cmux only lets processes started inside
+    # cmux terminals write to its socket unless this is set (launchd is outside cmux).
+    cmux_password: str | None = None
 
     def __repr__(self) -> str:  # keep the token out of logs and tracebacks
         return f"RunnerConfig(url={self.url!r}, token=<{len(self.token)} chars>, roots={self.roots!r})"
@@ -64,6 +67,32 @@ def _roots(raw: dict, path: Path) -> tuple[str, ...]:
         if not os.path.isabs(os.path.expanduser(r)):
             raise ConfigError(f"{path}: root {r!r} must be absolute or start with ~/")
     return tuple(v)
+
+
+MIN_CMUX_PASSWORD_CHARS = 16
+MAX_CMUX_PASSWORD_CHARS = 256
+
+
+def _cmux_password(raw: dict, path: Path) -> str | None:
+    v = raw.get("cmuxPassword")
+    if v is None:
+        return None
+    if (
+        not isinstance(v, str)
+        or not MIN_CMUX_PASSWORD_CHARS <= len(v) <= MAX_CMUX_PASSWORD_CHARS
+        or any(c in v for c in "\r\n\0")
+    ):
+        raise ConfigError(
+            f"{path}: cmuxPassword must be a single-line string of "
+            f"{MIN_CMUX_PASSWORD_CHARS}..{MAX_CMUX_PASSWORD_CHARS} characters"
+        )
+    return v
+
+
+def apply_cmux_password(config: RunnerConfig) -> None:
+    """Every cmux call inherits ``os.environ``; cmux reads ``CMUX_SOCKET_PASSWORD``."""
+    if config.cmux_password:
+        os.environ["CMUX_SOCKET_PASSWORD"] = config.cmux_password
 
 
 def check_permissions(path: Path) -> None:
@@ -115,4 +144,5 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
         state_dir=_path(raw, "stateDir", DEFAULT_STATE_DIR, path),
         audit_log=_path(raw, "auditLog", DEFAULT_AUDIT_LOG, path),
         disable_file=_path(raw, "disableFile", DISABLE_FILE, path),
+        cmux_password=_cmux_password(raw, path),
     )

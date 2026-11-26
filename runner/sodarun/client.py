@@ -20,7 +20,7 @@ from typing import Any
 
 from . import VERSION
 from .backoff import backoff_delay, next_attempt
-from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, load_config
+from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, apply_cmux_password, load_config
 from .control import RemoteControl
 from .hookserver import HookServer, PermissionBroker
 from .projects import scan_projects
@@ -368,7 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         log.error("%s", e)
         return 78  # EX_CONFIG
-    log.info("soda-runner %s → %s", VERSION, config.url)
+    apply_cmux_password(config)
+    log.info("soda-runner %s → %s (cmux password: %s)", VERSION, config.url,
+             "set" if config.cmux_password else "not set")
 
     async def run() -> None:
         task = asyncio.create_task(Runner(config).run_forever())

@@ -29,6 +29,31 @@ def test_refuses_group_or_world_access(tmp_path, mode):
         load_config(p)
 
 
+def test_cmux_password_is_optional_and_hidden(tmp_path):
+    base = {"url": "wss://x/runner/connect", "token": TOKEN}
+    assert load_config(write(tmp_path, base)).cmux_password is None
+    pw = "p" * 32
+    cfg = load_config(write(tmp_path, {**base, "cmuxPassword": pw}))
+    assert cfg.cmux_password == pw
+    assert pw not in repr(cfg)
+
+
+@pytest.mark.parametrize("bad", ["", "short", 123, "x" * 300, "has\nnewline" + "x" * 20])
+def test_cmux_password_must_be_a_sane_string(tmp_path, bad):
+    with pytest.raises(ConfigError, match="cmuxPassword") as e:
+        load_config(write(tmp_path, {"url": "wss://x/runner/connect", "token": TOKEN, "cmuxPassword": bad}))
+    assert not (isinstance(bad, str) and len(bad) > 3 and bad in str(e.value))
+
+
+def test_cmux_password_reaches_the_environment(tmp_path, monkeypatch):
+    from sodarun.config import apply_cmux_password
+    monkeypatch.delenv("CMUX_SOCKET_PASSWORD", raising=False)
+    apply_cmux_password(RunnerConfig("wss://x/r", TOKEN))
+    assert "CMUX_SOCKET_PASSWORD" not in os.environ
+    apply_cmux_password(RunnerConfig("wss://x/r", TOKEN, cmux_password="q" * 32))
+    assert os.environ["CMUX_SOCKET_PASSWORD"] == "q" * 32
+
+
 def test_400_is_fine(tmp_path):
     load_config(write(tmp_path, {"url": "wss://x/runner/connect", "token": TOKEN}, 0o400))
 
