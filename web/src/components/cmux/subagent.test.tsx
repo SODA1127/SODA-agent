@@ -18,7 +18,8 @@ describe('subagent sub-session', () => {
   it('opens read-only with the description, a 서브에이전트 chip, the parent state and a back link', async () => {
     api = new MockApi({ latency: 0, autoStart: false })
     renderWithApp(<CmuxScreen />, { api, route: `/cmux/${LIVE}/agent/${MOCK_AGENT_IDS.review}`, path: PATH })
-    expect(await screen.findByTestId('subagent-title')).toHaveTextContent('cmux 목록 화면 코드 리뷰')
+    // The description arrives with the parent's tasks snapshot.
+    await waitFor(() => expect(screen.getByTestId('subagent-title')).toHaveTextContent('cmux 목록 화면 코드 리뷰'))
     expect(screen.getByTestId('subagent-chip')).toHaveTextContent('서브에이전트')
     expect(await screen.findByTestId('subagent-status')).toHaveAttribute('data-status', 'running')
     expect(screen.getByTestId('view-only-subagent')).toHaveTextContent('보기 전용 · 서브에이전트')
