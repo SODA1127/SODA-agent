@@ -628,6 +628,19 @@ def test_unattended_ask_is_denied_without_asking():
     assert asked == []
 
 
+def test_unattended_flag_overrides_interactive_gate(tmp_path):
+    """Verify commands from the Planner never reach the asker (core/sensors.py)."""
+    asked = []
+    audit = tmp_path / "audit.jsonl"
+    g = gate(interactive=True, asker=lambda c, r: asked.append(c) or True, audit_path=audit)
+    r = g.authorize(sh("pip install x"), REG.get("shell"), unattended=True)
+    assert (r.allowed, r.decision) == (False, Decision.ASK)
+    assert "unattended" in r.reason
+    assert asked == []
+    assert json.loads(audit.read_text().splitlines()[-1])["final"] == "deny"
+    assert g.authorize(sh("ls"), REG.get("shell"), unattended=True).allowed
+
+
 @pytest.mark.parametrize("answer", [True, False])
 def test_interactive_ask_uses_asker(answer):
     asked = []

@@ -787,13 +787,18 @@ class PermissionGate:
 
     # final answer
 
-    def authorize(self, call: ToolCall, tool: Tool) -> AuthResult:
+    def authorize(self, call: ToolCall, tool: Tool, *, unattended: bool = False) -> AuthResult:
+        """Policy decision with ASK resolved, written to the audit log.
+
+        ``unattended=True`` treats ASK as DENY even on an interactive gate.
+        The sensors use it for verify commands the Planner LLM wrote.
+        """
         decision, reason = self.evaluate(call, tool)
         if decision is Decision.ALLOW:
             allowed = True
         elif decision is Decision.DENY:
             allowed = False
-        elif not self.interactive:
+        elif unattended or not self.interactive:
             allowed, reason = False, f"{reason}; no one can approve it in an unattended run"
         else:
             try:

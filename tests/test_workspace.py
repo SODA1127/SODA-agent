@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.gitrepo import branches, git, make_repo, snapshot
 from core.workspace import (
     WORKTREES_DIR,
     NotAGitRepoError,
@@ -20,38 +20,9 @@ from core.workspace import (
 )
 
 
-def git(cwd: Path, *args: str) -> str:
-    out = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
-    return out.stdout
-
-
-def make_repo(root: Path) -> Path:
-    repo = root / "repo"
-    repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
-    git(repo, "config", "user.name", "Test")
-    git(repo, "config", "user.email", "test@example.com")
-    (repo / "app.py").write_text("def add(a, b):\n    return a - b\n")
-    (repo / "README.md").write_text("hello\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "init")
-    return repo
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     return make_repo(tmp_path)
-
-
-def snapshot(repo: Path) -> tuple[str, str, str]:
-    """Status, HEAD and current branch of the original working tree."""
-    return (git(repo, "status", "--porcelain", "--untracked-files=all"),
-            git(repo, "rev-parse", "HEAD"),
-            git(repo, "rev-parse", "--abbrev-ref", "HEAD"))
-
-
-def branches(repo: Path) -> list[str]:
-    return git(repo, "branch", "--format=%(refname:short)").split()
 
 
 def test_sprint_id_format():
@@ -242,3 +213,14 @@ def test_original_tree_untouched_with_dirty_original(repo: Path):
     (ws2.path / "app.py").write_text("x\n")
     discard(ws2)
     assert snapshot(repo) == before
+
+
+def test_changed_files(repo: Path):
+    from core.workspace import changed_files
+    ws = create_workspace(repo, new_sprint_id())
+    (ws.path / "app.py").write_text("x = 1\n")
+    (ws.path / "sub").mkdir()
+    (ws.path / "sub" / "new file.py").write_text("y = 2\n")
+    (ws.path / "README.md").unlink()
+    assert sorted(changed_files(ws)) == ["app.py", "sub/new file.py"]  # deleted files left out
+    discard(ws)

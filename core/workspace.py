@@ -142,6 +142,15 @@ def diff_stat(ws: SprintWorkspace) -> str:
                 "--", ".", *JUNK_PATHSPECS).stdout.rstrip()
 
 
+def changed_files(ws: SprintWorkspace) -> list[str]:
+    """Paths (relative to the worktree) added or changed since ``base_sha``.
+    Deleted files are left out."""
+    _stage_intent(ws)
+    out = _git(ws.path, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d",
+               ws.base_sha, "--", ".", *JUNK_PATHSPECS).stdout
+    return [p for p in out.split("\0") if p]
+
+
 def _identity(ws: SprintWorkspace) -> list[str]:
     args: list[str] = []
     if not _git(ws.path, "config", "user.name", check=False).stdout.strip():
