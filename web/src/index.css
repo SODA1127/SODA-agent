@@ -106,6 +106,8 @@
     font-size: 15px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
+    word-break: keep-all;
+    overflow-wrap: break-word;
     overflow-x: hidden;
   }
   :focus-visible {
@@ -130,9 +132,10 @@
   padding-left: max(1rem, env(safe-area-inset-left));
   padding-right: max(1rem, env(safe-area-inset-right));
 }
+/* Korean wraps at spaces (keep-all); long tokens like paths still break anywhere. */
 @utility wrap-anywhere {
+  word-break: keep-all;
   overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 @keyframes soda-pulse {

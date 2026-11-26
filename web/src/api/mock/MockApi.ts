@@ -48,6 +48,8 @@ interface SprintRecord {
 }
 
 const clone = <T>(v: T): T => structuredClone(v)
+/** Seeded history is stretched so finished sprints look like real multi-minute runs. */
+const HISTORY_TIME_SCALE = 7
 
 export class MockApi implements ConsoleApi {
   readonly kind = 'mock' as const
@@ -213,7 +215,7 @@ export class MockApi implements ConsoleApi {
       const rec = this.addSprint(seed, start)
       let t = start
       for (const { delay, body } of walkSteps(rec.scenario.steps, seed.decision ?? 'allow', () => this.newAskId(rec))) {
-        t += delay
+        t += delay * HISTORY_TIME_SCALE
         this.emit(rec, body, t)
       }
     }
