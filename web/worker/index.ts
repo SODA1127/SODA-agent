@@ -27,7 +27,8 @@ export interface Env {
   RUNNER_TOKEN: string
 }
 
-export const MIN_RUNNER_TOKEN_CHARS = 32
+// Not exported: the Worker entry module may export only handlers and classes.
+const MIN_RUNNER_TOKEN_CHARS = 32
 
 const MAX_LOGIN_BODY = 4096
 

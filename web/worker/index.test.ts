@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { signSession } from './auth'
+import * as entry from './index'
 import { contentSecurityPolicy, handle, verifyRunnerToken, type Env } from './index'
 
 const SECRET = 'test-secret-test-secret-test-secret-0123'
@@ -329,5 +330,15 @@ describe('CSP', () => {
     )
     expect(contentSecurityPolicy('http://localhost:8787')).toContain("connect-src 'self' ws://localhost:8787;")
     expect(contentSecurityPolicy()).toContain("connect-src 'self';")
+  })
+})
+
+describe('entry module', () => {
+  it('exports only functions, classes and the default handler (workerd rejects anything else)', () => {
+    for (const [name, value] of Object.entries(entry)) {
+      if (name === 'default') expect(typeof (value as { fetch?: unknown }).fetch).toBe('function')
+      else expect(typeof value, name).toBe('function')
+    }
+    expect(typeof entry.RunnerHub).toBe('function')
   })
 })
