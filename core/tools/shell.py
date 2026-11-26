@@ -2,17 +2,16 @@
 
 The command runs in its own session (process group). On timeout, interrupt
 or error the whole group gets SIGKILL, so grandchildren do not survive.
+Limit: a grandchild that calls setsid() starts its own session and escapes
+killpg. That is inherent to process groups; later sandboxing must handle it.
 """
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
-import threading
-import time
-from typing import IO
 
 from core.tools.base import Tool, ToolContext, ToolResult
+from core.tools.process import Capture, kill_group, reap, wait_for_exit
 
 ENV_WHITELIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR")
 DEFAULT_TIMEOUT_S = 120
@@ -20,7 +19,6 @@ MAX_TIMEOUT_S = 600
 MIN_TIMEOUT_S = 1
 MAX_COMMAND_BYTES = 1_000_000
 MAX_CAPTURE_BYTES = 10 * 1024 * 1024
-REAP_GRACE_S = 2.0  # wait for the output pipe to close after SIGKILL
 FALLBACK_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
@@ -36,71 +34,8 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-class _Capture:
-    """Drains a pipe in a thread. Keeps at most ``cap`` bytes, drops the rest.
-
-    The thread owns the pipe and closes it at EOF. The caller never closes it,
-    so a fd number cannot be reused while the thread still reads it.
-    """
-
-    def __init__(self, pipe: IO[bytes], cap: int) -> None:
-        self.cap = cap
-        self.buf = bytearray()
-        self.dropped = 0
-        self._pipe = pipe
-        self.thread = threading.Thread(target=self._drain, daemon=True)
-        self.thread.start()
-
-    def _drain(self) -> None:
-        fd = self._pipe.fileno()
-        try:
-            while True:
-                try:
-                    chunk = os.read(fd, 65536)
-                except OSError:
-                    return
-                if not chunk:
-                    return
-                self._keep(chunk)
-        finally:
-            self._pipe.close()
-
-    def _keep(self, chunk: bytes) -> None:
-        room = self.cap - len(self.buf)
-        if room > 0:
-            self.buf += chunk[:room]
-        if len(chunk) > room:
-            self.dropped += len(chunk) - max(room, 0)
-
-
-def _wait(proc: subprocess.Popen, capture: _Capture, timeout_s: float) -> bool:
-    """Wait until the process exits and its output pipe closes.
-
-    Returns False if the deadline passes first.
-    """
-    deadline = time.monotonic() + timeout_s
-    try:
-        proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return False
-    # A background child can keep the pipe open after bash exits.
-    capture.thread.join(timeout=max(0.0, deadline - time.monotonic()))
-    return not capture.thread.is_alive()
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        pass  # group already gone
-
-
-def _reap(proc: subprocess.Popen, capture: _Capture) -> None:
-    try:
-        proc.wait(timeout=REAP_GRACE_S)
-    except subprocess.TimeoutExpired:
-        pass
-    capture.thread.join(timeout=REAP_GRACE_S)
+def _wait(proc: subprocess.Popen, capture: Capture, timeout_s: float) -> bool:
+    return wait_for_exit(proc, [capture], timeout_s)
 
 
 class ShellTool(Tool):
@@ -139,23 +74,18 @@ class ShellTool(Tool):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        capture = _Capture(proc.stdout, MAX_CAPTURE_BYTES)
+        capture = Capture(proc.stdout, MAX_CAPTURE_BYTES)
         try:
             finished = _wait(proc, capture, timeout_s)
             if not finished:
-                _kill_group(proc)
-                _reap(proc, capture)
+                kill_group(proc)
+                reap(proc, [capture])
         except BaseException:  # KeyboardInterrupt, cancellation, any error
-            _kill_group(proc)
-            _reap(proc, capture)
+            kill_group(proc)
+            reap(proc, [capture])
             raise
 
-        output = bytes(capture.buf).decode("utf-8", errors="replace")
-        if capture.dropped:
-            output += (
-                f"\n[output capture stopped at {capture.cap} bytes; "
-                f"{capture.dropped} more bytes dropped]"
-            )
+        output = capture.text()
         if not finished:
             shown = int(timeout_s) if timeout_s == int(timeout_s) else timeout_s
             return ToolResult(False, f"timed out after {shown}s\n{output}")
