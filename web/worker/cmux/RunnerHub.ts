@@ -33,6 +33,7 @@ import {
   type RemoteState,
   type RepoProject,
   type RepoProjectList,
+  type SlashEntry,
 } from './protocol'
 
 export const RUNNER_TAG = 'runner'
@@ -43,6 +44,8 @@ export const ASK_TTL_MS = 135_000
 const MAX_OPEN_ASKS = 50
 const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   send_message: 30_000,
+  // sidebar check, type, Enter, then up to 2 s of screen reads.
+  send_slash: 20_000,
   create_session: 60_000,
   create_project: 90_000,
   permission_decision: 15_000,
@@ -72,6 +75,7 @@ export function commandStatus(r: CommandResult): number {
     case 'bad_session_id':
     case 'size_mismatch':
     case 'sha_mismatch':
+    case 'unknown_command':
       return 400
     case 'bad_type':
       return 415
@@ -79,6 +83,7 @@ export function commandStatus(r: CommandResult): number {
       return 404
     case 'out_of_order':
     case 'busy':
+    case 'not_idle':
       return 409
     case 'too_large':
       return 413
@@ -122,6 +127,8 @@ export class RunnerHub {
   private readonly ctx: HubState
   private readonly now: () => number
   private readonly buffers = new Map<string, EventBuffer>()
+  /** Last `/` menu per session (memory only; the runner sends it again on every subscribe). */
+  private readonly catalogs = new Map<string, SlashEntry[]>()
   private sessions: CmuxSessionItem[] | undefined
   private projects: RepoProject[] | undefined
   private workspaces: CmuxWorkspace[] | undefined
@@ -200,6 +207,8 @@ export class RunnerHub {
     this.ctx.acceptWebSocket(ws, [CONSOLE_TAG, sessionTag(sessionId)])
     const runner = this.runner()
     send(ws, { type: 'runner', online: !!runner })
+    const catalog = this.catalogs.get(sessionId)
+    if (catalog) send(ws, { type: 'catalog', items: catalog })
     const buffer = this.buffers.get(sessionId)
     if (buffer) for (const frame of eventFrames(buffer.since(since))) sendRaw(ws, frame)
     const plan = planJoin({ viewersBefore, buffer: buffer?.info(), since })
@@ -272,6 +281,17 @@ export class RunnerHub {
           const frames = eventFrames(added)
           for (const v of viewers) for (const f of frames) sendRaw(v, f)
         }
+        return
+      }
+      case 'catalog': {
+        const viewers = this.ctx.getWebSockets(sessionTag(msg.sessionId))
+        if (viewers.length === 0 && !this.buffers.has(msg.sessionId)) return
+        this.catalogs.set(msg.sessionId, msg.items)
+        for (const id of this.catalogs.keys()) {
+          if (this.catalogs.size <= MAX_BUFFERED_SESSIONS) break
+          if (id !== msg.sessionId && this.ctx.getWebSockets(sessionTag(id)).length === 0) this.catalogs.delete(id)
+        }
+        for (const v of viewers) send(v, { type: 'catalog', items: msg.items })
         return
       }
       case 'unavailable':
@@ -481,7 +501,10 @@ export class RunnerHub {
     if (this.buffers.size > MAX_BUFFERED_SESSIONS) {
       for (const id of this.buffers.keys()) {
         if (this.buffers.size <= MAX_BUFFERED_SESSIONS) break
-        if (id !== sessionId && this.ctx.getWebSockets(sessionTag(id)).length === 0) this.buffers.delete(id)
+        if (id !== sessionId && this.ctx.getWebSockets(sessionTag(id)).length === 0) {
+          this.buffers.delete(id)
+          this.catalogs.delete(id)
+        }
       }
     }
     return b

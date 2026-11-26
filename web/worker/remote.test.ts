@@ -165,6 +165,7 @@ const WRITES: [string, unknown][] = [
   [`/api/cmux/attachments/${UPLOAD}/chunks`, { index: 0, data: 'iVBORw0KGgo=' }],
   [`/api/cmux/attachments/${UPLOAD}/end`, {}],
   [`/api/cmux/attachments/${UPLOAD}/abort`, {}],
+  [`/api/cmux/sessions/${SID}/slash`, { text: '/compact keep the plan ' }],
 ]
 
 describe('write endpoints', () => {
@@ -227,6 +228,24 @@ describe('write endpoints', () => {
       { type: 'attach_end', uploadId: UPLOAD },
       { type: 'attach_abort', uploadId: UPLOAD },
     ])
+    // Trailing spaces from the menu are dropped.
+    expect(env.RUNNER_HUB.commands[10]).toEqual({ type: 'send_slash', sessionId: SID, text: '/compact keep the plan' })
+  })
+
+  it('slash commands: one plain line of at most 2 KiB that starts with /name', async () => {
+    const cookie = await cookies()
+    const path = `/api/cmux/sessions/${SID}/slash`
+    for (const text of ['compact', '/', '/ compact', '/compact\nrm -rf ~', '/compact\r', '/x\ty', '/x \u001b[2J', '/x a\\nb', '/x \u2028', '/-x', 7]) {
+      const res = await handle(post(path, { text }, { cookie }), env, NOW)
+      expect(res.status, String(text)).toBe(400)
+      expect(await res.json()).toEqual({ error: 'bad_input' })
+    }
+    expect((await handle(post(path, { text: '/x ' + 'a'.repeat(2100) }, { cookie }), env, NOW)).status).toBe(400)
+    expect((await handle(post(`/api/cmux/sessions/..%2Fx/slash`, { text: '/x' }, { cookie }), env, NOW)).status).toBe(400)
+    expect((await handle(new Request(ORIGIN + path, { headers: { cookie } }), env, NOW)).status).toBe(405)
+    expect(env.RUNNER_HUB.commands).toEqual([])
+    expect((await handle(post(path, { text: '/superpowers:brainstorming 한글 인자' }, { cookie }), env, NOW)).status).toBe(200)
+    expect(parseConsoleCommand('send_slash', { sessionId: SID, text: '/x ' + 'a'.repeat(2100) })).toEqual({ error: 'too_large' })
   })
 
   it('attachment chunks: up to 512 KiB of base64 passes, bigger or malformed is refused', async () => {

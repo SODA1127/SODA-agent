@@ -316,6 +316,28 @@ describe('RunnerHub', () => {
     expect(runner.messages()).toEqual([{ type: 'unsubscribe', sessionId: SID }])
   })
 
+  it('relays the slash catalog to viewers and replays it to late ones', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const items = [
+      { name: 'compact', description: '요약', source: 'builtin' },
+      { name: 'superpowers:brainstorming', description: 'b', source: 'plugin', hint: '[topic]' },
+      { name: 'model', description: 'm', source: 'builtin', interactive: true },
+      { name: 'bad name', description: 'x', source: 'user' },
+      { name: 'evil', description: 'x', source: 'root' },
+      { name: 'compact', description: 'dup', source: 'user' },
+    ]
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID, items }))
+    const want = { type: 'catalog', items: [items[0], items[1], items[2]] }
+    expect(a.messages().at(-1)).toEqual(want)
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1)], { backlog: true }))
+    const late = view()
+    expect(late.messages()).toEqual([{ type: 'runner', online: true }, want, { type: 'events', events: [msg(1)] }])
+    // Nobody watching and no buffer: not kept.
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID2, items }))
+    expect(view(SID2).messages()).toEqual([{ type: 'runner', online: true }])
+  })
+
   it('forwards unavailable to the viewers', async () => {
     const runner = await connectRunner()
     const a = view()
@@ -382,6 +404,18 @@ describe('RunnerHub remote control', () => {
     expect(commandStatus({ ok: false, error: 'remote_disabled' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'not_runner_session' })).toBe(403)
     expect(commandStatus({ ok: false, error: 'trust_path_mismatch' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'busy' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'not_idle' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'unknown_command' })).toBe(400)
+  })
+
+  it('forwards send_slash and waits for its result', async () => {
+    const runner = await connectRunner()
+    const pending = hub.command({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    const sent = runner.messages().at(-1)!
+    expect(sent).toMatchObject({ type: 'send_slash', sessionId: SID, text: '/compact' })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: sent.reqId, ok: false, error: 'busy' }))
+    expect(await pending).toEqual({ ok: false, error: 'busy' })
   })
 
   it('answers runner_offline without a runner, and fails waiting commands when it leaves', async () => {
