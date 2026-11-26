@@ -57,9 +57,16 @@ def test_depth_limit(ctx: ToolContext):
     assert "deep.txt" in r.text
 
 
-def test_depth_clamped_to_max(ctx: ToolContext):
+def test_depth_clamped_to_max(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(tree_mod, "MAX_TREE_DEPTH", 2)
+    p = ctx.cwd
+    for name in ("d1", "d2", "d3"):
+        p = p / name
+        p.mkdir()
     r = TreeTool().run({"depth": 10_000}, ctx)
     assert r.ok
+    assert "d2/" in r.text
+    assert "d3" not in r.text
 
 
 def test_line_cap(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):

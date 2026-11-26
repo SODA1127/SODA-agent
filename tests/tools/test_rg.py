@@ -79,10 +79,13 @@ def test_pattern_starting_with_dash(ctx: ToolContext):
 
 
 @needs_rg
-def test_context_clamped(ctx: ToolContext):
-    r = RgTool().run({"pattern": "TOKEN_X", "path": "a.py", "context": 10_000}, ctx)
+def test_context_clamped(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(rg_mod, "MAX_RG_CONTEXT", 1)
+    (ctx.cwd / "ctx.txt").write_text("".join(f"L{i}\n" for i in range(1, 11)).replace("L5", "HIT"))
+    r = RgTool().run({"pattern": "HIT", "path": "ctx.txt", "context": 10_000}, ctx)
     assert r.ok
-    assert "import os" in r.text
+    assert "L4" in r.text and "L6" in r.text
+    assert "L3" not in r.text and "L7" not in r.text
 
 
 @needs_rg
