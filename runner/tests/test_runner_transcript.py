@@ -48,12 +48,21 @@ def test_tool_use_and_tool_result():
     assert "AAAA" not in json.dumps(ev)
 
 
-def test_images_become_placeholders_and_texts_merge():
+def test_pasted_images_become_media_and_texts_merge():
     line = user([{"type": "text", "text": "이 화면 봐줘"},
-                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo"}}])
+                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo"}},
+                 {"type": "text", "text": "이것도"}])
     ev = map_line(2, line)
-    assert ev == [{"kind": "message", "role": "user", "text": f"이 화면 봐줘\n\n{IMAGE_PLACEHOLDER}",
-                   "seq": 2, "sub": 0, "ts": TS}]
+    assert ev == [
+        {"kind": "message", "role": "user", "text": "이 화면 봐줘", "seq": 2, "sub": 0, "ts": TS},
+        {"kind": "media", "ref": "2:0", "mime": "image/png", "source": "inline", "role": "user",
+         "seq": 2, "sub": 1, "ts": TS},
+        {"kind": "message", "role": "user", "text": "이것도", "seq": 2, "sub": 2, "ts": TS},
+    ]
+    # A type the console cannot show (or a non-base64 source) keeps the placeholder.
+    odd = user([{"type": "text", "text": "봐줘"},
+                {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}])
+    assert map_line(3, odd)[0]["text"] == f"봐줘\n\n{IMAGE_PLACEHOLDER}"
 
 
 def test_meta_sidechain_compact_and_other_types_are_skipped():

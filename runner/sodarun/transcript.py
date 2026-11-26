@@ -10,9 +10,15 @@ Event shapes (all text redacted and size-capped here, before it leaves the Mac):
     {seq, sub, ts, kind: "message", role: "user", text, via: "cmux", from, messageId}  # cmux agent message
     {seq, sub, ts, kind: "tool_call", id, name, input}      # input: summary ≤ 2 KiB
     {seq, sub, ts, kind: "tool_result", id, ok, text}       # text: first + last 4 KiB
+    {seq, sub, ts, kind: "media", ref, mime, source: "inline" | "file", role, name?, toolId?}
+
+Media events never carry bytes (see ``mediarefs.py`` for the refs). ``inline``: a base64 image
+block (a user's pasted image, or one inside tool_result content, nested or not). ``file``: an
+image or video path in a Read/Write/Edit ``file_path``, a Bash command or its output, or assistant
+text, once per path per line (at most 8). The console fetches the bytes with ``fetch_media``.
 
 Not sent: thinking, system lines, meta/sidechain/compact-summary user lines,
-attachments, API bookkeeping lines, image data (a placeholder is sent instead).
+attachments, API bookkeeping lines, image data.
 
 ``cmux agent message`` text reaches Claude through hooks (Stop hook feedback, a wake
 reminder, prompt context), so it lands in a user line wrapped in hook boilerplate. Only the
@@ -26,6 +32,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .mediarefs import (
+    FILE_TOOLS, MAX_PATHS_PER_LINE, ext_mime, find_paths, inline_ref, iter_images, normalize_path, path_ref,
+)
 from .redact import (
     MESSAGE_EDGE_BYTES,
     TOOL_RESULT_EDGE_BYTES,
@@ -138,6 +147,19 @@ def _result_text(content: Any) -> str:
 
 def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
     """Events for one parsed JSONL line."""
+    return [{k: v for k, v in e.items() if k != "_target"} for e in _map_line(seq, obj)]
+
+
+def media_targets(seq: int, obj: Any) -> list[tuple[str, tuple[str, Any]]]:
+    """``(ref, target)`` for each media event of a line. Target: ``("inline", index)`` or ``("file", path)``."""
+    return [(e["ref"], e["_target"]) for e in _map_line(seq, obj) if e.get("kind") == "media"]
+
+
+def _media_name(path: str) -> str:
+    return cut_head(redact_secrets(path.rsplit("/", 1)[-1]), 200)
+
+
+def _map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
     if not isinstance(obj, dict):
         return []
     kind = obj.get("type")
@@ -155,15 +177,44 @@ def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
     blocks: list[Any] = [{"type": "text", "text": content}] if isinstance(content, str) else (
         content if isinstance(content, list) else []
     )
+    image_index = {id(b): i for i, b in enumerate(iter_images(content))}
+    # Paths in tool output are taken from Bash output only (Claude Code keeps ``stdout`` in
+    # ``toolUseResult``); a Read of a text file that lists image names is not media.
+    tur = obj.get("toolUseResult")
+    bash_output = isinstance(tur, dict) and "stdout" in tur
 
     events: list[dict[str, Any]] = []
     pending_text: list[str] = []
+    text_paths: list[str] = []
+    paths_seen: set[str] = set()
+
+    def inline_media(b: dict[str, Any], role: str, tool_id: str | None = None) -> dict[str, Any]:
+        i = image_index[id(b)]
+        e: dict[str, Any] = {"kind": "media", "ref": inline_ref(seq, i), "mime": b["source"]["media_type"],
+                             "source": "inline", "role": role, "_target": ("inline", i)}
+        if tool_id:
+            e["toolId"] = tool_id
+        return e
+
+    def file_media(paths: list[str], role: str, tool_id: str | None = None) -> None:
+        for p in paths:
+            if p in paths_seen or len(paths_seen) >= MAX_PATHS_PER_LINE:
+                continue
+            paths_seen.add(p)
+            e: dict[str, Any] = {"kind": "media", "ref": path_ref(p), "mime": ext_mime(p), "source": "file",
+                                 "role": role, "name": _media_name(p), "_target": ("file", p)}
+            if tool_id:
+                e["toolId"] = tool_id
+            events.append(e)
 
     def flush_text() -> None:
         if pending_text:
             text = "\n\n".join(pending_text)
             events.append({"kind": "message", "role": kind, "text": safe_text(text, MESSAGE_EDGE_BYTES)})
             pending_text.clear()
+        if text_paths:
+            file_media(text_paths, "assistant")
+            text_paths.clear()
 
     for b in blocks:
         if not isinstance(b, dict):
@@ -181,26 +232,45 @@ def map_line(seq: int, obj: Any) -> list[dict[str, Any]]:
             t = _user_text(b["text"]) if kind == "user" else (b["text"].strip() or None)
             if t:
                 pending_text.append(t)
+                if kind == "assistant":
+                    text_paths.extend(find_paths(b["text"]))
         elif cmux_only:
             continue
         elif btype == "image" and kind == "user":
-            pending_text.append(IMAGE_PLACEHOLDER)
+            if id(b) in image_index:
+                flush_text()
+                events.append(inline_media(b, "user"))
+            else:
+                pending_text.append(IMAGE_PLACEHOLDER)
         elif btype == "tool_use" and kind == "assistant":
             flush_text()
+            tool_id = cut_head(str(b.get("id") or ""), 128)
+            name = cut_head(str(b.get("name") or "tool"), 128)
             events.append({
                 "kind": "tool_call",
-                "id": cut_head(str(b.get("id") or ""), 128),
-                "name": cut_head(str(b.get("name") or "tool"), 128),
+                "id": tool_id,
+                "name": name,
                 "input": tool_input_summary(b.get("input")),
             })
+            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            if name in FILE_TOOLS and (path := normalize_path(inp.get("file_path"))):
+                file_media([path], "assistant", tool_id)
+            elif name == "Bash":
+                file_media(find_paths(inp.get("command")), "assistant", tool_id)
         elif btype == "tool_result" and kind == "user":
             flush_text()
+            tool_id = cut_head(str(b.get("tool_use_id") or ""), 128)
+            text = _result_text(b.get("content"))
             events.append({
                 "kind": "tool_result",
-                "id": cut_head(str(b.get("tool_use_id") or ""), 128),
+                "id": tool_id,
                 "ok": not b.get("is_error", False),
-                "text": safe_text(_result_text(b.get("content")), TOOL_RESULT_EDGE_BYTES),
+                "text": safe_text(text, TOOL_RESULT_EDGE_BYTES),
             })
+            for img in iter_images(b.get("content")):
+                events.append(inline_media(img, "assistant", tool_id))
+            if bash_output:
+                file_media(find_paths(text), "assistant", tool_id)
         # thinking, redacted_thinking, server tool blocks …: not sent
     flush_text()
     return _number(seq, obj, events)
