@@ -1,0 +1,46 @@
+import { expect, test } from '@playwright/test'
+import { assertNoHorizontalOverflow, assertNoPageOverflow, isMobile, shot } from './helpers'
+
+// Mock live session (src/api/mock/cmux.ts LIVE_TASKS): 3 running, 1 just completed, 1 just failed.
+const CMUX_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01'
+const CMUX_WEB = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02'
+
+for (const scheme of ['light', 'dark'] as const) {
+  test.describe(`background tasks panel (${scheme})`, () => {
+    test.use({ colorScheme: scheme })
+
+    test('running count, rows with chips and live elapsed time', async ({ page }, info) => {
+      await page.goto(`/cmux/${CMUX_LIVE}?speed=0.25`)
+      const panel = page.getByTestId('tasks-panel')
+      await expect(panel).toContainText('백그라운드 작업 3개 실행 중')
+      // Above the composer, below the chat.
+      const [p, c] = await Promise.all([panel.boundingBox(), page.getByTestId('composer').boundingBox()])
+      expect(p!.y + p!.height).toBeLessThanOrEqual(c!.y + 1)
+      const suffix = scheme === 'dark' ? '-dark' : ''
+      if (isMobile(info)) {
+        await expect(page.getByTestId('tasks-list')).toHaveCount(0)
+        await expect(page.getByTestId('tasks-peek')).toContainText('npm run dev')
+        await assertNoPageOverflow(page)
+        await assertNoHorizontalOverflow(page, info)
+        await shot(page, info, `50-cmux-tasks-collapsed${suffix}`)
+        await page.getByTestId('tasks-toggle').click()
+      }
+      const rows = page.getByTestId('task-row')
+      await expect(rows).toHaveCount(5)
+      await expect(rows.nth(1)).toContainText('code-reviewer')
+      await expect(rows.nth(3)).toHaveAttribute('data-status', 'failed')
+      await expect(rows.nth(4)).toHaveAttribute('data-status', 'completed')
+      const t0 = await rows.first().getByTestId('task-elapsed').textContent()
+      await expect(rows.first().getByTestId('task-elapsed')).not.toHaveText(t0!, { timeout: 3000 })
+      await assertNoPageOverflow(page)
+      await assertNoHorizontalOverflow(page, info)
+      await shot(page, info, `51-cmux-tasks-expanded${suffix}`)
+    })
+  })
+}
+
+test('no panel on a session without background tasks', async ({ page }) => {
+  await page.goto(`/cmux/${CMUX_WEB}`)
+  await expect(page.getByTestId('bubble-assistant').first()).toBeVisible()
+  await expect(page.getByTestId('tasks-panel')).toHaveCount(0)
+})

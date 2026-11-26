@@ -137,6 +137,9 @@ console ──cookie──▶ Worker ──▶ DO RunnerHub ("default") ◀─�
 - `RunnerHub` keeps transcripts in memory only (last 500 events per session). Storage holds `lastSeen` and the
   session list. Hibernation API; a viewer count per session drives `subscribe`/`unsubscribe` to the runner.
 - Wire protocol: `runner/sodarun/protocol.py` (runner ↔ hub) and `worker/cmux/protocol.ts` (hub ↔ console).
+- Background tasks panel: the runner follows background `Agent`/`Bash`/`Workflow` launches and their
+  `<task-notification>` lines over the whole transcript (`runner/sodarun/tasks.py`) and sends a `tasks` snapshot
+  event with every subscribe answer and on each change. Only the redacted description (≤ 120 chars) is sent.
 
 ### Install the runner on the Mac
 
