@@ -240,13 +240,35 @@ def summarize_with_gemini(video_path: Path, title: str, model_name: str = DEFAUL
     return summary_path
 
 
+LOCAL_PY = Path.home() / ".local/share/lecture-stt/.venv/bin/python"
+LOCAL_SCRIPT = Path.home() / ".local/share/lecture-stt/local_summarize.py"
+
+
+def summarize_locally(video_path: Path, title: str, cli: str, model: str, slides: str):
+    """API 비용 없이: mlx-whisper 받아쓰기 + 장면 캡처 → 로그인된 Claude Code(또는 agy)로 요약."""
+    if not LOCAL_PY.exists() or not LOCAL_SCRIPT.exists():
+        print(f"로컬 요약 환경이 없음: {LOCAL_SCRIPT}  (--engine gemini 로 대체 가능)")
+        sys.exit(1)
+    cmd = [str(LOCAL_PY), str(LOCAL_SCRIPT), str(video_path), "--title", title, "--engine", cli]
+    if model:
+        cmd += ["--model", model]
+    if slides:
+        cmd += ["--slides", slides]
+    subprocess.run(cmd, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Ajou 강의 다운로드 + Gemini 요약")
     parser.add_argument("url", help="https://portfolio.ajou.ac.kr/em/<content_id>")
     parser.add_argument("--cookies", default="", help="브라우저 쿠키 문자열 (403 시 필요)")
     parser.add_argument("--no-summary", action="store_true", help="요약 생성 건너뜀")
     parser.add_argument("--delete-after", action="store_true", help="요약 후 영상 파일 삭제")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini 모델명 (기본값: {DEFAULT_MODEL})")
+    parser.add_argument("--model", default="", help=f"요약 모델 (gemini 기본값: {DEFAULT_MODEL}, local 기본값: sonnet)")
+    parser.add_argument("--engine", default="local", choices=["local", "gemini"],
+                        help="local = 맥에서 받아쓰기 + Claude Code/agy 요약(무료, 기본값) · gemini = Gemini API(유료)")
+    parser.add_argument("--local-cli", default="claude", choices=["claude", "agy", "agy-video"],
+                        help="local 요약 방식: claude(받아쓰기+캡처→Claude Code) · agy(같은 자료→Antigravity) · agy-video(Gemini 구독이 영상 직접 시청)")
+    parser.add_argument("--slides", default="", help="(local) 슬라이드 PDF — 용어 표기 보정용")
     args = parser.parse_args()
 
     match = re.search(r"/em/([a-f0-9]+)", args.url)
@@ -265,7 +287,10 @@ def main():
     video_path = download_video(content_id, filename, cdn_url, title, args.cookies)
 
     if not args.no_summary:
-        summarize_with_gemini(video_path, title, args.model)
+        if args.engine == "gemini":
+            summarize_with_gemini(video_path, title, args.model or DEFAULT_MODEL)
+        else:
+            summarize_locally(video_path, title, args.local_cli, args.model, args.slides)
         if args.delete_after:
             video_path.unlink()
             print(f"영상 삭제됨: {video_path}")
