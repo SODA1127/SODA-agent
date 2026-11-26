@@ -1,8 +1,9 @@
 import { defineConfig } from '@playwright/test'
+import { AUTH, AUTH_PORT, MOCK, MOCK_PORT } from './e2e/ports'
 
 // Two static builds served by `vite preview` (no Worker):
-//   4173  mock mode, login gate off  (dist-e2e)
-//   4174  production build, login on (dist-auth) — /api/* is stubbed per test with page.route
+//   MOCK_PORT (4173)  mock mode, login gate off  (dist-e2e)
+//   AUTH_PORT (4174)  production build, login on (dist-auth) — /api/* is stubbed per test with page.route
 export default defineConfig({
   testDir: 'e2e',
   outputDir: 'test-results',
@@ -11,7 +12,7 @@ export default defineConfig({
   fullyParallel: true,
   reporter: [['list']],
   // Service workers are blocked so page.route() sees every request; e2e/pwa.spec.ts turns them back on.
-  use: { baseURL: 'http://localhost:4173', trace: 'retain-on-failure', serviceWorkers: 'block' },
+  use: { baseURL: MOCK, trace: 'retain-on-failure', serviceWorkers: 'block' },
   projects: [
     {
       name: 'mobile',
@@ -30,14 +31,14 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'npx vite build --mode e2e --outDir dist-e2e --emptyOutDir && npx vite preview --outDir dist-e2e --port 4173 --strictPort',
-      url: 'http://localhost:4173',
+      command: `npx vite build --mode e2e --outDir dist-e2e --emptyOutDir && npx vite preview --outDir dist-e2e --port ${MOCK_PORT} --strictPort`,
+      url: MOCK,
       reuseExistingServer: false,
       timeout: 120_000,
     },
     {
-      command: 'npx vite build --outDir dist-auth --emptyOutDir && npx vite preview --outDir dist-auth --port 4174 --strictPort',
-      url: 'http://localhost:4174',
+      command: `npx vite build --outDir dist-auth --emptyOutDir && npx vite preview --outDir dist-auth --port ${AUTH_PORT} --strictPort`,
+      url: AUTH,
       reuseExistingServer: false,
       timeout: 120_000,
     },

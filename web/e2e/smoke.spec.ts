@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { assertNoHorizontalOverflow, isMobile, shot } from './helpers'
+import { AUTH as AUTH_URL } from './ports'
 
 // Seeded MockApi ids (see src/api/mock/seed.ts):
 const LIVE_PERMISSION = 'sp-0144' // users-api, permission scenario, starts on load
@@ -226,7 +227,7 @@ test.describe('flows', () => {
 })
 
 test.describe('login (auth build, /api stubbed)', () => {
-  const AUTH = 'http://localhost:4174'
+  const AUTH = AUTH_URL
 
   test('redirects to /login and signs in', async ({ page }, info) => {
     let authed = false
