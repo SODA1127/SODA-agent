@@ -1,0 +1,196 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MEDIA_IDLE_MS, MEDIA_MAX_ACTIVE, MEDIA_PER_MINUTE } from './mediaRelay'
+import { ATTACH_CHUNK_B64_CHARS, MAX_FRAME_BYTES, parseMediaRequest, parseRunnerMessage } from './protocol'
+import { RunnerHub, type HubState } from './RunnerHub'
+
+const SID = '30e0516d-0000-4000-8000-000000000001'
+const SID2 = '30e0516d-0000-4000-8000-000000000002'
+
+class FakeSocket {
+  sent: string[] = []
+  readyState = 1
+  send(s: string) {
+    if (this.readyState !== 1) throw new Error('closed')
+    this.sent.push(s)
+  }
+  close() {
+    this.readyState = 3
+  }
+  messages() {
+    return this.sent.map((s) => JSON.parse(s) as Record<string, unknown>)
+  }
+}
+
+function fakeState() {
+  const sockets = new Map<FakeSocket, string[]>()
+  const storage = new Map<string, unknown>()
+  return {
+    stored: storage,
+    storage: {
+      get: vi.fn(async (k: string) => storage.get(k)),
+      put: vi.fn(async (k: string, v: unknown) => void storage.set(k, v)),
+      delete: vi.fn(async (k: string) => storage.delete(k)),
+      list: vi.fn(async ({ prefix = '' }: { prefix?: string } = {}) => new Map([...storage].filter(([k]) => k.startsWith(prefix)))),
+    },
+    acceptWebSocket: (ws: FakeSocket, tags: string[]) => void sockets.set(ws, tags),
+    getWebSockets: (tag?: string) =>
+      [...sockets.entries()].filter(([w, t]) => w.readyState === 1 && (!tag || t.includes(tag))).map(([w]) => w),
+    getTags: (ws: FakeSocket) => sockets.get(ws) ?? [],
+    setWebSocketAutoResponse: vi.fn(),
+    getWebSocketAutoResponseTimestamp: () => null,
+  }
+}
+
+const asWs = (s: FakeSocket) => s as unknown as WebSocket
+const b64 = (n: number) => 'A'.repeat(n)
+
+describe('media protocol', () => {
+  it('validates runner media frames', () => {
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/png', size: 10 }))).toEqual({
+      type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/png', size: 10,
+    })
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'image/svg+xml', size: 10 }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '/etc/x', mime: 'image/png', size: 10 }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_begin', reqId: 'abcdef123456', ref: '3:0', mime: 'video/mp4', size: 101 * 2 ** 20 }))).toBeNull()
+    const full = b64(ATTACH_CHUNK_B64_CHARS)
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_chunk', reqId: 'abcdef123456', index: 0, data: full }))).toMatchObject({ index: 0 })
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_chunk', reqId: 'abcdef123456', index: 0, data: full + 'AAAA' }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_chunk', reqId: 'abcdef123456', index: 0, data: '<svg>' }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_end', reqId: 'abcdef123456', sha256: 'f'.repeat(64) }))).toBeTruthy()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_end', reqId: 'abcdef123456', sha256: 'nope' }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'media_error', reqId: 'abcdef123456', reason: '<b>' }))).toMatchObject({ reason: 'runner_error' })
+  })
+
+  it('validates console media requests', () => {
+    expect(parseMediaRequest(JSON.stringify({ type: 'fetch_media', reqId: 'c1234567', sessionId: SID, ref: 'p:0123456789abcdef', variant: 'poster' }))).toEqual({
+      type: 'fetch_media', reqId: 'c1234567', sessionId: SID, ref: 'p:0123456789abcdef', variant: 'poster',
+    })
+    expect(parseMediaRequest(JSON.stringify({ type: 'fetch_media', reqId: 'c1234567', sessionId: SID, ref: '~/.ssh/id_rsa' }))).toBeNull()
+    expect(parseMediaRequest(JSON.stringify({ type: 'fetch_media', reqId: 'c1234567', sessionId: SID, ref: '1:0', variant: 'raw' }))).toBeNull()
+    expect(parseMediaRequest(JSON.stringify({ type: 'media_ack', reqId: 'c1234567', index: 2 }))).toEqual({ type: 'media_ack', reqId: 'c1234567', index: 2 })
+    expect(parseMediaRequest('{"type":"ping"}')).toBeNull()
+    expect(parseMediaRequest('x'.repeat(5000))).toBeNull()
+  })
+
+  it('keeps media events and drops malformed ones', () => {
+    const t = (e: Record<string, unknown>) =>
+      parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 1, events: [{ seq: 1, sub: 0, ...e }] })) as { events: unknown[] }
+    expect(t({ kind: 'media', ref: '1:0', mime: 'image/png', source: 'inline', role: 'assistant', toolId: 'toolu_1' }).events).toEqual([
+      { seq: 1, sub: 0, kind: 'media', ref: '1:0', mime: 'image/png', source: 'inline', role: 'assistant', toolId: 'toolu_1' },
+    ])
+    expect(t({ kind: 'media', ref: '1:0', mime: 'text/html', source: 'inline', role: 'assistant' }).events).toEqual([])
+    expect(t({ kind: 'media', ref: 'p:zz', mime: 'image/png', source: 'file', role: 'assistant' }).events).toEqual([])
+    expect(t({ kind: 'media', ref: '1:0', mime: 'image/png', source: 'inline', role: 'assistant', data: 'iVBOR' }).events[0]).not.toHaveProperty('data')
+  })
+})
+
+describe('RunnerHub media relay', () => {
+  let state: ReturnType<typeof fakeState>
+  let hub: RunnerHub
+  let now: number
+
+  beforeEach(() => {
+    state = fakeState()
+    now = 1_000_000
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  async function connectRunner() {
+    const runner = new FakeSocket()
+    await hub.acceptRunner(asWs(runner))
+    await hub.webSocketMessage(asWs(runner), '{"type":"hello","version":"0.1.0"}')
+    return runner
+  }
+  function view(sessionId = SID) {
+    const ws = new FakeSocket()
+    hub.acceptConsole(asWs(ws), sessionId, 0)
+    return ws
+  }
+  const fetchMsg = (reqId: string, ref = '3:0', sessionId = SID) => JSON.stringify({ type: 'fetch_media', reqId, sessionId, ref })
+  const fromRunner = (runner: FakeSocket, msg: Record<string, unknown>) => hub.webSocketMessage(asWs(runner), JSON.stringify(msg))
+  const lastToRunner = (runner: FakeSocket) => runner.messages().at(-1) as Record<string, unknown>
+
+  it('forwards a fetch to the runner and every frame back to the asking console only, storing nothing', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const b = view()
+    const putsBefore = state.storage.put.mock.calls.length
+    await hub.webSocketMessage(asWs(a), fetchMsg('console-1'))
+    const asked = lastToRunner(runner)
+    expect(asked).toMatchObject({ type: 'fetch_media', sessionId: SID, ref: '3:0' })
+    expect(asked.reqId).not.toBe('console-1') // the hub's own id
+    const hubReq = asked.reqId as string
+    const data = b64(ATTACH_CHUNK_B64_CHARS)
+    await fromRunner(runner, { type: 'media_begin', reqId: hubReq, ref: '3:0', mime: 'image/png', size: 10 })
+    await fromRunner(runner, { type: 'media_chunk', reqId: hubReq, index: 0, data })
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'media_ack', reqId: 'console-1', index: 0 }))
+    expect(lastToRunner(runner)).toEqual({ type: 'media_ack', reqId: hubReq, index: 0 })
+    await fromRunner(runner, { type: 'media_end', reqId: hubReq, sha256: 'a'.repeat(64) })
+    const got = a.messages().filter((m) => String(m.type).startsWith('media_'))
+    expect(got.map((m) => [m.type, m.reqId])).toEqual([
+      ['media_begin', 'console-1'],
+      ['media_chunk', 'console-1'],
+      ['media_end', 'console-1'],
+    ])
+    expect(a.sent.every((s) => s.length < MAX_FRAME_BYTES)).toBe(true)
+    expect(b.messages().some((m) => String(m.type).startsWith('media_'))).toBe(false)
+    expect(state.storage.put.mock.calls.slice(putsBefore).map(([k]) => k)).not.toContain(hubReq)
+    expect(JSON.stringify([...state.stored.values()])).not.toContain(data.slice(0, 64))
+    expect(hub.media.activeCount).toBe(0)
+    // A late frame for a finished transfer makes the runner stop.
+    await fromRunner(runner, { type: 'media_chunk', reqId: hubReq, index: 1, data: 'AAAA' })
+    expect(lastToRunner(runner)).toEqual({ type: 'media_cancel', reqId: hubReq })
+  })
+
+  it('refuses another session, an offline runner and more than the rate limit', async () => {
+    const a = view()
+    await hub.webSocketMessage(asWs(a), fetchMsg('console-1'))
+    expect(a.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'console-1', reason: 'runner_offline' })
+    const runner = await connectRunner()
+    await hub.webSocketMessage(asWs(a), fetchMsg('console-2', '3:0', SID2))
+    expect(a.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'console-2', reason: 'bad_request' })
+    const before = runner.messages().length
+    for (let i = 0; i < MEDIA_MAX_ACTIVE + 1; i++) await hub.webSocketMessage(asWs(a), fetchMsg(`conc-${i}xxx`))
+    expect(runner.messages().length - before).toBe(MEDIA_MAX_ACTIVE)
+    expect(a.messages().at(-1)).toEqual({ type: 'media_error', reqId: `conc-${MEDIA_MAX_ACTIVE}xxx`, reason: 'rate_limited' })
+    // Per-minute cap: finish each at once.
+    const c = view()
+    let refused = 0
+    for (let i = 0; i < MEDIA_PER_MINUTE + 5; i++) {
+      await hub.webSocketMessage(asWs(c), fetchMsg(`min-${i}xxxx`))
+      const last = c.messages().at(-1)
+      if (last?.reason === 'rate_limited') refused++
+      else await fromRunner(runner, { type: 'media_error', reqId: lastToRunner(runner).reqId, reason: 'not_found' })
+    }
+    expect(refused).toBe(5)
+    now += 61_000
+    await hub.webSocketMessage(asWs(c), fetchMsg('later-1xxx'))
+    expect(lastToRunner(runner)).toMatchObject({ type: 'fetch_media' })
+  })
+
+  it('cancels on console close, on media_cancel and after idle; fails all when the runner leaves', async () => {
+    vi.useFakeTimers()
+    const runner = await connectRunner()
+    const a = view()
+    await hub.webSocketMessage(asWs(a), fetchMsg('console-1'))
+    const r1 = lastToRunner(runner).reqId
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'media_cancel', reqId: 'console-1' }))
+    expect(lastToRunner(runner)).toEqual({ type: 'media_cancel', reqId: r1 })
+    await hub.webSocketMessage(asWs(a), fetchMsg('console-2'))
+    const r2 = lastToRunner(runner).reqId
+    a.readyState = 3
+    await hub.webSocketClose(asWs(a), 1001, 'bye')
+    expect(runner.messages()).toContainEqual({ type: 'media_cancel', reqId: r2 })
+    const b = view()
+    await hub.webSocketMessage(asWs(b), fetchMsg('console-3'))
+    vi.advanceTimersByTime(MEDIA_IDLE_MS + 1)
+    expect(b.messages().at(-1)).toEqual({ type: 'media_error', reqId: 'console-3', reason: 'timeout' })
+    await hub.webSocketMessage(asWs(b), fetchMsg('console-4'))
+    runner.readyState = 3
+    await hub.webSocketClose(asWs(runner), 1006, '')
+    expect(b.messages()).toContainEqual({ type: 'media_error', reqId: 'console-4', reason: 'runner_offline' })
+    expect(hub.media.activeCount).toBe(0)
+  })
+})

@@ -15,7 +15,49 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | {
+      kind: 'media'
+      /** `<line>:<index>` (inline image) or `p:<sha1(path)[:16]>` (file). Fetch it with `fetch_media`. */
+      ref: string
+      mime: string
+      source: 'inline' | 'file'
+      role: 'user' | 'assistant'
+      /** File base name (file refs). */
+      name?: string
+      /** The tool call this media belongs to. */
+      toolId?: string
+    }
 )
+
+// ---- media (Claude → console) ----------------------------------------------
+// console ─fetch_media{reqId, sessionId, ref, variant?}─▶ hub ─(own reqId)─▶ runner
+// runner ─media_begin → media_chunk × N → media_end | media_error─▶ hub ─(console's reqId)─▶ console
+// console ─media_ack{reqId, index}─▶ hub ─▶ runner (the runner keeps at most 4 chunks ahead of the last ack)
+// The hub forwards and never stores. Read-only: the password session is enough (no step-up).
+
+export const MEDIA_REF_RE = /^(?:\d{1,9}:\d{1,4}|p:[0-9a-f]{16})$/
+/** reqId the console picks; unique per stream socket. */
+export const MEDIA_REQ_RE = /^[A-Za-z0-9_-]{8,64}$/
+const MEDIA_EVENT_MIMES = new Set([
+  'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/heic', 'video/mp4', 'video/quicktime', 'video/webm',
+])
+/** What the runner sends (HEIC is converted to JPEG on the Mac). */
+export const MEDIA_SERVED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime', 'video/webm'])
+export const MEDIA_MAX_BYTES = 100 * 1024 * 1024
+/** Raw bytes per media chunk (as for attachments). */
+export const MEDIA_CHUNK_BYTES = 512 * 1024
+
+export type MediaFrame =
+  | { type: 'media_begin'; reqId: string; ref: string; mime: string; size: number }
+  | { type: 'media_chunk'; reqId: string; index: number; data: string }
+  | { type: 'media_end'; reqId: string; sha256: string }
+  | { type: 'media_error'; reqId: string; reason: string }
+
+/** Console → hub on the session stream socket. */
+export type MediaRequest =
+  | { type: 'fetch_media'; reqId: string; sessionId: string; ref: string; variant?: 'poster' }
+  | { type: 'media_ack'; reqId: string; index: number }
+  | { type: 'media_cancel'; reqId: string }
 
 export interface CmuxSessionItem {
   id: string
@@ -116,6 +158,7 @@ export type RunnerMessage =
   | { type: 'command_result'; reqId: string; ok: boolean; error?: string; data?: unknown }
   | { type: 'permission_ask'; ask: CmuxAsk }
   | { type: 'permission_closed'; askId: string; by: string }
+  | MediaFrame
   | { type: 'ping' }
 
 /** Write commands, as the console sends them (the hub adds `reqId`). */
@@ -137,6 +180,7 @@ export type HubToRunner =
   | { type: 'unsubscribe'; sessionId: string }
   | ({ reqId: string } & ConsoleCommand)
   | { type: 'list_projects'; reqId: string }
+  | MediaRequest
 
 /** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
 export type LiveMessage =
@@ -152,6 +196,7 @@ export type ConsoleMessage =
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+  | MediaFrame
 
 const enc = new TextEncoder()
 
@@ -180,6 +225,26 @@ function toEvent(v: unknown): CmuxEvent | null {
   }
   if (v.kind === 'tool_result' && isStr(v.id) && typeof v.ok === 'boolean' && isStr(v.text)) {
     return { ...base, kind: 'tool_result', id: v.id, ok: v.ok, text: v.text }
+  }
+  if (
+    v.kind === 'media' &&
+    isStr(v.ref) &&
+    MEDIA_REF_RE.test(v.ref) &&
+    isStr(v.mime) &&
+    MEDIA_EVENT_MIMES.has(v.mime) &&
+    (v.source === 'inline' || v.source === 'file') &&
+    (v.role === 'user' || v.role === 'assistant')
+  ) {
+    return {
+      ...base,
+      kind: 'media',
+      ref: v.ref,
+      mime: v.mime,
+      source: v.source,
+      role: v.role,
+      ...(isStr(v.name) && v.name ? { name: v.name.slice(0, 200) } : {}),
+      ...(isStr(v.toolId) && v.toolId ? { toolId: v.toolId.slice(0, 128) } : {}),
+    }
   }
   return null
 }
@@ -465,6 +530,58 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
     case 'unavailable':
       if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId)) return null
       return { type: 'unavailable', sessionId: v.sessionId, reason: isStr(v.reason) ? v.reason.slice(0, 64) : 'unknown' }
+    case 'media_begin':
+    case 'media_chunk':
+    case 'media_end':
+    case 'media_error':
+      return toMediaFrame(v)
+    default:
+      return null
+  }
+}
+
+const HUB_REQ_RE = /^[A-Za-z0-9_-]{8,64}$/
+
+function toMediaFrame(v: Record<string, unknown>): MediaFrame | null {
+  if (!isStr(v.reqId) || !HUB_REQ_RE.test(v.reqId)) return null
+  const reqId = v.reqId
+  switch (v.type) {
+    case 'media_begin':
+      if (!isStr(v.ref) || !MEDIA_REF_RE.test(v.ref) || !isStr(v.mime) || !MEDIA_SERVED_MIMES.has(v.mime)) return null
+      if (!Number.isSafeInteger(v.size) || (v.size as number) < 0 || (v.size as number) > MEDIA_MAX_BYTES) return null
+      return { type: 'media_begin', reqId, ref: v.ref, mime: v.mime, size: v.size as number }
+    case 'media_chunk':
+      if (!Number.isSafeInteger(v.index) || (v.index as number) < 0 || (v.index as number) > 10_000) return null
+      if (!isStr(v.data) || !v.data || v.data.length > ATTACH_CHUNK_B64_CHARS || !B64_RE.test(v.data)) return null
+      return { type: 'media_chunk', reqId, index: v.index as number, data: v.data }
+    case 'media_end':
+      if (!isStr(v.sha256) || !/^[a-f0-9]{64}$/.test(v.sha256)) return null
+      return { type: 'media_end', reqId, sha256: v.sha256 }
+    default:
+      return { type: 'media_error', reqId, reason: isStr(v.reason) && /^[a-z_]{1,32}$/.test(v.reason) ? v.reason : 'runner_error' }
+  }
+}
+
+/** A console's media request on its session stream socket, or null. */
+export function parseMediaRequest(text: string): MediaRequest | null {
+  if (text.length > 4096) return null
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isObj(v) || !isStr(v.reqId) || !MEDIA_REQ_RE.test(v.reqId)) return null
+  switch (v.type) {
+    case 'fetch_media':
+      if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId) || !isStr(v.ref) || !MEDIA_REF_RE.test(v.ref)) return null
+      if (v.variant !== undefined && v.variant !== 'poster') return null
+      return { type: 'fetch_media', reqId: v.reqId, sessionId: v.sessionId, ref: v.ref, ...(v.variant ? { variant: 'poster' as const } : {}) }
+    case 'media_ack':
+      if (!Number.isSafeInteger(v.index) || (v.index as number) < 0 || (v.index as number) > 10_000) return null
+      return { type: 'media_ack', reqId: v.reqId, index: v.index as number }
+    case 'media_cancel':
+      return { type: 'media_cancel', reqId: v.reqId }
     default:
       return null
   }

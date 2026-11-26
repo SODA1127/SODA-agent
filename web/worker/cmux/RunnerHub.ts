@@ -6,17 +6,22 @@
 // step used. Transcript events stay in memory (last 500 per session) and are lost on
 // hibernation or eviction; the hub then asks the runner for a backlog again.
 //
+// Media: a session stream socket may send `fetch_media` / `media_ack` / `media_cancel`; the
+// runner's media_* frames go back to that socket only (mediaRelay.ts). Never stored.
+//
 // Remote control: `POST /command` forwards one write command to the runner with a
 // `reqId` and waits for its `command_result`. Consoles on `/live` get the runner
 // state and every open permission ask on connect, then live updates.
 
 import { EventBuffer } from './buffer'
 import { parseSince, planJoin, planLeave, planResubscribe, runnerOnline } from './hubLogic'
+import { MediaRelay } from './mediaRelay'
 import {
   byteLength,
   eventFrames,
   MAX_FRAME_BYTES,
   parseConsoleCommand,
+  parseMediaRequest,
   parseRunnerMessage,
   PING,
   PONG,
@@ -129,10 +134,19 @@ export class RunnerHub {
   private lastSeen = 0
   private lastSeenWritten = 0
   private readonly waiting = new Map<string, { resolve: (r: CommandResult) => void; timer: ReturnType<typeof setTimeout> }>()
+  /** Media fetches in flight (Claude → console), forwarded frame by frame. */
+  readonly media: MediaRelay
 
   constructor(ctx: HubState, _env?: unknown, now: () => number = Date.now) {
     this.ctx = ctx
     this.now = now
+    this.media = new MediaRelay({
+      runner: () => this.runner(),
+      toRunner: (runner, msg) => this.toRunner(runner, msg),
+      sendRaw,
+      now,
+      newReqId,
+    })
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG))
     }
@@ -225,7 +239,13 @@ export class RunnerHub {
     }
     const tags = this.ctx.getTags(ws)
     if (!tags.includes(RUNNER_TAG)) {
-      // Consoles are view-only. Their pings are answered by the auto-response.
+      // Consoles are view-only (their pings are answered by the auto-response). A session stream
+      // socket may only ask for media of its own session.
+      const session = tags.find((t) => t.startsWith('s:'))
+      if (session && typeof message === 'string') {
+        const req = parseMediaRequest(message)
+        if (req) this.media.fromConsole(ws, session.slice(2), req)
+      }
       return
     }
     if (typeof message !== 'string') return
@@ -308,6 +328,12 @@ export class RunnerHub {
         await this.ctx.storage.delete(askKey(msg.askId))
         this.broadcastLive({ type: 'ask_closed', askId: msg.askId, by: msg.by })
         return
+      case 'media_begin':
+      case 'media_chunk':
+      case 'media_end':
+      case 'media_error':
+        this.media.fromRunner(ws, msg)
+        return
     }
   }
 
@@ -331,6 +357,7 @@ export class RunnerHub {
         this.broadcastAll({ type: 'runner', online: false })
         this.broadcastLive({ type: 'runner', online: false, ...(await this.remoteState()) })
         this.failWaiting('runner_offline')
+        this.media.runnerGone()
         await this.clearAsks('runner_offline')
         await this.ctx.storage.put('lastSeen', Math.max(this.lastSeen, await this.storedLastSeen()))
       }
@@ -338,6 +365,7 @@ export class RunnerHub {
     }
     const tag = tags.find((t) => t.startsWith('s:'))
     if (!tag) return // a /live socket: nothing to unsubscribe
+    this.media.consoleGone(ws)
     const sessionId = tag.slice(2)
     const remaining = this.ctx.getWebSockets(tag).filter((w) => w !== ws).length
     if (planLeave(remaining)) {
