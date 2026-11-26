@@ -233,6 +233,13 @@ describe('write endpoints', () => {
     expect(env.RUNNER_HUB.commands).toEqual([])
   })
 
+  it('GET /api/cmux/workspaces reads the hub with the session only', async () => {
+    const res = await handle(new Request(ORIGIN + '/api/cmux/workspaces', { headers: { cookie: `soda_session=${session}` } }), env, NOW)
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('hub/workspaces')
+    expect((await handle(new Request(ORIGIN + '/api/cmux/workspaces'), env, NOW)).status).toBe(401)
+  })
+
   it('GET /api/projects needs only the session', async () => {
     const res = await handle(new Request(ORIGIN + '/api/projects', { headers: { cookie: `soda_session=${session}` } }), env, NOW)
     expect(res.status).toBe(200)

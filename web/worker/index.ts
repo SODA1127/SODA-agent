@@ -158,6 +158,10 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     const res = await hub(env).fetch('https://hub/sessions')
     return withHeaders(res, { 'cache-control': 'no-store' })
   }
+  if (url.pathname === '/api/cmux/workspaces') {
+    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+    return withHeaders(await hub(env).fetch('https://hub/workspaces'), { 'cache-control': 'no-store' })
+  }
   if (url.pathname === '/api/projects') {
     if (request.method === 'POST') return writeCommand(request, env, url, nowMs, 'create_project', {})
     if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' })

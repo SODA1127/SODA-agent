@@ -24,6 +24,8 @@ import {
   type CmuxAsk,
   type CmuxSessionItem,
   type CmuxSessionList,
+  type CmuxWorkspace,
+  type CmuxWorkspaceList,
   type ConsoleCommand,
   type ConsoleMessage,
   type HubToRunner,
@@ -108,6 +110,7 @@ export class RunnerHub {
   private readonly buffers = new Map<string, EventBuffer>()
   private sessions: CmuxSessionItem[] | undefined
   private projects: RepoProject[] | undefined
+  private workspaces: CmuxWorkspace[] | undefined
   private remote: RemoteState | undefined
   private lastSeen = 0
   private lastSeenWritten = 0
@@ -125,6 +128,7 @@ export class RunnerHub {
     const url = new URL(request.url)
     if (url.pathname === '/sessions') return jsonResponse(await this.snapshot())
     if (url.pathname === '/projects') return jsonResponse(await this.projectList())
+    if (url.pathname === '/workspaces') return jsonResponse(await this.workspaceList())
     if (url.pathname === '/command' && request.method === 'POST') {
       const body = (await request.json().catch(() => null)) as { type?: ConsoleCommand['type'] } | null
       const type = body?.type
@@ -195,6 +199,8 @@ export class RunnerHub {
     this.ctx.acceptWebSocket(ws, [CONSOLE_TAG, LIVE_TAG])
     send(ws, { type: 'runner', online: !!this.runner(), ...(await this.remoteState()) })
     send(ws, { type: 'asks', items: await this.openAsks() })
+    const items = await this.storedWorkspaces()
+    if (items.length) send(ws, { type: 'workspaces', items })
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -264,6 +270,11 @@ export class RunnerHub {
       case 'projects':
         this.projects = msg.items
         await this.ctx.storage.put('projects', msg.items)
+        return
+      case 'workspaces':
+        this.workspaces = msg.items
+        await this.ctx.storage.put('workspaces', msg.items)
+        this.broadcastLive({ type: 'workspaces', items: msg.items })
         return
       case 'command_result': {
         const w = this.waiting.get(msg.reqId)
@@ -343,6 +354,17 @@ export class RunnerHub {
     this.projects = items
     const { runnerOnline } = await this.snapshot()
     return { runnerOnline, items, ...(await this.remoteState()) }
+  }
+
+  async workspaceList(): Promise<CmuxWorkspaceList> {
+    const items = await this.storedWorkspaces()
+    const { runnerOnline, lastSeen } = await this.snapshot()
+    return { runnerOnline, lastSeen, items }
+  }
+
+  private async storedWorkspaces(): Promise<CmuxWorkspace[]> {
+    this.workspaces ??= (await this.ctx.storage.get<CmuxWorkspace[]>('workspaces')) ?? []
+    return this.workspaces
   }
 
   // ---- remote control -------------------------------------------------------

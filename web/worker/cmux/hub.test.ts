@@ -469,3 +469,44 @@ describe('RunnerHub remote control', () => {
     expect(runner.messages()).toEqual([])
   })
 })
+
+describe('RunnerHub workspaces mirror', () => {
+  const WS = {
+    id: '11111111-0000-4000-8000-000000000001',
+    ref: 'workspace:7',
+    title: '하네스',
+    index: 0,
+    selected: true,
+    pinned: false,
+    cwd: '~',
+    statuses: [{ key: 'claude_code', text: 'Running', icon: 'bolt.fill', color: '#4C8DFF', work: 'running' }, { key: 'BAD', text: 'x' }],
+    unread: 2,
+    latestNotification: { title: 'Waiting', body: 'Claude is waiting for your input', at: '2026-11-26T10:00:00Z' },
+    sessions: [{ id: SID, pidExists: true, updated: 'u' }, { id: '../x', pidExists: true }],
+    primarySessionId: SID,
+    description: 'private',
+  }
+
+  it('validates, stores and forwards the snapshot to live consoles, and replays it on connect', async () => {
+    const state = fakeState()
+    const hub = new RunnerHub(state as unknown as HubState, {}, () => 1_000_000)
+    const runner = new FakeSocket()
+    await hub.acceptRunner(runner as unknown as WebSocket)
+    await hub.webSocketMessage(runner as unknown as WebSocket, '{"type":"hello","version":"0.2.0"}')
+    const live = new FakeSocket()
+    await hub.acceptLive(live as unknown as WebSocket)
+    await hub.webSocketMessage(runner as unknown as WebSocket, JSON.stringify({ type: 'workspaces', items: [WS, { id: 5 }] }))
+    const pushed = live.messages().at(-1) as { type: string; items: Record<string, unknown>[] }
+    expect(pushed.type).toBe('workspaces')
+    expect(pushed.items).toHaveLength(1)
+    expect(pushed.items[0]).not.toHaveProperty('description')
+    expect(pushed.items[0].statuses).toEqual([WS.statuses[0]])
+    expect(pushed.items[0].sessions).toEqual([{ id: SID, pidExists: true, updated: 'u' }])
+    expect((await hub.workspaceList()).items).toEqual(pushed.items)
+    // A fresh hub (after hibernation) serves it from storage, and a new live console gets it at once.
+    const again = new RunnerHub(state as unknown as HubState, {}, () => 1_000_000)
+    const late = new FakeSocket()
+    await again.acceptLive(late as unknown as WebSocket)
+    expect(late.messages().map((m) => m.type)).toEqual(['runner', 'asks', 'workspaces'])
+  })
+})

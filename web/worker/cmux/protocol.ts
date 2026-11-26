@@ -63,6 +63,33 @@ export interface RepoProjectList {
   remote?: RemoteState
 }
 
+/** One row of the cmux sidebar (a workspace), as the runner mirrors it. Text is redacted on the Mac. */
+export interface CmuxWorkspace {
+  id: string
+  ref: string
+  title: string
+  /** Sidebar order. */
+  index: number
+  /** Selected in the cmux app. */
+  selected: boolean
+  pinned: boolean
+  /** Short cwd (`~/…`). */
+  cwd: string
+  gitBranch?: string
+  statuses: { key: string; text: string; icon?: string; color?: string; work?: string }[]
+  unread: number
+  latestNotification?: { title: string; body: string; at: string }
+  /** Claude sessions in this workspace, live first, newest first. */
+  sessions: { id: string; pidExists: boolean; updated: string }[]
+  primarySessionId?: string
+}
+
+export interface CmuxWorkspaceList {
+  runnerOnline: boolean
+  lastSeen: string | null
+  items: CmuxWorkspace[]
+}
+
 /** A Claude Code permission prompt of a console-created cmux session. `input` is not redacted. */
 export interface CmuxAsk {
   askId: string
@@ -83,6 +110,7 @@ export type RunnerMessage =
   | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean }
   | { type: 'unavailable'; sessionId: string; reason: string }
   | { type: 'projects'; items: RepoProject[] }
+  | { type: 'workspaces'; items: CmuxWorkspace[] }
   | { type: 'command_result'; reqId: string; ok: boolean; error?: string; data?: unknown }
   | { type: 'permission_ask'; ask: CmuxAsk }
   | { type: 'permission_closed'; askId: string; by: string }
@@ -110,6 +138,7 @@ export type LiveMessage =
   | { type: 'asks'; items: CmuxAsk[] }
   | { type: 'ask'; ask: CmuxAsk }
   | { type: 'ask_closed'; askId: string; by: string }
+  | { type: 'workspaces'; items: CmuxWorkspace[] }
 
 /** Hub → console (WS /api/cmux/sessions/:id/stream). */
 export type ConsoleMessage =
@@ -187,6 +216,50 @@ function toProject(v: unknown): RepoProject | null {
     lastCommitAt: isStr(v.lastCommitAt) ? v.lastCommitAt.slice(0, 40) : null,
     sessions: Array.isArray(v.sessions) ? v.sessions.filter((s): s is string => isStr(s) && SESSION_ID_RE.test(s)).slice(0, 50) : [],
   }
+}
+
+const COLOR_RE = /^#[0-9A-Fa-f]{6}$/
+const ICON_RE = /^[a-z0-9.]{1,48}$/
+const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/
+
+function toWorkspace(v: unknown): CmuxWorkspace | null {
+  if (!isObj(v) || !isStr(v.id) || v.id.length > 64) return null
+  const statuses: CmuxWorkspace['statuses'] = []
+  for (const s of Array.isArray(v.statuses) ? v.statuses.slice(0, 4) : []) {
+    if (!isObj(s) || !isStr(s.key) || !KEY_RE.test(s.key) || !isStr(s.text)) continue
+    statuses.push({
+      key: s.key,
+      text: s.text.slice(0, 160),
+      ...(isStr(s.icon) && ICON_RE.test(s.icon) ? { icon: s.icon } : {}),
+      ...(isStr(s.color) && COLOR_RE.test(s.color) ? { color: s.color } : {}),
+      ...(isStr(s.work) && KEY_RE.test(s.work) ? { work: s.work } : {}),
+    })
+  }
+  const sessions: CmuxWorkspace['sessions'] = []
+  for (const s of Array.isArray(v.sessions) ? v.sessions.slice(0, 50) : []) {
+    if (isObj(s) && isStr(s.id) && SESSION_ID_RE.test(s.id)) {
+      sessions.push({ id: s.id, pidExists: s.pidExists === true, updated: isStr(s.updated) ? s.updated.slice(0, 40) : '' })
+    }
+  }
+  const n = v.latestNotification
+  const ws: CmuxWorkspace = {
+    id: v.id,
+    ref: isStr(v.ref) && /^workspace:\d{1,20}$/.test(v.ref) ? v.ref : '',
+    title: isStr(v.title) ? v.title.slice(0, 200) : '',
+    index: Number.isSafeInteger(v.index) ? (v.index as number) : 0,
+    selected: v.selected === true,
+    pinned: v.pinned === true,
+    cwd: isStr(v.cwd) ? v.cwd.slice(0, 1024) : '',
+    statuses,
+    unread: Number.isSafeInteger(v.unread) && (v.unread as number) >= 0 ? Math.min(v.unread as number, 999) : 0,
+    sessions,
+  }
+  if (isStr(v.gitBranch)) ws.gitBranch = v.gitBranch.slice(0, 200)
+  if (isObj(n) && isStr(n.title) && isStr(n.body)) {
+    ws.latestNotification = { title: n.title.slice(0, 200), body: n.body.slice(0, 300), at: isStr(n.at) ? n.at.slice(0, 40) : '' }
+  }
+  if (isStr(v.primarySessionId) && sessions.some((s) => s.id === v.primarySessionId)) ws.primarySessionId = v.primarySessionId
+  return ws
 }
 
 function toAsk(v: Record<string, unknown>): CmuxAsk | null {
@@ -294,6 +367,15 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
           .slice(0, MAX_ITEMS)
           .map(toProject)
           .filter((x): x is RepoProject => x !== null),
+      }
+    case 'workspaces':
+      if (!Array.isArray(v.items)) return null
+      return {
+        type: 'workspaces',
+        items: v.items
+          .slice(0, MAX_ITEMS)
+          .map(toWorkspace)
+          .filter((x): x is CmuxWorkspace => x !== null),
       }
     case 'command_result':
       if (!isStr(v.reqId) || typeof v.ok !== 'boolean') return null
