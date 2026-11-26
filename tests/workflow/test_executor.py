@@ -394,6 +394,38 @@ def test_cli_workflow_run(tmp_path: Path, monkeypatch, capsys):
     assert e.value.code == 1
 
 
+@pytest.mark.parametrize("wid", ["../evil", "a/b", "/tmp/evil", ".hidden", "_x", "x" * 65, "a b", "a\nb"])
+def test_cli_workflow_run_rejects_bad_ids(tmp_path: Path, monkeypatch, capsys, wid: str):
+    d = tmp_path / "workflows"
+    d.mkdir()
+    marker = tmp_path / "ran"
+    (tmp_path / "evil.yaml").write_text(yaml.safe_dump({"id": "evil", "steps": [
+        {"id": "a", "shell": {"command": f"touch {marker}"}}]}))
+    monkeypatch.setattr(executor_mod, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(sys, "argv", ["cli.py", "workflow", "run", wid, "--dir", str(d)])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 1
+    assert not marker.exists()
+    assert "invalid workflow id" in capsys.readouterr().out
+
+
+def test_cli_workflow_run_rejects_a_link_out_of_the_dir(tmp_path: Path, monkeypatch, capsys):
+    d = tmp_path / "workflows"
+    d.mkdir()
+    marker = tmp_path / "ran"
+    (tmp_path / "evil.yaml").write_text(yaml.safe_dump({"id": "evil", "steps": [
+        {"id": "a", "shell": {"command": f"touch {marker}"}}]}))
+    (d / "evil.yaml").symlink_to(tmp_path / "evil.yaml")
+    monkeypatch.setattr(executor_mod, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(sys, "argv", ["cli.py", "workflow", "run", "evil", "--dir", str(d)])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 1
+    assert not marker.exists()
+    assert "outside" in capsys.readouterr().out
+
+
 def test_real_workflow_commands_pass_the_full_gate():
     from core.llm.types import ToolCall
     from core.tools.permission import Decision

@@ -1,4 +1,5 @@
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -125,6 +126,9 @@ def print_repo_result(sprint) -> None:
         print(f"\n[AGENT SUMMARY]\n{sprint.implementation}")
 
 
+WORKFLOW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
 def workflow_command(args: argparse.Namespace) -> int:
     """``workflow list`` / ``workflow run <id>``. Returns the exit code."""
     from core.workflow.executor import WORKFLOWS_DIR, WorkflowExecutor
@@ -147,7 +151,14 @@ def workflow_command(args: argparse.Namespace) -> int:
                 print(f"{wid:28} INVALID: {wf}")
         return 1 if bad else 0
 
+    if not WORKFLOW_ID.fullmatch(args.id or ""):
+        print(f"Error: invalid workflow id {args.id!r} (use [A-Za-z0-9][A-Za-z0-9._-]{{0,63}})")
+        return 1
     path = directory / f"{args.id}.yaml"
+    real_dir = directory.resolve()
+    if path.exists() and not path.resolve().is_relative_to(real_dir):
+        print(f"Error: workflow '{args.id}' resolves outside {directory}")
+        return 1
     if not path.is_file():
         print(f"Error: workflow '{args.id}' not found in {directory}")
         return 1
