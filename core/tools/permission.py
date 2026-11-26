@@ -75,8 +75,8 @@ Safety layers, outermost first: this gate (regex + ``shlex``) is the
 guardrail that decides what may start. The OS sandbox
 (:mod:`core.tools.sandbox`, macOS ``sandbox-exec``) is the layer that closes
 the "allowed runners execute agent-written code" gap: whatever the runner
-then does, it has no network and can write only in the workspace and temp
-dirs. The harness turns it on for sprint shells and verify commands (default
+then does, it has no network and can write only in the workspace and the
+sprint's own temp dir. The harness turns it on for sprint shells and verify commands (default
 on for read-only and workspace-write, off for full). The per-sprint git
 worktree (:mod:`core.workspace`) keeps the user's tree out of reach. The
 sandbox does not limit reads, and it is absent off macOS (a warning is

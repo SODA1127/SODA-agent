@@ -23,6 +23,10 @@ class ToolContext:
     # Run shell commands under the OS sandbox (core/tools/sandbox.py).
     sandbox: bool = False
     sandbox_extra_writes: tuple[Path, ...] = ()  # more writable dirs, e.g. a build cache
+    # Per-sprint temp dir: shell gets TMPDIR/TMP/TEMP set to it, and it is the
+    # only temp dir the sandbox lets the command write. None: no temp writes
+    # under the sandbox (shared /tmp and $TMPDIR are not writable).
+    tmp_dir: Path | None = None
 
 
 class Tool(ABC):

@@ -6,16 +6,21 @@ wrote, and the gate cannot see what that code does. This layer closes that
 gap for writes and network: the command runs under a Seatbelt profile that
 
 - denies all network (``network*``), localhost and unix sockets included;
-- denies file writes except under the workspace, the temp dirs
-  (``/private/tmp``, ``/private/var/folders`` = ``$TMPDIR``, ``$TMPDIR`` itself)
-  and ``/dev/null``, ``/dev/tty``, ``/dev/fd/*``.
+- denies file writes except under the workspace, the caller's
+  ``extra_writes`` (the harness passes the sprint's own ``mkdtemp`` dir, which
+  the shell also sets as TMPDIR/TMP/TEMP) and ``/dev/null``, ``/dev/tty``,
+  ``/dev/fd/*``. Shared temp dirs (``/private/tmp``, the user's
+  ``/private/var/folders`` ``$TMPDIR``) are not writable: other processes
+  read from there.
 
 Reads and process execution stay allowed (``allow default``): tools must
 find interpreters, libraries and caches. A command can still read files
 outside the workspace, but cannot send them anywhere or change them.
 
 Known breakage: anything that writes to ``~`` (``~/.gradle``, ``~/.npm``,
-``~/.cargo``) or needs a socket, including git commands that write to the
+``~/.cargo``), to a fixed temp path instead of ``$TMPDIR`` (e.g. tools that
+use the Darwin per-user temp dir, like macOS ``mktemp`` without a template),
+or needs a socket, including git commands that write to the
 main repo's ``.git`` (``git add``/``commit`` in a linked worktree). Pass
 ``extra_writes`` for such caches. The harness commits outside the sandbox.
 
@@ -33,7 +38,6 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-TEMP_DIRS = ("/private/tmp", "/private/var/folders")
 DEV_LITERALS = ("/dev/null", "/dev/tty")
 DEV_SUBPATHS = ("/dev/fd",)
 
@@ -66,11 +70,7 @@ def sbpl_path(path: str | os.PathLike[str]) -> str:
 
 
 def _write_roots(workdir: Path, extra_writes: Iterable[str | os.PathLike[str]]) -> list[str]:
-    roots = [os.fspath(workdir), *TEMP_DIRS]
-    tmpdir = os.environ.get("TMPDIR")
-    if tmpdir:
-        roots.append(tmpdir)
-    roots.extend(os.fspath(p) for p in extra_writes)
+    roots = [os.fspath(workdir), *(os.fspath(p) for p in extra_writes)]
     out: list[str] = []
     for r in roots:
         q = sbpl_path(r)

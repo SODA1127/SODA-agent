@@ -226,3 +226,13 @@ def test_feedback_keeps_tail_and_is_bounded():
 
 def test_feedback_empty_when_passed():
     assert RealSensorReport(True, [("diff", True, "ok")]).feedback() == ""
+
+
+def test_verify_gets_sprint_tmp_dir(ws, monkeypatch, tmp_path):
+    fix(ws)
+    seen = []
+    monkeypatch.setattr("core.tools.shell.ShellTool.run",
+                        lambda self, args, ctx: seen.append(ctx) or ToolResult(True, "exit_code: 0\n"))
+    run_real_sensors(ws, SprintContract(goal="g"), [VerifyCommand("make test", SOURCE_SKILL)],
+                     gate=gate(), sandbox=True, tmp_dir=tmp_path / "t")
+    assert seen[0].tmp_dir == tmp_path / "t"

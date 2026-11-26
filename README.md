@@ -59,7 +59,7 @@ Skills are isolated directories containing:
 
    Safety layers: permission gate (allowlist; unattended runs deny anything that
    needs approval, `--interactive` asks on the console) → macOS `sandbox-exec`
-   (no network, writes only in the worktree and temp dirs; `--no-sandbox` only with
+   (no network, writes only in the worktree and a per-sprint temp dir; `--no-sandbox` only with
    `--profile full`) → worktree isolation.
 
 ## 🧪 Running Tests

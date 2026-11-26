@@ -1,5 +1,7 @@
 import json
 import logging
+import shutil
+import tempfile
 import datetime
 import threading
 from enum import Enum
@@ -265,6 +267,7 @@ class Harness:
         cfg = self.config
         sandbox = cfg.use_sandbox
         ws: Optional[SprintWorkspace] = None
+        sprint_tmp: Optional[Path] = None
         passed = False
         keep = False
         stop_reason = "error"
@@ -282,6 +285,9 @@ class Harness:
 
             ws = create_workspace(Path(cfg.repo))
             self._log(f"🌿 Worktree {ws.path} on {ws.branch}")
+            # The sprint's own temp dir: the only temp dir the sandbox lets
+            # commands write (shared /tmp and $TMPDIR are not writable).
+            sprint_tmp = Path(tempfile.mkdtemp(prefix="soda-sprint-")).resolve()
 
             knowledge = self.knowledge.load_all()
 
@@ -307,7 +313,7 @@ class Harness:
                     ws, contract, self.skill.skill_md, guide, feedback, provider, gate,
                     self._loop_listener(attempt),
                     verify_commands=[v.command for v in verify], max_rounds=cfg.max_rounds,
-                    sandbox=sandbox, cancel=self.cancel,
+                    sandbox=sandbox, cancel=self.cancel, tmp_dir=sprint_tmp,
                 )
                 result.loop = loop
                 result.implementation = loop.final_text
@@ -322,7 +328,7 @@ class Harness:
                 self._phase(HarnessState.EVALUATING, attempt)
                 diff_text = diff(ws)
                 report = run_real_sensors(ws, contract, verify, gate=gate, sandbox=sandbox,
-                                          diff_text=diff_text)
+                                          diff_text=diff_text, tmp_dir=sprint_tmp)
                 for name, ok, evidence in report.checks:
                     self._emit({"type": "sensor", "name": name, "passed": ok,
                                 "evidence": redact_secrets(evidence), "attempt": attempt})
@@ -378,6 +384,8 @@ class Harness:
             except OSError as rec_err:
                 logger.warning("could not record failure: %s", rec_err)
         finally:
+            if sprint_tmp is not None:
+                shutil.rmtree(sprint_tmp, ignore_errors=True)
             if ws is not None:
                 try:
                     discard(ws, keep_branch=keep)

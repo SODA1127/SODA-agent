@@ -1,4 +1,5 @@
 import threading
+from pathlib import Path
 from collections.abc import Callable, Sequence
 from typing import Any, Optional
 
@@ -79,6 +80,7 @@ Implement every step. Be specific and complete."""
         sandbox: bool = True,
         cancel: Optional[threading.Event] = None,
         registry: Optional[ToolRegistry] = None,
+        tmp_dir: Optional[Path] = None,
     ) -> LoopResult:
         """Run the plan with real tools in the sprint worktree ``ws`` (a
         :class:`core.workspace.SprintWorkspace` or anything with ``.path``).
@@ -91,7 +93,7 @@ Implement every step. Be specific and complete."""
         if verify_commands:
             listed = "\n".join(f"- {c}" for c in verify_commands)
             prompt = f"{prompt}\n\nVerify commands (run them with the shell tool; all must exit 0):\n{listed}"
-        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox)
+        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir)
         agent = ToolLoopAgent(
             provider,
             registry or default_registry(),

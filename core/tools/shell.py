@@ -6,7 +6,8 @@ Limit: a grandchild that calls setsid() starts its own session and escapes
 killpg. That is inherent to process groups.
 
 With ``ctx.sandbox`` the command runs under ``sandbox-exec`` (see
-core/tools/sandbox.py): no network, writes only in the workspace and temp dirs.
+core/tools/sandbox.py): no network, writes only in the workspace and
+``ctx.tmp_dir`` (the sprint's own temp dir, also set as TMPDIR/TMP/TEMP).
 """
 from __future__ import annotations
 
@@ -32,9 +33,12 @@ def _clamp_timeout(value: object) -> float:
     return max(MIN_TIMEOUT_S, min(float(value), MAX_TIMEOUT_S))
 
 
-def _child_env() -> dict[str, str]:
+def _child_env(tmp_dir: object = None) -> dict[str, str]:
     env = {k: os.environ[k] for k in ENV_WHITELIST if k in os.environ}
     env.setdefault("PATH", FALLBACK_PATH)
+    if tmp_dir is not None:
+        for k in ("TMPDIR", "TMP", "TEMP"):
+            env[k] = str(tmp_dir)
     return env
 
 
@@ -71,11 +75,12 @@ class ShellTool(Tool):
 
         argv = ["/bin/bash", "-c", command]
         if ctx.sandbox:
-            argv = wrap_argv(argv, ctx.cwd, ctx.sandbox_extra_writes)
+            extra = (ctx.tmp_dir, *ctx.sandbox_extra_writes) if ctx.tmp_dir else ctx.sandbox_extra_writes
+            argv = wrap_argv(argv, ctx.cwd, extra)
         proc = subprocess.Popen(
             argv,
             cwd=ctx.cwd,
-            env=_child_env(),
+            env=_child_env(ctx.tmp_dir),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

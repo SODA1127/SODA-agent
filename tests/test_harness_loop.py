@@ -328,3 +328,47 @@ def test_old_path_without_repo_untouched(monkeypatch, tmp_path: Path):
     res = h.run_sprint("g").unwrap()
     assert res.state is HarnessState.DONE and res.implementation == "text implementation"
     assert res.branch is None and res.loop is None
+
+
+def test_sprint_tmp_dir_is_private_and_removed(repo: Path, tmp_path: Path, monkeypatch):
+    import core.harness as harness_mod
+    seen = {}
+    real_gen = GeneratorAgent.generate_in
+    real_sensors = harness_mod.run_real_sensors
+
+    def gen_spy(self, *a, **kw):
+        seen["gen"] = kw["tmp_dir"]
+        seen["existed"] = Path(kw["tmp_dir"]).is_dir()
+        return real_gen(self, *a, **kw)
+
+    def sensors_spy(*a, **kw):
+        seen["sensors"] = kw["tmp_dir"]
+        return real_sensors(*a, **kw)
+
+    monkeypatch.setattr(GeneratorAgent, "generate_in", gen_spy)
+    monkeypatch.setattr(harness_mod, "run_real_sensors", sensors_spy)
+    provider = ScriptedProvider([
+        Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
+        Completion("done", [], "stop"),
+    ])
+    h, _ = make_harness(repo, tmp_path, provider, max_retries=1)
+    h.run_sprint("fix add")
+    assert seen["existed"] and seen["gen"] == seen["sensors"]
+    assert Path(seen["gen"]).name.startswith("soda-sprint-")
+    assert not Path(seen["gen"]).exists()
+
+
+def test_generate_in_passes_tmp_dir(repo: Path, monkeypatch):
+    seen = {}
+
+    class FakeLoop:
+        def __init__(self, provider, registry, ctx, **kw):
+            seen["ctx"] = ctx
+
+        def run(self, task, system_prompt):
+            return "result"
+
+    monkeypatch.setattr("core.agents.generator.ToolLoopAgent", FakeLoop)
+    GeneratorAgent().generate_in(SimpleNamespace(path=repo), contract(), "", "", "", object(), gate(), None,
+                                 tmp_dir=repo / "t")
+    assert seen["ctx"].tmp_dir == repo / "t"

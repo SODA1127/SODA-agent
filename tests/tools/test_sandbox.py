@@ -31,9 +31,10 @@ def test_profile_shape(tmp_path: Path):
     assert "(deny file-write*)" in text
     real = os.path.realpath(wt)
     assert f'(subpath "{real}")' in text
-    for p in ('(subpath "/private/tmp")', '(subpath "/private/var/folders")',
-              '(literal "/dev/null")', '(literal "/dev/tty")', '(subpath "/dev/fd")'):
+    for p in ('(literal "/dev/null")', '(literal "/dev/tty")', '(subpath "/dev/fd")'):
         assert p in text
+    # no shared temp roots: only the sprint's own temp dir (an extra write)
+    assert "/private/tmp" not in text and "/private/var/folders" not in text.replace(real, "")
     # the allow comes after the deny, so it wins for those paths
     assert text.index("(deny file-write*)") < text.index("(allow file-write*")
 
@@ -115,15 +116,18 @@ def area():
     base = Path.home() / "Library" / "Caches" / "soda-agent-tests" / secrets.token_hex(4)
     wt = base / "worktree"
     outside = base / "outside"
+    tmp = base / "sprint-tmp"
     wt.mkdir(parents=True)
     outside.mkdir()
+    tmp.mkdir()
     yield wt.resolve(), outside.resolve()
     shutil.rmtree(base, ignore_errors=True)
 
 
 def _sh(wt: Path, command: str, timeout_s: int = 60):
+    tmp = wt.parent / "sprint-tmp"
     return ShellTool().run({"command": command, "timeout_s": timeout_s},
-                           ToolContext(cwd=wt, max_result_bytes=1 << 20, sandbox=True))
+                           ToolContext(cwd=wt, max_result_bytes=1 << 20, sandbox=True, tmp_dir=tmp))
 
 
 @needs_sandbox
@@ -148,10 +152,42 @@ def test_write_inside_worktree_works(area):
 
 
 @needs_sandbox
-def test_temp_dir_is_writable(area):
+def test_sprint_temp_dir_is_writable(area):
     wt, _ = area
-    r = _sh(wt, "f=$(mktemp) && echo x > $f && rm $f && echo x > /tmp/soda-sbx-$$ && rm /tmp/soda-sbx-$$")
+    tmp = wt.parent / "sprint-tmp"
+    # macOS mktemp without a template uses the Darwin user temp dir, not
+    # $TMPDIR, and is refused (fail closed); with a template it works.
+    r = _sh(wt, "echo $TMPDIR $TMP $TEMP; f=$(mktemp \"$TMPDIR/x.XXXXXX\") && echo x > $f && echo $f && "
+                "python3 -c 'import tempfile; print(tempfile.mkstemp()[1])'")
     assert r.ok, r.text
+    lines = r.text.splitlines()
+    assert lines[1] == f"{tmp} {tmp} {tmp}"
+    assert all(line.startswith(str(tmp)) for line in lines[2:4]), r.text
+
+
+@needs_sandbox
+@pytest.mark.parametrize("target", ["/private/tmp", "/tmp", "SYSTEM_TMPDIR"])
+def test_shared_temp_dirs_are_not_writable(area, target):
+    wt, _ = area
+    if target == "SYSTEM_TMPDIR":
+        import tempfile
+        target = tempfile.gettempdir()  # /private/var/folders/.../T
+    name = f"soda-sbx-{secrets.token_hex(4)}"
+    victim = Path(target) / name
+    try:
+        r = _sh(wt, f"echo x > {victim}")
+        assert not r.ok and "Operation not permitted" in r.text, r.text
+        assert not victim.exists()
+    finally:
+        if victim.exists():
+            victim.unlink()
+
+
+def test_shell_sets_temp_env_without_sandbox(tmp_path: Path):
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    r = ShellTool().run({"command": "echo $TMPDIR:$TMP:$TEMP"}, ToolContext(cwd=tmp_path, tmp_dir=tmp))
+    assert r.text.splitlines()[1] == f"{tmp}:{tmp}:{tmp}"
 
 
 @needs_sandbox
