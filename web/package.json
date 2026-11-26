@@ -17,6 +17,7 @@
     "e2e": "playwright test",
     "worker:dev": "npm run build && wrangler dev",
     "hash-password": "node scripts/hash-password.mjs",
+    "icons": "node scripts/icons/render-icons.mjs",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
