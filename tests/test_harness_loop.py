@@ -433,3 +433,42 @@ def test_base_exception_emits_done_once_and_cleans_up(repo: Path, tmp_path: Path
     assert not [b for b in branches(repo) if b.startswith("soda/")]
     assert snapshot(repo) == before
     assert not Path(seen_tmp[0]).exists()
+
+
+def test_cancel_during_sensors_skips_judge(repo: Path, tmp_path: Path, monkeypatch):
+    import core.harness as harness_mod
+    real_sensors = harness_mod.run_real_sensors
+    judged = []
+
+    def sensors_then_cancel(*a, **kw):
+        assert kw["cancel"] is h.cancel
+        report = real_sensors(*a, **kw)
+        h.cancel.set()
+        return report
+
+    monkeypatch.setattr(harness_mod, "run_real_sensors", sensors_then_cancel)
+    h, events = make_harness(repo, tmp_path, _fixing_provider(), max_retries=2,
+                             judge=lambda c, d, r: judged.append(1))
+    res = h.run_sprint("fix add").unwrap()
+    assert judged == []
+    assert res.state is HarnessState.FAILED and res.attempts == 1
+    assert events[-1]["stopReason"] == "cancelled"
+    assert worktrees(repo) == []
+
+
+def test_generate_in_passes_cancel_to_tools(repo: Path, monkeypatch):
+    import threading
+    seen = {}
+
+    class FakeLoop:
+        def __init__(self, provider, registry, ctx, **kw):
+            seen["ctx"], seen["cancel"] = ctx, kw["cancel"]
+
+        def run(self, task, system_prompt):
+            return "result"
+
+    monkeypatch.setattr("core.agents.generator.ToolLoopAgent", FakeLoop)
+    ev = threading.Event()
+    GeneratorAgent().generate_in(SimpleNamespace(path=repo), contract(), "", "", "", object(), gate(), None,
+                                 cancel=ev)
+    assert seen["ctx"].cancel is ev and seen["cancel"] is ev

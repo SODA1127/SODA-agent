@@ -42,8 +42,8 @@ def _child_env(tmp_dir: object = None) -> dict[str, str]:
     return env
 
 
-def _wait(proc: subprocess.Popen, capture: Capture, timeout_s: float) -> bool:
-    return wait_for_exit(proc, [capture], timeout_s)
+def _wait(proc: subprocess.Popen, capture: Capture, timeout_s: float, cancel=None) -> bool:
+    return wait_for_exit(proc, [capture], timeout_s, cancel)
 
 
 class ShellTool(Tool):
@@ -72,6 +72,8 @@ class ShellTool(Tool):
         if len(command.encode("utf-8")) > MAX_COMMAND_BYTES:
             return ToolResult(False, f"shell: command too long (> {MAX_COMMAND_BYTES} bytes)")
         timeout_s = _clamp_timeout(args.get("timeout_s"))
+        if ctx.cancel is not None and ctx.cancel.is_set():
+            return ToolResult(False, "cancelled: the command was not started")
 
         argv = ["/bin/bash", "-c", command]
         if ctx.sandbox:
@@ -88,7 +90,7 @@ class ShellTool(Tool):
         )
         capture = Capture(proc.stdout, MAX_CAPTURE_BYTES)
         try:
-            finished = _wait(proc, capture, timeout_s)
+            finished = _wait(proc, capture, timeout_s, ctx.cancel)
             if not finished:
                 kill_group(proc)
                 reap(proc, [capture])
@@ -98,6 +100,8 @@ class ShellTool(Tool):
             raise
 
         output = capture.text()
+        if not finished and ctx.cancel is not None and ctx.cancel.is_set():
+            return ToolResult(False, f"cancelled: the process group was killed\n{output}")
         if not finished:
             shown = int(timeout_s) if timeout_s == int(timeout_s) else timeout_s
             return ToolResult(False, f"timed out after {shown}s\n{output}")

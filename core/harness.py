@@ -330,10 +330,14 @@ class Harness:
                 self._phase(HarnessState.EVALUATING, attempt)
                 diff_text = diff(ws)
                 report = run_real_sensors(ws, contract, verify, gate=gate, sandbox=sandbox,
-                                          diff_text=diff_text, tmp_dir=sprint_tmp)
+                                          diff_text=diff_text, tmp_dir=sprint_tmp, cancel=self.cancel)
                 for name, ok, evidence in report.checks:
                     self._emit({"type": "sensor", "name": name, "passed": ok,
                                 "evidence": redact_secrets(evidence), "attempt": attempt})
+                if self.cancel.is_set():
+                    stop_reason = "cancelled"
+                    self._log("⏹  Cancelled")
+                    break
                 if not report.passed:
                     self._log(f"⚠️  Sensors failed: {[n for n, ok, _ in report.checks if not ok]}")
                     feedback = self._retry_feedback(loop, report.feedback())

@@ -1,6 +1,7 @@
 """Tool base types and the output truncation helper."""
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,8 @@ class ToolContext:
     # only temp dir the sandbox lets the command write. None: no temp writes
     # under the sandbox (shared /tmp and $TMPDIR are not writable).
     tmp_dir: Path | None = None
+    # Set → a running shell command is killed (process group) and reports "cancelled".
+    cancel: threading.Event | None = None
 
 
 class Tool(ABC):

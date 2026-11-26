@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,7 @@ FEEDBACK_MAX_BYTES = 8192
 EVIDENCE_MAX_BYTES = 64 * 1024
 MIN_FORBIDDEN_LEN = 5
 DENIED_PREFIX = "verify command denied by policy: "
+CANCELLED_EVIDENCE = "cancelled before it ran"
 
 
 @dataclass(frozen=True)
@@ -156,7 +158,7 @@ def _check_syntax(ws: SprintWorkspace) -> Check:
 
 
 def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, sandbox: bool,
-                timeout_s: float, tmp_dir: Path | None) -> Check:
+                timeout_s: float, tmp_dir: Path | None, cancel: threading.Event | None) -> Check:
     name = f"verify: {cmd.command}"
     shell = ShellTool()
     args = {"command": cmd.command, "timeout_s": timeout_s}
@@ -170,7 +172,8 @@ def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, 
         if not allowed:
             logger.info("verify command denied: %s (%s)", cmd.command, reason)
             return (name, False, DENIED_PREFIX + reason)
-    ctx = ToolContext(cwd=ws.path, max_result_bytes=EVIDENCE_MAX_BYTES, sandbox=sandbox, tmp_dir=tmp_dir)
+    ctx = ToolContext(cwd=ws.path, max_result_bytes=EVIDENCE_MAX_BYTES, sandbox=sandbox, tmp_dir=tmp_dir,
+                      cancel=cancel)
     result = shell.run(args, ctx)
     return (name, result.ok, result.text)
 
@@ -185,6 +188,7 @@ def run_real_sensors(
     timeout_s: float = MAX_TIMEOUT_S,
     diff_text: str | None = None,
     tmp_dir: Path | None = None,
+    cancel: threading.Event | None = None,
 ) -> RealSensorReport:
     """Run every check. ``gate`` defaults to an unattended workspace-write gate
     without overrides or audit log. Plain strings in ``verify_commands`` are
@@ -203,7 +207,10 @@ def run_real_sensors(
         checks.append(("diff", False, "no changes in the worktree: the sprint edited no file"))
     if commands:
         for i, cmd in enumerate(commands, 1):
-            checks.append(_run_verify(i, cmd, ws, gate, sandbox, timeout_s, tmp_dir))
+            if cancel is not None and cancel.is_set():
+                checks.append((f"verify: {cmd.command}", False, CANCELLED_EVIDENCE))
+                continue
+            checks.append(_run_verify(i, cmd, ws, gate, sandbox, timeout_s, tmp_dir, cancel))
     else:
         checks.append(("verify", True, "no verify command (contract and skill have none); skipped"))
     checks.append(_check_forbidden(contract, text))

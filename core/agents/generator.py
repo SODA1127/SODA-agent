@@ -93,7 +93,7 @@ Implement every step. Be specific and complete."""
         if verify_commands:
             listed = "\n".join(f"- {c}" for c in verify_commands)
             prompt = f"{prompt}\n\nVerify commands (run them with the shell tool; all must exit 0):\n{listed}"
-        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir)
+        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir, cancel=cancel)
         agent = ToolLoopAgent(
             provider,
             registry or default_registry(),

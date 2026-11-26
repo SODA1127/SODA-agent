@@ -56,16 +56,27 @@ class Capture:
         return out
 
 
-def wait_for_exit(proc: subprocess.Popen, captures: list[Capture], timeout_s: float) -> bool:
+CANCEL_POLL_S = 0.1
+
+
+def wait_for_exit(proc: subprocess.Popen, captures: list[Capture], timeout_s: float,
+                  cancel: threading.Event | None = None) -> bool:
     """Wait until the process exits and its output pipes close.
 
-    Returns False if the deadline passes first.
+    Returns False if the deadline passes first or ``cancel`` is set.
     """
     deadline = time.monotonic() + timeout_s
-    try:
-        proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return False
+    while True:
+        if cancel is not None and cancel.is_set():
+            return False
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            proc.wait(timeout=min(left, CANCEL_POLL_S) if cancel is not None else left)
+            break
+        except subprocess.TimeoutExpired:
+            continue
     # A background child can keep a pipe open after the main process exits.
     for cap in captures:
         cap.thread.join(timeout=max(0.0, deadline - time.monotonic()))

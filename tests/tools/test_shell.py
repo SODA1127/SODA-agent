@@ -158,3 +158,24 @@ def test_keyboard_interrupt_kills_group(ctx: ToolContext, monkeypatch: pytest.Mo
     time.sleep(0.1)
     assert not _alive(f"sleep {tok}")
     assert real_wait is not None
+
+
+def test_cancel_kills_running_command(ctx):
+    import threading
+    cancel = threading.Event()
+    ctx.cancel = cancel
+    threading.Timer(0.3, cancel.set).start()
+    t0 = time.monotonic()
+    r = ShellTool().run({"command": "sleep 30; echo never"}, ctx)
+    assert time.monotonic() - t0 < 5
+    assert not r.ok and r.text.startswith("cancelled") and "never" not in r.text
+
+
+def test_cancel_already_set_does_not_start(ctx, tmp_path):
+    import threading
+    cancel = threading.Event()
+    cancel.set()
+    ctx.cancel = cancel
+    r = ShellTool().run({"command": "touch started"}, ctx)
+    assert not r.ok and r.text.startswith("cancelled")
+    assert not (ctx.cwd / "started").exists()

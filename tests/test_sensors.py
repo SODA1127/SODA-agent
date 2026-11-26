@@ -236,3 +236,37 @@ def test_verify_gets_sprint_tmp_dir(ws, monkeypatch, tmp_path):
     run_real_sensors(ws, SprintContract(goal="g"), [VerifyCommand("make test", SOURCE_SKILL)],
                      gate=gate(), sandbox=True, tmp_dir=tmp_path / "t")
     assert seen[0].tmp_dir == tmp_path / "t"
+
+
+def test_cancel_skips_remaining_verify_commands(ws):
+    import threading
+    fix(ws)
+    cancel = threading.Event()
+    first = VerifyCommand("touch one", SOURCE_SKILL)
+    second = VerifyCommand("touch two", SOURCE_SKILL)
+
+    class CancelAfterFirst:
+        def authorize(self, call, tool, *, unattended=False):  # pragma: no cover — skill cmds skip it
+            raise AssertionError
+
+    import core.tools.shell as shell_mod
+    real_run = shell_mod.ShellTool.run
+
+    def run_then_cancel(self, args, ctx):
+        r = real_run(self, args, ctx)
+        cancel.set()
+        assert ctx.cancel is cancel
+        return r
+
+    import pytest as _pytest
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(shell_mod.ShellTool, "run", run_then_cancel)
+    try:
+        r = run_real_sensors(ws, SprintContract(goal="g"), [first, second], gate=CancelAfterFirst(),
+                             sandbox=False, cancel=cancel)
+    finally:
+        mp.undo()
+    assert (ws.path / "one").exists() and not (ws.path / "two").exists()
+    ok, ev = checks(r)["verify: touch two"]
+    assert not ok and ev == "cancelled before it ran"
+    assert not r.passed
