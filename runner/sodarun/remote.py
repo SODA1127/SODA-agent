@@ -259,9 +259,31 @@ class Launch:
     script: Path
 
 
+#: A launcher that never ran (the workspace failed to start its shell) is removed after this long.
+STALE_LAUNCH_SECONDS = 3600
+
+
+def sweep_launches(base: Path, now: float | None = None) -> int:
+    """Deletes launch folders older than STALE_LAUNCH_SECONDS (their prompt was never read)."""
+    now = time.time() if now is None else now
+    removed = 0
+    for d in base.iterdir() if base.is_dir() else []:
+        try:
+            st = os.lstat(d)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and SESSION_UUID_RE.match(d.name) and now - st.st_mtime > STALE_LAUNCH_SECONDS:
+            for f in d.iterdir():
+                f.unlink(missing_ok=True)
+            d.rmdir()
+            removed += 1
+    return removed
+
+
 def prepare_launch(state_dir: Path, session_id: str, prompt: str, name: str | None, settings: Path) -> Launch:
     """``<state>/launch/<uuid>/`` with prompt.txt (600), name.txt (600) and run.sh (700)."""
     base = private_dir(private_dir(state_dir) / "launch")
+    sweep_launches(base)
     d = base / session_id
     d.mkdir(mode=0o700)
     write_new_file(d / "prompt.txt", prompt)

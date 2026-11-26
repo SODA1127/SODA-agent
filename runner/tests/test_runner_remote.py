@@ -17,7 +17,7 @@ from sodarun.protocol import parse_hub_message
 from sodarun.remote import (
     HOOK_TIMEOUT_SECONDS, PROJECT_NAME_RE, AuditLog, RemoteError, audit_record, check_session_name, check_text,
     launcher_script, message_argv, new_project_path, new_workspace_argv, prepare_launch, remote_disabled,
-    remote_settings, resolve_in_roots,
+    remote_settings, resolve_in_roots, sweep_launches,
 )
 
 SID = "30e0516d-0000-4000-8000-000000000001"
@@ -152,6 +152,17 @@ def test_launcher_passes_prompt_as_one_argument_and_cleans_up(tmp_path):
     assert args == ["--session-id", SID, "--settings", str(settings), "-n", "제목 $(id)", "--", NASTY]
     assert not launch.dir.exists()  # prompt file removed
     assert not Path("/tmp/soda-pwned").exists()
+
+
+def test_stale_launch_folders_are_swept(tmp_path):
+    settings = tmp_path / "s.json"
+    old = prepare_launch(tmp_path / "state", SID, "p", None, settings)
+    os.utime(old.dir, (0, 0))
+    new = prepare_launch(tmp_path / "state", SID[:-1] + "2", "p", None, settings)
+    assert not old.dir.exists() and new.dir.exists()
+    (new.dir.parent / "not-a-uuid").mkdir()
+    os.utime(new.dir.parent / "not-a-uuid", (0, 0))
+    assert sweep_launches(new.dir.parent) == 0  # only launcher folders are touched
 
 
 def test_launcher_refuses_a_bad_session_id(tmp_path):
