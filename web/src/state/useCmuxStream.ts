@@ -3,7 +3,6 @@ import { useApi } from '../api/ApiContext'
 import type { ConsoleApi } from '../api/ConsoleApi'
 import type { ConnectionStatus } from '../api/types'
 import { applyCmux, historyBefore, initialCmuxState, type CmuxChatState } from './cmuxReducer'
-import { startSeq } from './pendingMessages'
 
 export const cmuxBackoff = (failures: number) => Math.min(1000 * 2 ** Math.max(failures - 1, 0), 15_000)
 
@@ -47,12 +46,12 @@ export function useCmuxStream(sessionId: string): CmuxStream {
   const [state, dispatch] = useReducer(applyCmux, undefined, () => cached(api, sessionId) ?? initialCmuxState())
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
   const [failures, setFailures] = useState(0)
-  // A message sent earlier may still wait for its transcript line: start the stream before it
-  // (not just the last 200 lines), so the line is there even after a reload.
-  const [start] = useState(() => startSeq(sessionId))
-  const lastSeq = useRef(start)
+  // Resume from the highest seq received (a reconnect); a fresh chat starts from the tail (0). Never
+  // from an old pending message's seq: that made every relaunch reload a huge backlog. Sent bubbles
+  // reconcile through cmux ids, older history pages and their 6 h expiry instead.
+  const lastSeq = useRef(state.lastSeq)
   const reconnect = useRef<() => void>(() => {})
-  lastSeq.current = state.lastSeq > 0 ? state.lastSeq : start
+  lastSeq.current = state.lastSeq
   const latest = useRef(state)
   latest.current = state
   const historyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)

@@ -156,3 +156,27 @@ describe('older history: a lost reply', () => {
     expect(screen.getByTestId('history-more')).toHaveTextContent('이전 대화 불러오기')
   })
 })
+
+describe('stream start point', () => {
+  it('a fresh chat starts from the tail even when an old sent bubble waits; a reconnect resumes from the last seq', async () => {
+    const { pendingStore, forgetSeen } = await import('../state/pendingMessages')
+    forgetSeen()
+    // A bubble sent long ago (its seq is far back) is still waiting in sessionStorage.
+    const p = pendingStore.add(MOCK_CMUX_IDS.web, '오래된 대기 메시지')
+    pendingStore.update(MOCK_CMUX_IDS.web, p.localId, { status: 'queued', messageId: 'never-seen', afterSeq: 4580 })
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100 })
+    const calls: number[] = []
+    const real = api.subscribeCmux.bind(api)
+    api.subscribeCmux = (id, since, cb, onStatus) => {
+      calls.push(since)
+      return real(id, since, cb, onStatus)
+    }
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    await screen.findAllByTestId('bubble-assistant')
+    expect(calls[0]).toBe(0) // never 4580
+    api.simulateDisconnect(10)
+    await waitFor(() => expect(calls.length).toBeGreaterThan(1), { timeout: 5000 })
+    expect(calls.at(-1)).toBeGreaterThan(0) // resumes from the highest seq it has
+    pendingStore.clear()
+  })
+})

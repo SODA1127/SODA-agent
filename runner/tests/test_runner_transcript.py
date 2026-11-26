@@ -202,3 +202,29 @@ def test_cmux_header_inside_quoted_tool_output_is_ignored():
     # tool_result blocks are never parsed for cmux messages.
     tr = user([{"type": "tool_result", "tool_use_id": "t", "content": block("in a tool result")}])
     assert map_line(1, tr)[0]["kind"] == "tool_result"
+
+
+def test_cmux_message_from_every_delivery_path_maps_to_the_same_event():
+    text = idle_wrapped(block("큐에서 전달됨"))
+    # Busy: queued, then handed over as a queued_command attachment (prompt string).
+    queued = {"type": "attachment", "timestamp": TS, "attachment": {
+        "type": "queued_command", "commandMode": "task-notification", "prompt": text, "delivery_id": "d", "origin": {}}}
+    assert map_line(10, queued) == [cmux_ev("큐에서 전달됨", seq=10)]
+    # queued_command with text blocks instead of a string.
+    blocks = {"type": "attachment", "timestamp": TS, "attachment": {
+        "type": "queued_command", "prompt": [{"type": "text", "text": text}]}}
+    assert map_line(11, blocks) == [cmux_ev("큐에서 전달됨", seq=11)]
+    # Submitted with a prompt: hook_additional_context (list of strings), two messages at once.
+    two = block("하나") + "\n\n" + block("둘", mid=MID2, sender="reviewer")
+    ctx = {"type": "attachment", "timestamp": TS, "attachment": {
+        "type": "hook_additional_context", "hookEvent": "UserPromptSubmit", "content": [two]}}
+    assert map_line(12, ctx) == [cmux_ev("하나", seq=12), cmux_ev("둘", mid=MID2, sender="reviewer", seq=12, sub=1)]
+    # Stop hook feedback in a user line: same id as the queued one → the console keeps one bubble.
+    assert map_line(13, user(stop_wrapped(block("큐에서 전달됨"))))[0]["messageId"] == MID
+    # A queued_command without a cmux block (a real queued prompt, a task notification) shows nothing here.
+    plain = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "<task-notification>x</task-notification>"}}
+    assert map_line(14, plain) == []
+    # Queue bookkeeping and API blobs never map, even when they hold the block.
+    for t in ("queue-operation", "api-request-blob"):
+        assert map_line(15, {"type": t, "operation": "enqueue", "content": text, "message": {"content": [{"type": "text", "text": text}]}}) == []
+    assert map_line(16, {"type": "attachment", "attachment": {"type": "edited_text_file", "content": text}}) == []
