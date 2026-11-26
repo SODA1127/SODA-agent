@@ -861,8 +861,11 @@ export class MockCmux {
       if (!this.opts.noCatalog) cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
       rec.subs.add(sub)
       // Like the runner: no `since` → the last 200 lines only; older ones come with history().
+      // Like the hub: the newest tasks snapshot goes along whatever `since` is.
       const from = since > 0 ? since : Math.max(0, rec.nextSeq - MOCK_BACKLOG_LINES)
-      const events = rec.events.filter((e) => e.seq > from)
+      const tasks = rec.events.findLast((e) => e.kind === 'tasks')
+      const events = rec.events.filter((e) => e.seq > from && e.kind !== 'tasks')
+      if (tasks) events.push(tasks)
       if (events.length) cb({ type: 'events', events: structuredClone(events) })
     }, this.opts.latency)
     return () => {
@@ -881,7 +884,7 @@ export class MockCmux {
       }
       const last = Math.min(beforeSeq - 1, rec.nextSeq)
       const first = Math.max(1, last - Math.min(limit, 200) + 1)
-      const events = rec.events.filter((e) => e.seq >= first && e.seq <= last)
+      const events = rec.events.filter((e) => e.seq >= first && e.seq <= last && e.kind !== 'tasks') // history, not state
       cb({ type: 'history', events: structuredClone(events), fromSeq: first, toSeq: last, hasMore: first > 1, final: true })
     }, Math.max(this.opts.latency, 350 / this.opts.speed))
   }

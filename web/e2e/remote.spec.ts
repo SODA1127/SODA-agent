@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { assertNoHorizontalOverflow, assertNoPageOverflow, isMobile, shot } from './helpers'
+import { AUTH as AUTH_URL } from './ports'
 
 // Mock remote control (see src/api/mock/cmux.ts): any 6 digits pass the step-up once, 000000 is wrong.
 const CMUX_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01' // soda-agent 하네스, the mock ask's session
@@ -244,7 +245,7 @@ test.describe('dark theme (remote control)', () => {
 })
 
 test.describe('HttpApi step-up round trip (production build, stubbed Worker)', () => {
-  const AUTH = 'http://localhost:4174'
+  const AUTH = AUTH_URL
   const sid = '30e0516d-0000-4000-8000-0000000000aa'
 
   test('401 stepup_required → code → retry succeeds', async ({ page }) => {

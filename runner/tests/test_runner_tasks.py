@@ -208,3 +208,26 @@ def test_sidechain_lines_are_ignored():
         o["isSidechain"] = True
     feed(t, lines)
     assert t.snapshot(now(1)) == []
+
+
+def test_subscription_resends_the_snapshot_every_30_s_while_tasks_show():
+    """Snapshots are state: a viewer that missed one (or saw a stale elapsed/stale state) gets it again."""
+    from sodarun.client import TASKS_RESEND_SECONDS, Subscription
+
+    sub = Subscription("s", None)
+    feed(sub.tasks, bg_agent("toolu_a1", "a0000000000000001", "Long one", minutes=-1))
+    wall = now(1)
+    assert sub.due_tasks(10, 100.0, force=True, wall=wall)["items"][0]["status"] == "running"
+    assert sub.due_tasks(10, 110.0, wall=wall) is None  # nothing changed, not due yet
+    again = sub.due_tasks(10, 100.0 + TASKS_RESEND_SECONDS, wall=wall)
+    assert again is not None and again["seq"] == 10 and again["items"][0]["id"] == "toolu_a1"
+    feed(sub.tasks, [queued(note("a0000000000000001", "toolu_a1", "completed", 'Agent "Long one" finished'), -0.5)])
+    assert sub.due_tasks(11, 135.0, wall=wall)["items"][0]["status"] == "completed"  # a change goes out at once
+
+
+def test_subscription_stays_quiet_with_no_tasks():
+    from sodarun.client import TASKS_RESEND_SECONDS, Subscription
+
+    sub = Subscription("s", None)
+    assert sub.due_tasks(3, 0.0, force=True) == {"seq": 3, "sub": TASKS_SUB, "kind": "tasks", "items": []}
+    assert sub.due_tasks(3, TASKS_RESEND_SECONDS * 3) is None

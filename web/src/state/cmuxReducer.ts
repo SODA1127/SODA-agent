@@ -25,7 +25,7 @@ export interface CmuxChatState {
   seen: Record<string, true>
   /** cmux message ids already shown. The same message can repeat in later lines; it shows once. */
   cmuxIds: Record<string, true>
-  /** Newest background tasks snapshot (the `tasks` event with the highest seq, sub). */
+  /** Background tasks: the last `tasks` snapshot received. State, not history: never deduped by seq. */
   tasks?: { seq: number; sub: number; items: CmuxTask[] }
   /** First transcript line loaded with older history (lines before it are not loaded yet). */
   historyFrom?: number
@@ -68,7 +68,9 @@ export function applyCmux(state: CmuxChatState, msg: CmuxAction): CmuxChatState 
     case 'history': {
       // Older lines are prepended (sorted by seq, duplicates dropped); they never move lastSeq.
       const lastSeq = state.lastSeq
-      const merged = msg.events.length ? applyEvents(state, msg.events) : state
+      // A tasks snapshot is current state: an old page never carries one that counts.
+      const older = msg.events.filter((e) => e.kind !== 'tasks')
+      const merged = older.length ? applyEvents(state, older) : state
       const next: CmuxChatState = { ...merged, lastSeq: lastSeq || merged.lastSeq }
       if (!msg.final) return next
       if (msg.error) return { ...next, historyLoading: false, historyError: msg.error }
@@ -93,7 +95,11 @@ export function applyCmux(state: CmuxChatState, msg: CmuxAction): CmuxChatState 
   }
 }
 
-function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
+function applyEvents(state: CmuxChatState, allEvents: CmuxEvent[]): CmuxChatState {
+  // Each snapshot replaces the last one, even with the same or an older seq (re-sent state).
+  const snap = allEvents.findLast((e) => e.kind === 'tasks')
+  if (snap) state = { ...state, tasks: { seq: snap.seq, sub: snap.sub, items: snap.items } }
+  const events = snap ? allEvents.filter((e) => e.kind !== 'tasks') : allEvents
   const fresh = events.filter((e) => !state.seen[keyOf(e)])
   if (fresh.length === 0) return state
   const seen = { ...state.seen }
@@ -101,7 +107,6 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
   const items = [...state.items]
   let cmuxIds = state.cmuxIds
   let lastSeq = state.lastSeq
-  let tasks = state.tasks
   let unordered = false
   for (const e of [...fresh].sort(before)) {
     const key = keyOf(e)
@@ -111,7 +116,7 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     const last = items[items.length - 1]
     let item: ChatItem | undefined
     if (e.kind === 'tasks') {
-      if (!tasks || before(tasks, e) < 0) tasks = { seq: e.seq, sub: e.sub, items: e.items }
+      continue // handled above
     } else if (e.kind === 'message') {
       if (e.via === 'cmux' && e.messageId) {
         const id = e.messageId.toLowerCase()
@@ -141,5 +146,5 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     }
   }
   if (unordered) items.sort(before)
-  return { ...state, items, tools, seen, cmuxIds, lastSeq, tasks, unavailable: undefined }
+  return { ...state, items, tools, seen, cmuxIds, lastSeq, unavailable: undefined }
 }

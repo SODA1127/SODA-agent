@@ -44,3 +44,19 @@ test('no panel on a session without background tasks', async ({ page }) => {
   await expect(page.getByTestId('bubble-assistant').first()).toBeVisible()
   await expect(page.getByTestId('tasks-panel')).toHaveCount(0)
 })
+
+test('panel still shows when the stream starts past the snapshot (since > its seq)', async ({ page }) => {
+  // A message sent before a reload makes the chat stream start at its seq, here past every mock line.
+  await page.addInitScript((sid) => {
+    const pending = [{ localId: 'p1', text: '대기 중인 메시지', createdAt: Date.now(), status: 'queued', messageId: 'm-1', afterSeq: 9000 }]
+    sessionStorage.setItem('soda.cmux.pending.v1', JSON.stringify({ [sid]: pending }))
+  }, CMUX_LIVE)
+  await page.goto(`/cmux/${CMUX_LIVE}?speed=0.25`)
+  await expect(page.getByTestId('bubble-pending')).toBeVisible()
+  await expect(page.getByTestId('tasks-panel')).toContainText('백그라운드 작업 3개 실행 중')
+  // Leave and come back: a new stream, again from since=9000.
+  await page.goto('/cmux')
+  await page.goto(`/cmux/${CMUX_LIVE}?speed=0.25`)
+  await expect(page.getByTestId('tasks-panel')).toContainText('백그라운드 작업 3개 실행 중')
+})
+

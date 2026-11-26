@@ -33,15 +33,15 @@ describe('EventBuffer', () => {
     expect(small.info().lastSeq).toBe(50)
   })
 
-  it('keeps the newest tasks snapshot after the trim drops it', () => {
+  it('holds the tasks snapshot as state, outside the history and its trim', () => {
     const b = new EventBuffer(3)
-    b.merge([msg(1), tasks(1), tasks(0, [])]) // an older snapshot never wins
+    expect(b.merge([msg(1), tasks(1)]).map((e) => e.kind)).toEqual(['message']) // not history
     b.merge([msg(2), msg(3), msg(4)])
-    expect(b.info()).toMatchObject({ size: 3, firstSeq: 2 })
-    expect(b.since(0).map((e) => `${e.seq}.${e.sub}`)).toEqual(['1.1000', '2.0', '3.0', '4.0'])
-    expect(b.since(1).map((e) => e.seq)).toEqual([2, 3, 4]) // the viewer already has it
+    expect(b.since(0).map((e) => e.seq)).toEqual([2, 3, 4])
+    expect(b.tasks).toBeUndefined() // the hub keeps the last one
+    b.tasks = tasks(1)
     b.clear()
-    expect(b.since(0)).toEqual([])
+    expect(b.tasks).toBeUndefined()
   })
 
   it('clear drops everything including primed', () => {
@@ -329,18 +329,25 @@ describe('RunnerHub', () => {
     expect(a.messages().slice(-2)).toEqual([{ type: 'reset' }, { type: 'events', events: [msg(1, 0, 'new file')] }])
   })
 
-  it('forwards tasks snapshots and serves the newest one to a later viewer', async () => {
+  it('forwards every tasks snapshot, even one with the same seq', async () => {
     const runner = await connectRunner()
     const a = view()
     await hub.webSocketMessage(asWs(runner), transcript([msg(1), tasks(1)], { backlog: true }))
-    await hub.webSocketMessage(asWs(runner), transcript([msg(2), tasks(2, [{ ...TASK, status: 'completed', endedAt: '2026-11-26T09:01:00Z' }])]))
-    expect(a.messages().slice(1).map((m) => (m.events as CmuxEvent[]).map((e) => e.kind))).toEqual([
-      ['message', 'tasks'],
-      ['message', 'tasks'],
-    ])
-    const b = view()
-    const served = b.messages()[1].events as CmuxEvent[]
-    expect(served.filter((e) => e.kind === 'tasks').map((e) => e.seq)).toEqual([1, 2])
+    // A re-sent snapshot (runner resubscribe or its 30 s refresh) keeps the seq but not the content.
+    const done = tasks(1, [{ ...TASK, status: 'completed', endedAt: '2026-11-26T09:01:00Z' }])
+    await hub.webSocketMessage(asWs(runner), transcript([done]))
+    const got = a.messages().slice(1).flatMap((m) => m.events as CmuxEvent[]).filter((e) => e.kind === 'tasks')
+    expect(got).toEqual([tasks(1), done])
+  })
+
+  it('a viewer joining with since past the snapshot still gets it (no new subscribe)', async () => {
+    const runner = await connectRunner()
+    view()
+    await hub.webSocketMessage(asWs(runner), transcript([msg(1), msg(2), tasks(2)], { backlog: true }))
+    const sent = runner.messages().length
+    const late = view(SID, 2) // e.g. reconnect with since=lastSeq, or a second device
+    expect(runner.messages()).toHaveLength(sent) // served by the hub alone
+    expect(late.messages().slice(1)).toEqual([{ type: 'events', events: [tasks(2)] }])
   })
 
   it('a late viewer resumes from since', async () => {
