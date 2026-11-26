@@ -7,7 +7,7 @@ import { ArrowDownIcon, EyeIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
-import { AliveBadge, cwdName, RunnerOfflineBanner } from './CmuxSessionList'
+import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
 
 /** Distance from the bottom (px) that still counts as "following". */
 const FOLLOW_SLACK = 80
@@ -73,11 +73,12 @@ export function CmuxChat({
     if (following.current) setUnseen(0)
   }
 
-  const name = session ? cwdName(session.cwd) : sessionId.slice(0, 8)
+  const name = session ? sessionTitle(session) : sessionId.slice(0, 8)
   return (
     <div className="flex h-[calc(100dvh-var(--banner-h,0px))] min-h-0 flex-col" data-testid="cmux-chat">
       <ScreenHeader
         title={name}
+        titleLines={2}
         subtitle={session && <span className="font-mono text-[12px]">{session.cwd}</span>}
         back={back}
         right={session && <AliveBadge session={session} />}

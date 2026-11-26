@@ -19,12 +19,14 @@ const a = (text: string, delay = 1400): Line => ({ body: { kind: 'message', role
 const call = (id: string, name: string, input: string, delay = 900): Line => ({ body: { kind: 'tool_call', id, name, input }, delay })
 const res = (id: string, text: string, ok = true, delay = 1100): Line => ({ body: { kind: 'tool_result', id, ok, text }, delay })
 
+const HARNESS_TITLE = 'soda-agent 하네스 (block/buzz 참고)'
+
 export const MOCK_CMUX_IDS = {
   live: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01',
   web: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02',
   api: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b03',
   ended: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b04',
-  home: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b05',
+  home: 'a41d9e02-6c2f-4d8e-8b53-1e2f3a4b5c06',
 } as const
 
 const HISTORY: Record<string, Line[]> = {
@@ -118,18 +120,30 @@ export class MockCmux {
     this.opts = opts
     this.runnerOnline = opts.runnerOnline ?? true
     const now = opts.now()
-    const seeds: [string, string, number, boolean, string?][] = [
-      [MOCK_CMUX_IDS.live, '/Users/me/projects/SODA-agent', 0.2, true, 'running'],
-      [MOCK_CMUX_IDS.web, '/Users/me/projects/briefing-web', 14, true, 'idle'],
-      [MOCK_CMUX_IDS.api, '/Users/me/work/users-api', 95, true, 'idle'],
-      [MOCK_CMUX_IDS.ended, '/Users/me/work/infra/deploy-scripts-with-a-rather-long-directory-name', 60 * 26, false],
-      [MOCK_CMUX_IDS.home, '/Users/me', 60 * 50, false],
+    // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
+    const seeds: [string, string, number, boolean, string | undefined, string, string][] = [
+      [MOCK_CMUX_IDS.live, '/Users/me/projects/SODA-agent', 0.2, true, 'running', HARNESS_TITLE, 'workspace:3'],
+      [MOCK_CMUX_IDS.web, '/Users/me/projects/briefing-web', 14, true, 'idle', '브리핑 웹 다크 모드 테두리', 'workspace:5'],
+      [MOCK_CMUX_IDS.api, '/Users/me/work/users-api', 95, true, 'idle', 'users-api 정렬 테스트 가끔 실패', 'workspace:6'],
+      [
+        MOCK_CMUX_IDS.ended,
+        '/Users/me/work/infra/deploy-scripts-with-a-rather-long-directory-name',
+        60 * 26,
+        false,
+        undefined,
+        '배포 스크립트에 롤백 단계 넣기 — 스테이징에서 먼저 확인하고 프로덕션으로 넘기는 순서까지 정리',
+        'workspace:9',
+      ],
+      // An older session in the same workspace as `live`: same title, told apart in the list.
+      [MOCK_CMUX_IDS.home, '/Users/me/projects/SODA-agent', 60 * 50, false, undefined, HARNESS_TITLE, 'workspace:3'],
     ]
-    for (const [id, cwd, minsAgo, alive, status] of seeds) {
+    for (const [id, cwd, minsAgo, alive, status, title, workspaceRef] of seeds) {
       const rec: SessionRecord = {
         session: {
           id,
           agent: 'claude',
+          title,
+          workspaceRef,
           cwd,
           updated: new Date(now - minsAgo * 60_000).toISOString(),
           pidExists: alive,

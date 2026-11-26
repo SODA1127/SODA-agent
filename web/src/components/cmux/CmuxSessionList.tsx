@@ -9,6 +9,40 @@ export function cwdName(cwd: string): string {
   return parts[parts.length - 1] ?? (cwd || '(알 수 없음)')
 }
 
+/** Heading of a session: the cmux workspace title, else the cwd basename. */
+export function sessionTitle(s: Pick<CmuxSession, 'title' | 'cwd'>): string {
+  return s.title?.trim() || cwdName(s.cwd)
+}
+
+/**
+ * Tells sessions with the same title apart (several sessions can share one workspace).
+ * A unique title gets no suffix. Among repeats, the only live one keeps the plain title,
+ * several live ones get a short id, and ended ones get "이전 세션" plus the short id.
+ */
+export function titleSuffixes(sessions: CmuxSession[]): Map<string, string> {
+  const groups = new Map<string, CmuxSession[]>()
+  for (const s of sessions) {
+    const t = sessionTitle(s)
+    groups.set(t, [...(groups.get(t) ?? []), s])
+  }
+  const out = new Map<string, string>()
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const live = group.filter((s) => s.pidExists).length
+    for (const s of group) {
+      const short = s.id.slice(0, 6)
+      if (!s.pidExists) out.set(s.id, `이전 세션 · ${short}`)
+      else if (live > 1) out.set(s.id, short)
+    }
+  }
+  return out
+}
+
+/** Live sessions first, then newest activity first. */
+export function sortSessions(sessions: CmuxSession[]): CmuxSession[] {
+  return [...sessions].sort((a, b) => Number(b.pidExists) - Number(a.pidExists) || b.updated.localeCompare(a.updated))
+}
+
 type Alive = 'working' | 'idle' | 'ended'
 
 export function aliveOf(s: CmuxSession): Alive {
@@ -57,10 +91,12 @@ export function RunnerOfflineBanner({ lastSeen, className }: { lastSeen: string 
 
 export function CmuxSessionList({ sessions, selectedId }: { sessions: CmuxSession[]; selectedId?: string }) {
   const now = useNow(30_000)
+  const suffixes = titleSuffixes(sessions)
   return (
     <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface" data-testid="cmux-list">
-      {sessions.map((s) => {
+      {sortSessions(sessions).map((s) => {
         const selected = s.id === selectedId
+        const suffix = suffixes.get(s.id)
         return (
           <li key={s.id}>
             <Link
@@ -74,10 +110,19 @@ export function CmuxSessionList({ sessions, selectedId }: { sessions: CmuxSessio
             >
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-[15px] font-semibold">{cwdName(s.cwd)}</span>
+                  <span className="min-w-0 truncate text-[15px] font-semibold" data-testid="cmux-title" title={sessionTitle(s)}>
+                    {sessionTitle(s)}
+                  </span>
+                  {suffix && (
+                    <span className="shrink-0 font-mono text-[11.5px] text-muted" data-testid="cmux-title-suffix">
+                      · {suffix}
+                    </span>
+                  )}
                   <AliveBadge session={s} />
                 </div>
-                <p className="mt-0.5 font-mono text-[11.5px] leading-snug text-faint wrap-anywhere">{s.cwd}</p>
+                <p className="mt-0.5 truncate font-mono text-[11.5px] leading-snug text-faint" title={s.cwd}>
+                  {s.cwd}
+                </p>
               </div>
               <time dateTime={s.updated} className="shrink-0 pt-0.5 text-xs text-muted tabular-nums" title={s.updated}>
                 {s.updated ? relativeTime(s.updated, now) : '—'}

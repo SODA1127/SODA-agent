@@ -16,8 +16,11 @@ describe('CmuxScreen', () => {
     api = new MockApi({ latency: 0, autoStart: false })
     renderWithApp(<CmuxScreen />, { api, route: '/cmux', path: '/cmux' })
     const rows = await screen.findAllByTestId('cmux-row')
-    expect(rows[0]).toHaveTextContent('SODA-agent')
+    expect(within(rows[0]).getByTestId('cmux-title')).toHaveTextContent('soda-agent 하네스 (block/buzz 참고)')
     expect(rows[0]).toHaveTextContent('/Users/me/projects/SODA-agent')
+    // Same workspace title twice: the live one stays plain, the ended one is marked.
+    expect(within(rows[0]).queryByTestId('cmux-title-suffix')).toBeNull()
+    expect(within(rows[rows.length - 1]).getByTestId('cmux-title-suffix')).toHaveTextContent('이전 세션 · a41d9e')
     expect(within(rows[0]).getByTestId('alive-badge')).toHaveAttribute('data-alive', 'working')
     expect(within(rows[rows.length - 1]).getByTestId('alive-badge')).toHaveAttribute('data-alive', 'ended')
     expect(rows[1]).toHaveTextContent('14분 전')

@@ -126,6 +126,10 @@ export interface CmuxSession {
   pidExists: boolean
   /** cmux runtime status, e.g. `running` or `idle`. */
   status?: string
+  /** cmux workspace title (custom title first), else the cwd basename. */
+  title?: string
+  /** Short workspace handle, e.g. `workspace:7`. */
+  workspaceRef?: string
 }
 
 export interface CmuxSessionList {

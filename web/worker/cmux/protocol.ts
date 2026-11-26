@@ -26,6 +26,10 @@ export interface CmuxSessionItem {
   updated: string
   pidExists: boolean
   status?: string
+  /** cmux workspace title (custom title first), else the cwd basename. Redacted on the Mac. */
+  title?: string
+  /** Short workspace handle, e.g. `workspace:7`. */
+  workspaceRef?: string
 }
 
 export interface CmuxSessionList {
@@ -93,6 +97,8 @@ function toSession(v: unknown): CmuxSessionItem | null {
   if (typeof v.activeWorkspace === 'boolean') item.activeWorkspace = v.activeWorkspace
   if (typeof v.activeSurface === 'boolean') item.activeSurface = v.activeSurface
   if (isStr(v.status)) item.status = v.status.slice(0, 32)
+  if (isStr(v.title) && v.title.trim()) item.title = v.title.slice(0, 200)
+  if (isStr(v.workspaceRef) && /^workspace:\d{1,20}$/.test(v.workspaceRef)) item.workspaceRef = v.workspaceRef
   return item
 }
 

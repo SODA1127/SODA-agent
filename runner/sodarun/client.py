@@ -22,7 +22,7 @@ from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, load_config
 from .protocol import (
     MAX_FRAME_BYTES, PING, hello, parse_hub_message, sessions_frame, transcript_frames, unavailable,
 )
-from .sessions import SessionItem, list_sessions, resolve_cmux
+from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
 from .transcript import find_transcript, map_raw_line
 
@@ -55,6 +55,7 @@ class Runner:
     config: RunnerConfig
     projects_dir: Path | None = None
     sessions: list[SessionItem] | None = None
+    workspaces: dict[str, Any] | None = None  # last good `cmux workspace list` (titles only)
     subs: dict[str, Subscription] = field(default_factory=dict)
     ws: Any = None
     last_pong: float = 0.0
@@ -69,6 +70,11 @@ class Runner:
                 log.warning("cmux not found (set CMUX_BIN); retrying")
             else:
                 items = await list_sessions(cmux)
+                if items is not None:
+                    workspaces = await list_workspaces(cmux)
+                    if workspaces is not None:
+                        self.workspaces = workspaces
+                    items = join_titles(items, self.workspaces)
                 if items is not None and items != self.sessions:
                     self.sessions = items
                     log.info("sessions changed: %d", len(items))

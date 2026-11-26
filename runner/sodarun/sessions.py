@@ -37,6 +37,8 @@ class SessionItem(TypedDict, total=False):
     updated: str
     pidExists: bool
     status: str
+    title: str
+    workspaceRef: str
 
 
 def resolve_cmux() -> str | None:
@@ -148,6 +150,120 @@ def parse_sessions(text: str) -> list[SessionItem]:
         except ValueError:
             log.warning("cmux sessions JSON did not parse; trying the text form")
     return parse_sessions_text(text)
+
+
+# ---- workspace titles --------------------------------------------------------
+
+MAX_TITLE_CHARS = 200
+_WS_REF_RE = re.compile(r"^workspace:[0-9]{1,20}$")
+
+
+class WorkspaceInfo(TypedDict):
+    title: str
+    ref: str
+
+
+def parse_workspaces_json(text: str) -> dict[str, WorkspaceInfo]:
+    """``cmux workspace list --json`` → ``{workspace id: {title, ref}}``.
+
+    Only the title and the ref are kept. ``description``,
+    ``latest_conversation_message`` and ``latest_submitted_message`` are private
+    and large: they never leave this function.
+    """
+    data = json.loads(text)
+    rows = data.get("workspaces", []) if isinstance(data, dict) else data
+    out: dict[str, WorkspaceInfo] = {}
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        wid = r.get("id")
+        if not isinstance(wid, str) or not wid or len(wid) > 64:
+            continue
+        custom = r.get("custom_title")
+        if r.get("has_custom_title") is True and isinstance(custom, str) and custom.strip():
+            title = custom
+        else:
+            title = r.get("title") if isinstance(r.get("title"), str) else ""
+        title = " ".join(redact_secrets(title).split())[:MAX_TITLE_CHARS]
+        ref = r.get("ref") if isinstance(r.get("ref"), str) and _WS_REF_RE.match(r["ref"]) else ""
+        out[wid] = {"title": title, "ref": ref}
+    return out
+
+
+def parse_window_ids(text: str) -> list[str]:
+    """``cmux list-windows --json`` → window ids."""
+    data = json.loads(text)
+    rows = data.get("windows", []) if isinstance(data, dict) else data
+    ids = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("id"), str) and 0 < len(r["id"]) <= 64:
+            ids.append(r["id"])
+    return ids
+
+
+def cwd_basename(cwd: str) -> str:
+    parts = [p for p in cwd.split("/") if p]
+    return parts[-1] if parts else (cwd or "")
+
+
+def join_titles(items: list[SessionItem], workspaces: dict[str, WorkspaceInfo] | None) -> list[SessionItem]:
+    """Adds ``title`` (workspace title, else cwd basename) and ``workspaceRef`` to each item.
+
+    Returns new dicts; the input list is not changed.
+    """
+    out: list[SessionItem] = []
+    for it in items:
+        item: SessionItem = dict(it)  # type: ignore[assignment]
+        ws = (workspaces or {}).get(it.get("workspace", ""))
+        title = ws["title"] if ws and ws["title"] else cwd_basename(it.get("cwd", ""))
+        item["title"] = title[:MAX_TITLE_CHARS]
+        if ws and ws["ref"]:
+            item["workspaceRef"] = ws["ref"]
+        out.append(item)
+    return out
+
+
+async def _run_json(cmux: str, args: tuple[str, ...], timeout: float) -> str | None:
+    env = {**os.environ, "CMUX_QUIET": "1"}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            cmux, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env,
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    return out.decode("utf-8", errors="replace") if proc.returncode == 0 else None
+
+
+async def list_workspaces(cmux: str, timeout: float = 10.0) -> dict[str, WorkspaceInfo] | None:
+    """Workspaces of every window (``workspace list`` is per window). ``None`` when cmux fails."""
+    windows: list[str] = []
+    text = await _run_json(cmux, ("list-windows", "--json"), timeout)
+    if text is not None:
+        try:
+            windows = parse_window_ids(text)
+        except ValueError:
+            windows = []
+    targets: list[tuple[str, ...]] = (
+        [("workspace", "list", "--window", w, "--json") for w in windows] or [("workspace", "list", "--json")]
+    )
+    merged: dict[str, WorkspaceInfo] = {}
+    ok = False
+    for args in targets:
+        text = await _run_json(cmux, args, timeout)
+        if text is None:
+            continue
+        try:
+            merged.update(parse_workspaces_json(text))
+            ok = True
+        except ValueError:
+            log.debug("cmux workspace list JSON did not parse")
+    return merged if ok else None
 
 
 async def list_sessions(cmux: str, timeout: float = 10.0) -> list[SessionItem] | None:

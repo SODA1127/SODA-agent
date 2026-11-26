@@ -109,6 +109,14 @@ describe('protocol', () => {
     expect(parseRunnerMessage('nope')).toBeNull()
     const s = parseRunnerMessage(JSON.stringify({ type: 'sessions', items: [{ id: SID, cwd: '/x', updated: 'u', pidExists: true, extra: 1 }, { id: 'bad' }] }))
     expect(s).toEqual({ type: 'sessions', items: [{ id: SID, agent: 'claude', cwd: '/x', updated: 'u', pidExists: true }] })
+    const titled = parseRunnerMessage(
+      JSON.stringify({
+        type: 'sessions',
+        items: [{ id: SID, cwd: '/x', updated: 'u', pidExists: true, title: '하네스 작업', workspaceRef: 'workspace:7' }, { id: SID2, title: '', workspaceRef: '../x' }],
+      }),
+    )
+    expect(titled).toMatchObject({ items: [{ title: '하네스 작업', workspaceRef: 'workspace:7' }, { id: SID2 }] })
+    if (titled?.type === 'sessions') expect(titled.items[1]).not.toHaveProperty('title')
   })
 
   it('eventFrames splits large batches below the frame limit', () => {
