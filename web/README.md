@@ -144,6 +144,9 @@ console ──cookie──▶ Worker ──▶ DO RunnerHub ("default") ◀─�
 - Background tasks panel: the runner follows background `Agent`/`Bash`/`Workflow` launches and their
   `<task-notification>` lines over the whole transcript (`runner/sodarun/tasks.py`) and sends a `tasks` snapshot
   event with every subscribe answer and on each change. Only the redacted description (≤ 120 chars) is sent.
+- Subagent chats: a subagent row in the tasks panel (or an Agent tool card) opens `/cmux/<id>/agent/<agentId>`,
+  a view-only stream of `<id>.agent.<agentId>`. The runner reads only `<session>/subagents/agent-<hex>.jsonl` next to
+  the parent transcript (realpath, no symlinks, `runner/sodarun/subagents.py`); write commands never take that id.
 
 ### Install the runner on the Mac
 

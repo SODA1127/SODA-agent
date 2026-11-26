@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { CONSOLE_SENDER, type CmuxSession, type CmuxWorkspace, type RemoteState } from '../../api/types'
 import { clockTime, cx, relativeTime } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
@@ -25,6 +25,7 @@ import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
 import { Composer } from './Composer'
+import { SubagentFooter, SubagentStatusBadge, SubagentSubtitle, subagentPath, useSubagentInfo, type SubagentRef } from './subagent'
 import { TasksPanel } from './TasksPanel'
 import { TerminalScreenCard } from './slash/TerminalScreenCard'
 import { TrustCard } from './TrustCard'
@@ -67,8 +68,12 @@ export function CmuxChat({
   remote,
   listRunnerOnline,
   workspace,
+  subagent,
 }: {
+  /** A session id, or a subagent stream id (`<id>.agent.<agentId>`, with `subagent` set). */
   sessionId: string
+  /** View-only chat of a subagent transcript: parent header link, no composer, no tasks panel. */
+  subagent?: SubagentRef
   session?: CmuxSession
   /** The cmux workspace this session runs in (title, other sessions). */
   workspace?: CmuxWorkspace
@@ -216,15 +221,19 @@ export function CmuxChat({
   const name = workspace?.title || (session ? sessionTitle(session) : sessionId.slice(0, 8))
   return (
     <div data-kb-fit className="flex h-[calc(100dvh-var(--banner-h,0px))] min-h-0 flex-col bg-bg" data-testid="cmux-chat">
-      <ScreenHeader
-        title={name}
-        titleLines={2}
-        subtitle={session && <span className="font-mono text-[12px]">{session.cwd}</span>}
-        back={back}
-        right={session && <AliveBadge session={session} />}
-        inner={back ? undefined : 'px-2 lg:mx-auto lg:max-w-3xl lg:px-8'}
-      />
-      {workspace && workspace.sessions.length > 1 && <SessionSwitcher workspace={workspace} current={sessionId} />}
+      {subagent ? (
+        <SubagentHeader subagent={subagent} />
+      ) : (
+        <ScreenHeader
+          title={name}
+          titleLines={2}
+          subtitle={session && <span className="font-mono text-[12px]">{session.cwd}</span>}
+          back={back}
+          right={session && <AliveBadge session={session} />}
+          inner={back ? undefined : 'px-2 lg:mx-auto lg:max-w-3xl lg:px-8'}
+        />
+      )}
+      {!subagent && workspace && workspace.sessions.length > 1 && <SessionSwitcher workspace={workspace} current={sessionId} />}
       {(reconnecting || state.runnerOnline === false) && (
         <div className="border-b border-border bg-bg">
           <div className="mx-auto max-w-3xl space-y-2 px-4 py-2.5 lg:px-8">
@@ -257,7 +266,7 @@ export function CmuxChat({
           data-testid="cmux-scroll"
         >
           <div ref={content} className="mx-auto max-w-3xl space-y-3 px-4 py-4 lg:px-8 lg:py-6">
-            {session?.status === 'needs_trust' ? (
+            {!subagent && session?.status === 'needs_trust' ? (
               <TrustCard session={session} back={back ?? '/cmux'} />
             ) : (
               <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} onDismiss={dismiss} />
@@ -280,13 +289,34 @@ export function CmuxChat({
           </button>
         )}
       </div>
-      <TasksPanel tasks={state.tasks?.items} />
-      <Composer
-        sessionId={sessionId}
-        catalog={state.catalog}
-        blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
-      />
+      {subagent ? (
+        <SubagentFooter />
+      ) : (
+        <>
+          <TasksPanel tasks={state.tasks?.items} sessionId={sessionId} />
+          <Composer
+            sessionId={sessionId}
+            catalog={state.catalog}
+            blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
+          />
+        </>
+      )}
     </div>
+  )
+}
+
+/** Header of a subagent view: its description, a 서브에이전트 chip, its state, and back to the parent chat. */
+function SubagentHeader({ subagent }: { subagent: SubagentRef }) {
+  const info = useSubagentInfo(subagent)
+  return (
+    <ScreenHeader
+      title={<span data-testid="subagent-title">{info.description ?? '서브에이전트'}</span>}
+      titleLines={2}
+      subtitle={<SubagentSubtitle info={info} agentId={subagent.agentId} />}
+      back={`/cmux/${subagent.parentId}`}
+      right={<SubagentStatusBadge status={info.status} />}
+      inner="px-2 lg:mx-auto lg:max-w-3xl lg:px-8"
+    />
   )
 }
 
@@ -405,9 +435,20 @@ function HistoryTop({ state, onLoad }: { state: CmuxChatState; onLoad: () => voi
 function Item({ item, state, sessionId }: { item: ChatItem; state: CmuxChatState; sessionId: string }) {
   if (item.kind === 'tool') {
     const call = state.tools[item.callId]
+    // An Agent call whose result named the subagent: its own chat opens from here (not inside a subagent view).
+    const agentId = sessionId.includes('.agent.') ? undefined : state.agents?.[item.callId]
     return call ? (
       <div className="lg:mr-12">
         <ToolCallCard call={call} />
+        {agentId && (
+          <Link
+            to={subagentPath(sessionId, agentId)}
+            data-testid="open-subagent"
+            className="mt-1 inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-[13px] font-medium text-accent hover:bg-accent-soft lg:min-h-8"
+          >
+            서브에이전트 대화 보기 →
+          </Link>
+        )}
       </div>
     ) : null
   }

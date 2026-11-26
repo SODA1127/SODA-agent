@@ -37,6 +37,7 @@ from .remote import AuditLog, remote_disabled
 from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
 from .tasks import TaskTracker
+from .subagents import split_stream_id, subagent_transcript
 from .transcript import find_transcript, map_raw_line
 
 log = logging.getLogger("soda-runner")
@@ -53,11 +54,21 @@ CATALOG_RESEND_SECONDS = 60.0
 TASKS_RESEND_SECONDS = 30.0
 
 
-def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
+def map_lines(lines: list[tuple[int, bytes]], sidechain: bool = False) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for seq, raw in lines:
-        events.extend(map_raw_line(seq, raw))
+        events.extend(map_raw_line(seq, raw, sidechain=sidechain))
     return events
+
+
+def is_sub(stream_id: str) -> bool:
+    """A subagent sub-session (``<sessionId>.agent.<agentId>``): view-only, sidechain lines."""
+    parts = split_stream_id(stream_id)
+    return parts is not None and parts[1] is not None
+
+
+def map_sidechain_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
+    return map_lines(lines, sidechain=True)
 
 
 @dataclass
@@ -325,13 +336,14 @@ class Runner:
         """An older page of a session's transcript, for the console that asked (never live frames)."""
         sid, req, before = msg["sessionId"], msg["reqId"], msg["beforeSeq"]
         started = time.monotonic()
-        path = await asyncio.to_thread(find_transcript, sid, self.projects_dir) if self.known(sid) else None
+        path = await asyncio.to_thread(self.transcript_of, sid) if self.known(sid) else None
         if path is None:
             log.info("history %s before=%d: no transcript", sid, before)
             frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="no_transcript")
         else:
             try:
-                page = await asyncio.to_thread(history_page, path, before, msg["limit"], map_lines)
+                mapper = map_sidechain_lines if is_sub(sid) else map_lines
+                page = await asyncio.to_thread(history_page, path, before, msg["limit"], mapper)
                 frames = history_frames(sid, req, page.events, from_seq=page.from_seq, to_seq=page.to_seq,
                                         has_more=page.has_more)
                 log.info("history %s before=%d → lines %d-%d, %d events, %d frames, %d bytes, more=%s, %.0f ms",
@@ -378,7 +390,19 @@ class Runner:
     # ---- transcripts -------------------------------------------------------
 
     def known(self, session_id: str) -> bool:
-        return any(it.get("id") == session_id for it in self.sessions_for_hub())
+        """A listed session, or a sub-session (``<id>.agent.<agentId>``) of one."""
+        parts = split_stream_id(session_id)
+        return parts is not None and any(it.get("id") == parts[0] for it in self.sessions_for_hub())
+
+    def transcript_of(self, session_id: str) -> Path | None:
+        """The JSONL of a session, or of a subagent inside its parent's ``subagents/`` folder."""
+        parts = split_stream_id(session_id)
+        if parts is None:
+            return None
+        parent = find_transcript(parts[0], self.projects_dir)
+        if parent is None or parts[1] is None:
+            return parent
+        return subagent_transcript(parent, parts[1])
 
     def starting(self, session_id: str) -> bool:
         return bool(self.control and session_id in self.control.started)
@@ -390,7 +414,8 @@ class Runner:
         sub = Subscription(session_id, since)
         self.subs[session_id] = sub  # a repeated subscribe restarts with the new since
         log.info("subscribed %s since=%s", session_id, since)
-        await self.send_catalog(session_id)
+        if not is_sub(session_id):  # a sub-session is view-only: no slash menu
+            await self.send_catalog(session_id)
         await self.start(sub)
 
     async def send_catalog(self, session_id: str, *, fresh: bool = False) -> None:
@@ -405,7 +430,7 @@ class Runner:
         await self.send(catalog_frame(session_id, items))
 
     async def start(self, sub: Subscription) -> None:
-        path = await asyncio.to_thread(find_transcript, sub.session_id, self.projects_dir)
+        path = await asyncio.to_thread(self.transcript_of, sub.session_id)
         if path is None:
             if not sub.told_missing:
                 sub.told_missing = True
@@ -417,7 +442,7 @@ class Runner:
         def read() -> tuple[bool, list[dict[str, Any]], int]:
             reset, lines = tail.backlog(sub.since)
             # Every subscribe gets the current task snapshot, whatever window the backlog covers.
-            events = map_lines(lines) + [sub.due_tasks(tail.lines, time.monotonic(), force=True)]
+            events = map_lines(lines, is_sub(sub.session_id)) + [sub.due_tasks(tail.lines, time.monotonic(), force=True)]
             return reset, events, tail.lines
 
         reset, events, cursor = await asyncio.to_thread(read)
@@ -433,7 +458,8 @@ class Runner:
         while True:
             await asyncio.sleep(CATALOG_RESEND_SECONDS)
             for sid in list(self.subs):
-                await self.send_catalog(sid)
+                if not is_sub(sid):
+                    await self.send_catalog(sid)
 
     async def tail_forever(self) -> None:
         while True:
@@ -446,7 +472,7 @@ class Runner:
 
                 def poll(tail: TranscriptTail = tail, sub: Subscription = sub) -> tuple[str, list[dict[str, Any]], int]:
                     status, lines = tail.poll()
-                    events = map_lines(lines)
+                    events = map_lines(lines, is_sub(sub.session_id))
                     if status != "missing" and (snap := sub.due_tasks(tail.lines, time.monotonic(),
                                                                        force=status == "reset")):
                         events.append(snap)

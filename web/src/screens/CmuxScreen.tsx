@@ -3,19 +3,22 @@ import { useCmuxSessions, useCmuxWorkspaces, useRepoProjects } from '../api/quer
 import type { CmuxWorkspace } from '../api/types'
 import { CmuxChat } from '../components/cmux/CmuxChat'
 import { CmuxSessionList, RunnerOfflineBanner } from '../components/cmux/CmuxSessionList'
+import { AGENT_ID_RE, subagentStreamId } from '../components/cmux/subagent'
 import { WorkspaceList } from '../components/cmux/WorkspaceList'
 import { PlusIcon, TerminalIcon } from '../components/icons'
 import { EmptyState, ScreenHeader, Spinner } from '../components/ui'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 
 /**
- * `/cmux` (list), `/cmux/:sessionId` (chat) and `/cmux/w/:workspaceId` (a workspace without Claude).
+ * `/cmux` (list), `/cmux/:sessionId` (chat), `/cmux/:sessionId/agent/:agentId` (a subagent of it,
+ * view-only) and `/cmux/w/:workspaceId` (a workspace without Claude).
  * The list mirrors the cmux app sidebar: one card per workspace, in sidebar order. A runner that
  * does not send workspaces yet (older install) falls back to the plain session list.
  * Desktop: list | chat side by side.
  */
 export function CmuxScreen() {
-  const { sessionId, workspaceId } = useParams()
+  const { sessionId, workspaceId, agentId: rawAgent } = useParams()
+  const agentId = rawAgent && AGENT_ID_RE.test(rawAgent) ? rawAgent : undefined
   const isDesktop = useIsDesktop()
   const sessions = useCmuxSessions()
   const workspaces = useCmuxWorkspaces()
@@ -29,7 +32,16 @@ export function CmuxScreen() {
       : undefined
   const mirror = wsItems.length > 0
 
-  const chat = sessionId ? (
+  const chat = sessionId && agentId ? (
+    <CmuxChat
+      key={subagentStreamId(sessionId, agentId)}
+      sessionId={subagentStreamId(sessionId, agentId)}
+      subagent={{ parentId: sessionId, agentId }}
+      session={selected}
+      lastSeen={sessions.data?.lastSeen}
+      listRunnerOnline={sessions.data?.runnerOnline}
+    />
+  ) : sessionId ? (
     <CmuxChat
       key={sessionId}
       sessionId={sessionId}

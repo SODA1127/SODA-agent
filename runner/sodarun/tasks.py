@@ -43,6 +43,7 @@ from datetime import datetime
 from typing import Any
 
 from .redact import redact_secrets
+from .subagents import AGENT_ID_RE
 
 #: ``sub`` of every ``tasks`` event: one snapshot per line number at most.
 TASKS_SUB = 1000
@@ -101,6 +102,7 @@ class Task:
     subagent_type: str | None = None
     status: str = "running"  # running | completed | failed | stopped
     ended_at: str | None = None
+    agent_id: str | None = None  # its transcript: subagents/agent-<agentId>.jsonl
 
     def item(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "kind": self.kind, "description": self.description,
@@ -109,6 +111,8 @@ class Task:
             out["subagentType"] = self.subagent_type
         if self.ended_at:
             out["endedAt"] = self.ended_at
+        if self.agent_id:
+            out["agentId"] = self.agent_id
         return out
 
 
@@ -239,6 +243,9 @@ class TaskTracker:
                 agent = agent or (m.group(1) if m else None)
                 if agent:
                     self.alias[agent[:_ID_CHARS]] = key
+                    if AGENT_ID_RE.match(agent) and self.tasks[key].agent_id != agent:
+                        self.tasks[key].agent_id = agent
+                        self.version += 1
                 return
         else:
             bg = extra.get("backgroundTaskId") or extra.get("taskId")
@@ -279,6 +286,8 @@ class TaskTracker:
                 self._start(key, _Launch(_SUMMARY_KIND[summary.group(1)], short_description(html.unescape(summary.group(2)))), ts)
                 if task_id:
                     self.alias[task_id] = key
+                    if self.tasks[key].kind == "agent" and AGENT_ID_RE.match(task_id):
+                        self.tasks[key].agent_id = task_id
             self._finish(self.tasks[key], status, ts)
 
     # ---- output -----------------------------------------------------------

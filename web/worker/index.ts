@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
   verifySession,
 } from './auth'
-import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
+import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, STREAM_ID_RE, UPLOAD_ID_RE, type ConsoleCommand } from './cmux/protocol'
 import { clearStepUpCookie, signStepUp, STEPUP_COOKIE, STEPUP_TTL_SECONDS, stepUpCookie, verifyStepUp } from './stepup'
 import { verifyTotp } from './totp'
 
@@ -239,7 +239,7 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
   if (!isWebSocketUpgrade(request)) return json({ error: 'upgrade_required' }, 426, { upgrade: 'websocket' })
   // Ids are [A-Za-z0-9-]; anything percent-encoded is not one.
   const id = m[1]
-  if (!SESSION_ID_RE.test(id)) return json({ error: 'bad_session_id' }, 400)
+  if (!STREAM_ID_RE.test(id)) return json({ error: 'bad_session_id' }, 400) // a session or `<id>.agent.<hex>`
   const target = new URL('https://hub/stream')
   target.searchParams.set('session', id)
   target.searchParams.set('since', url.searchParams.get('since') ?? '0')
