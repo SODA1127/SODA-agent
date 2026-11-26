@@ -19,6 +19,8 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  AttachmentBegin,
+  AttachmentStored,
 } from './types'
 
 export type EventCallback = (event: SprintEvent) => void
@@ -85,6 +87,11 @@ export interface ConsoleApi {
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
   /** `state` is cmux's delivery state (`delivered`, `queued` while Claude is busy…) when it reports one. */
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
+  /** Attachment upload: begin → chunks (base64, ≤ 512 KiB raw each, in order) → end, or abort. Writes. */
+  beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void>
+  sendAttachmentChunk(uploadId: string, index: number, data: string): Promise<void>
+  endAttachment(uploadId: string): Promise<AttachmentStored>
+  abortAttachment(uploadId: string): Promise<void>
   /** Answer Claude Code's folder trust prompt of a console-created session ("Yes, I trust this folder"). */
   trustCmuxFolder(sessionId: string): Promise<void>
   /** Close the cmux workspace of a console-created session. */
@@ -142,6 +149,14 @@ const ERROR_TEXT: Record<string, string> = {
   trust_prompt_changed: '확인 창이 바뀌어 멈췄습니다. Mac에서 직접 확인하세요.',
   trust_still_showing: 'Enter를 보냈지만 확인 창이 그대로입니다. Mac에서 확인하세요.',
   no_surface: '이 세션의 cmux 터미널을 찾지 못했습니다.',
+  bad_type: '이미지(png·jpeg·webp·gif·heic)나 영상(mp4·mov)만 보낼 수 있습니다.',
+  sha_mismatch: '파일이 오는 중에 바뀌었습니다. 다시 보내 주세요.',
+  size_mismatch: '파일이 다 오지 않았습니다. 다시 보내 주세요.',
+  unknown_upload: '업로드가 만료되었습니다. 다시 보내 주세요.',
+  out_of_order: '업로드 순서가 꼬였습니다. 다시 보내 주세요.',
+  convert_failed: 'Mac에서 파일을 변환하지 못했습니다.',
+  busy: '동시에 올리는 파일이 너무 많습니다.',
+  bad_path: '이 세션의 폴더에 저장할 수 없습니다.',
 }
 
 /** A short Korean message for an API error. */

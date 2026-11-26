@@ -165,10 +165,21 @@ export const BellIcon = (p: IconProps) => (
     <path d="M10 20a2 2 0 0 0 4 0" />
   </Svg>
 )
+export const PaperclipIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M20.5 11.5l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9" />
+  </Svg>
+)
 export const ImageIcon = (p: IconProps) => (
   <Svg {...p}>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
     <circle cx="9" cy="10" r="1.6" />
     <path d="M20.5 16l-5-5-9 8.5" />
+  </Svg>
+)
+export const FilmIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <path d="M10 9.2v5.6l4.6-2.8z" />
   </Svg>
 )

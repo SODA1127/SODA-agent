@@ -9,6 +9,7 @@ import {
 import {
   PROFILES,
   REMOTE_PROFILE_CAP,
+  type AttachmentBegin,
   type CmuxSessionList,
   type CreateCmuxSessionInput,
   type CreateProjectInput,
@@ -53,6 +54,8 @@ export interface MockApiOptions {
   cmuxSendFailures?: number
   /** The transcript line of a sent message arrives before the send result. */
   cmuxEventFirst?: boolean
+  /** The next this many attachment uploads fail half way (`runner_error`). */
+  cmuxAttachFailures?: number
 }
 
 interface Subscriber {
@@ -114,6 +117,7 @@ export class MockApi implements ConsoleApi {
       trust: opts.cmuxTrust,
       sendFailures: opts.cmuxSendFailures,
       eventFirst: opts.cmuxEventFirst,
+      attachFailures: opts.cmuxAttachFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
   }
@@ -268,6 +272,22 @@ export class MockApi implements ConsoleApi {
 
   sendCmuxMessage(sessionId: string, text: string) {
     return this.cmux.sendMessage(sessionId, text)
+  }
+
+  beginAttachment(sessionId: string, meta: AttachmentBegin) {
+    return this.cmux.beginAttachment(sessionId, meta)
+  }
+
+  sendAttachmentChunk(uploadId: string, index: number, data: string) {
+    return this.cmux.attachmentChunk(uploadId, index, data)
+  }
+
+  endAttachment(uploadId: string) {
+    return this.cmux.endAttachment(uploadId)
+  }
+
+  abortAttachment(uploadId: string) {
+    return this.cmux.abortAttachment(uploadId)
   }
 
   trustCmuxFolder(sessionId: string) {

@@ -8,6 +8,8 @@ import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
 import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
+import { previewOf, revokePreviews, splitAttachments } from '../../state/attachments'
+import { MediaThumb } from '../media/MediaThumb'
 import { MessageText } from '../MessageText'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
@@ -71,6 +73,8 @@ export function CmuxChat({
     if (pendingAll.length) pendingStore.reconcile(sessionId, state)
   }, [pendingAll, state, sessionId])
   const sentCount = useRef(pending.length)
+  // Local thumbnails of files sent from here live as long as this chat.
+  useEffect(() => () => revokePreviews(sessionId), [sessionId])
   const scroll = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -256,7 +260,7 @@ function ChatBody({
   return (
     <div className="space-y-3" data-testid="cmux-messages" aria-live="polite" aria-relevant="additions">
       {state.items.map((item) => (
-        <Item key={item.key} item={item} state={state} />
+        <Item key={item.key} item={item} state={state} sessionId={sessionId} />
       ))}
       {pending.map((p) => (
         <PendingBubble key={p.localId} p={p} sessionId={sessionId} />
@@ -265,7 +269,7 @@ function ChatBody({
   )
 }
 
-function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
+function Item({ item, state, sessionId }: { item: ChatItem; state: CmuxChatState; sessionId: string }) {
   if (item.kind === 'tool') {
     const call = state.tools[item.callId]
     return call ? (
@@ -283,7 +287,7 @@ function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
           user ? 'rounded-br-md bg-accent text-accent-fg' : 'rounded-bl-md border border-border bg-surface',
         )}
       >
-        <MessageText text={item.text} />
+        {user ? <UserText text={item.text} sessionId={sessionId} /> : <MessageText text={item.text} />}
       </div>
       {(item.ts || item.via === 'cmux') && (
         <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-faint">
@@ -297,6 +301,35 @@ function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * A user message: Markdown text, then the files of its "첨부:" block. Files sent from this
+ * screen show their local thumbnail (tap: full-screen viewer); others, or after a reload, a chip.
+ */
+function UserText({ text, sessionId }: { text: string; sessionId: string }) {
+  const { text: body, chips } = splitAttachments(text)
+  return (
+    <>
+      {body && <MessageText text={body} />}
+      {chips.length > 0 && (
+        <div className={cx('flex flex-wrap justify-end gap-1.5', body && 'mt-2')} data-testid="bubble-attachments">
+          {chips.map((c) => {
+            const preview = previewOf(sessionId, c.path)
+            return (
+              <MediaThumb
+                key={c.path}
+                src={preview?.url}
+                kind={c.kind}
+                name={c.name}
+                caption={c.kind === 'video' && c.frames ? `프레임 ${c.frames}장` : undefined}
+              />
+            )
+          })}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -316,7 +349,7 @@ function PendingBubble({ p, sessionId }: { p: PendingMessage; sessionId: string 
           p.status === 'sending' && 'opacity-70',
         )}
       >
-        <MessageText text={p.text} />
+        <UserText text={p.text} sessionId={sessionId} />
       </div>
       <div className="mt-1 flex max-w-full items-center gap-1.5 px-1 text-[11px]" role="status" data-testid="pending-status">
         {p.status === 'sending' && (

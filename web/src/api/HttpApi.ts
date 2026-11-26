@@ -26,6 +26,8 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  AttachmentBegin,
+  AttachmentStored,
 } from './types'
 
 /** Keepalive text; the RunnerHub answers it without waking (WebSocket auto-response). */
@@ -101,6 +103,23 @@ export class HttpApi implements ConsoleApi {
     const state = typeof r.data?.state === 'string' ? r.data.state : undefined
     const messageId = typeof r.data?.messageId === 'string' && r.data.messageId.length <= 128 ? r.data.messageId : undefined
     return { ...(state ? { state } : {}), ...(messageId ? { messageId } : {}) }
+  }
+
+  async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
+    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/attachments`, meta)
+  }
+
+  async sendAttachmentChunk(uploadId: string, index: number, data: string): Promise<void> {
+    await this.request('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/chunks`, { index, data })
+  }
+
+  async endAttachment(uploadId: string): Promise<AttachmentStored> {
+    const r = await this.request<{ data?: unknown }>('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/end`, {})
+    return toStored(r.data)
+  }
+
+  async abortAttachment(uploadId: string): Promise<void> {
+    await this.request('POST', `/api/cmux/attachments/${encodeURIComponent(uploadId)}/abort`, {})
   }
 
   async trustCmuxFolder(sessionId: string): Promise<void> {
@@ -245,4 +264,14 @@ export class HttpApi implements ConsoleApi {
     if (res.status === 204) return undefined as T
     return (await res.json()) as T
   }
+}
+
+const ATTACH_PATH_RE = /^\.soda-attachments\/[A-Za-z0-9._-]{1,128}$/
+
+/** The runner's answer to attach_end, keeping only well-formed relative paths. */
+export function toStored(v: unknown): AttachmentStored {
+  const d = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  const files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string' && ATTACH_PATH_RE.test(f)).slice(0, 8) : []
+  const original = typeof d.original === 'string' && ATTACH_PATH_RE.test(d.original) ? d.original : undefined
+  return { kind: d.kind === 'video' ? 'video' : 'image', files, ...(original ? { original } : {}) }
 }

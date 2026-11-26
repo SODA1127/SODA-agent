@@ -25,6 +25,7 @@ export async function assertNoHorizontalOverflow(page: Page, info: TestInfo) {
       const r = el.getBoundingClientRect()
       if (r.width === 0 || r.height === 0) continue // hidden
       if (el.closest('p')) continue // inline text links
+      if (el.getAttribute('aria-hidden') === 'true') continue // e.g. the hidden file input behind 📎
       // Markdown in chat bubbles: inline links/chips in list items and cells, read-only task boxes.
       if (el.closest('.md') && (el.tagName === 'A' || (el as HTMLInputElement).disabled)) continue
       if (r.height < 44) small.push(`${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 30)}" ${Math.round(r.height)}px`)
