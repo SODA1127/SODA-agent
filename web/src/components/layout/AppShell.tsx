@@ -43,7 +43,7 @@ export function AppShell() {
       <Sidebar />
       <div className="min-w-0 flex-1">
         <TopBanners />
-        <main className={cx('min-w-0', !fullScreen && 'pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0')}>
+        <main data-tabpad className={cx('min-w-0', !fullScreen && 'pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0')}>
           <Outlet />
         </main>
       </div>
@@ -124,6 +124,8 @@ function TabBar() {
   return (
     <nav
       aria-label="주 메뉴"
+      data-tabbar
+      data-testid="tab-bar"
       className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface/95 backdrop-blur lg:hidden"
     >
       <ul className="grid grid-cols-5">

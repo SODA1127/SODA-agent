@@ -94,14 +94,17 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
             <SendIcon size={20} />
           </button>
         </div>
-        <div className="flex min-h-5 items-center gap-2 px-1 pt-1 text-[12px]">
-          {isDesktop && <span className="text-faint">⌘/Ctrl + Enter로 보내기 · Enter는 줄바꿈</span>}
-          {bytes > MAX_MESSAGE_BYTES * 0.8 && (
-            <span className={cx('ml-auto shrink-0 font-mono tabular-nums', tooLong ? 'text-fail' : 'text-faint')}>
-              {(bytes / 1024).toFixed(1)} / 16 KiB
-            </span>
-          )}
-        </div>
+        {/* Only when there is something to say: an empty row would sit as a gap above the keyboard. */}
+        {(isDesktop || bytes > MAX_MESSAGE_BYTES * 0.8) && (
+          <div className="flex min-h-5 items-center gap-2 px-1 pt-1 text-[12px]">
+            {isDesktop && <span className="text-faint">⌘/Ctrl + Enter로 보내기 · Enter는 줄바꿈</span>}
+            {bytes > MAX_MESSAGE_BYTES * 0.8 && (
+              <span className={cx('ml-auto shrink-0 font-mono tabular-nums', tooLong ? 'text-fail' : 'text-faint')}>
+                {(bytes / 1024).toFixed(1)} / 16 KiB
+              </span>
+            )}
+          </div>
+        )}
       </form>
     </footer>
   )

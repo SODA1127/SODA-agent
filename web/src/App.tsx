@@ -21,6 +21,7 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { HubContext } from './state/HubContext'
 import { StepUpProvider } from './state/StepUpContext'
 import { StreamHub } from './state/streamHub'
+import { useKeyboardViewport } from './hooks/useKeyboardViewport'
 
 export function createQueryClient() {
   return new QueryClient({
@@ -44,6 +45,7 @@ export function Providers({ api, queryClient, children }: { api: ConsoleApi; que
         },
       }),
   )
+  useKeyboardViewport()
   return (
     <QueryClientProvider client={queryClient}>
       <ApiContext.Provider value={api}>

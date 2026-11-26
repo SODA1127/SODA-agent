@@ -46,7 +46,7 @@ export function StepUpModal({ onDone, onCancel }: { onDone: () => void; onCancel
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col justify-end sm:items-center sm:justify-center" role="dialog" aria-modal="true" aria-labelledby="stepup-title">
+    <div data-kb-fit className="fixed inset-0 z-[60] flex flex-col justify-end sm:items-center sm:justify-center" role="dialog" aria-modal="true" aria-labelledby="stepup-title">
       <div aria-hidden="true" className="absolute inset-0 bg-black/50" onClick={onCancel} />
       <form
         onSubmit={onSubmit}

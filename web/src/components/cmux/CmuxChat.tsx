@@ -97,7 +97,8 @@ export function CmuxChat({
     else if (added > 0) setUnseen((n) => n + added)
   }, [state.items, state.tools, pending.length, toBottom])
 
-  // Content can grow without new items (a failed tool card opens): keep pinned.
+  // Content can grow without new items (a failed tool card opens), and the list can shrink
+  // (the keyboard opens): keep pinned to the bottom.
   useEffect(() => {
     const el = content.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -105,6 +106,7 @@ export function CmuxChat({
       if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
     })
     ro.observe(el)
+    if (scroll.current) ro.observe(scroll.current)
     return () => ro.disconnect()
   }, [])
 
@@ -115,9 +117,10 @@ export function CmuxChat({
     if (following.current) setUnseen(0)
   }
 
+  // data-kb-fit: with the keyboard up the chat is pinned to the visible area (composer on the keyboard).
   const name = workspace?.title || (session ? sessionTitle(session) : sessionId.slice(0, 8))
   return (
-    <div className="flex h-[calc(100dvh-var(--banner-h,0px))] min-h-0 flex-col" data-testid="cmux-chat">
+    <div data-kb-fit className="flex h-[calc(100dvh-var(--banner-h,0px))] min-h-0 flex-col bg-bg" data-testid="cmux-chat">
       <ScreenHeader
         title={name}
         titleLines={2}

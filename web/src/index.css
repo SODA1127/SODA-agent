@@ -177,3 +177,25 @@
     animation: none;
   }
 }
+
+/* On-screen keyboard (iOS): see hooks/useKeyboardViewport.ts. The layout viewport keeps its
+   height, so pin full-height screens to the visible area and drop what sits under the keyboard. */
+html.kb-open .pb-safe {
+  padding-bottom: 0;
+}
+html.kb-open [data-tabbar] {
+  display: none;
+}
+html.kb-open [data-tabpad] {
+  padding-bottom: 0;
+}
+@media (max-width: 1023.98px) {
+  html.kb-open [data-kb-fit] {
+    position: fixed;
+    inset-inline: 0;
+    top: var(--vv-top, 0px);
+    bottom: auto;
+    height: var(--vvh, 100dvh);
+    z-index: 35;
+  }
+}
