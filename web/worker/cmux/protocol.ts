@@ -37,18 +37,77 @@ export interface CmuxSessionList {
   /** ISO time of the last message from the runner, or null if never. */
   lastSeen: string | null
   items: CmuxSessionItem[]
+  /** Remote control state reported by the runner (`remote.disabled` on the Mac). */
+  remote?: RemoteState
+}
+
+export interface RemoteState {
+  disabled: boolean
+  roots?: string[]
+}
+
+/** A git repo one level under a runner root. */
+export interface RepoProject {
+  name: string
+  path: string
+  branch: string | null
+  dirty: boolean
+  lastCommitAt: string | null
+  /** cmux session ids whose cwd is in this project. */
+  sessions: string[]
+}
+
+export interface RepoProjectList {
+  runnerOnline: boolean
+  items: RepoProject[]
+  remote?: RemoteState
+}
+
+/** A Claude Code permission prompt of a console-created cmux session. `input` is not redacted. */
+export interface CmuxAsk {
+  askId: string
+  sessionId: string
+  cwd: string
+  tool: string
+  input: string
+  reason: string
+  ts: string
+  title?: string
 }
 
 /** Runner → hub. */
 export type RunnerMessage =
-  | { type: 'hello'; version: string }
+  | { type: 'hello'; version: string; remote?: RemoteState }
+  | { type: 'status'; remote: RemoteState }
   | { type: 'sessions'; items: CmuxSessionItem[] }
   | { type: 'transcript'; sessionId: string; events: CmuxEvent[]; cursor: number; reset?: boolean; backlog?: boolean }
   | { type: 'unavailable'; sessionId: string; reason: string }
+  | { type: 'projects'; items: RepoProject[] }
+  | { type: 'command_result'; reqId: string; ok: boolean; error?: string; data?: unknown }
+  | { type: 'permission_ask'; ask: CmuxAsk }
+  | { type: 'permission_closed'; askId: string; by: string }
   | { type: 'ping' }
 
+/** Write commands, as the console sends them (the hub adds `reqId`). */
+export type ConsoleCommand =
+  | { type: 'send_message'; sessionId: string; text: string }
+  | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
+  | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
+  | { type: 'permission_decision'; askId: string; allow: boolean }
+
 /** Hub → runner. */
-export type HubToRunner = { type: 'subscribe'; sessionId: string; since?: number } | { type: 'unsubscribe'; sessionId: string }
+export type HubToRunner =
+  | { type: 'subscribe'; sessionId: string; since?: number }
+  | { type: 'unsubscribe'; sessionId: string }
+  | ({ reqId: string } & ConsoleCommand)
+  | { type: 'list_projects'; reqId: string }
+
+/** Hub → console on `WS /api/cmux/live`: runner state and open permission asks. */
+export type LiveMessage =
+  | { type: 'runner'; online: boolean; remote?: RemoteState }
+  | { type: 'asks'; items: CmuxAsk[] }
+  | { type: 'ask'; ask: CmuxAsk }
+  | { type: 'ask_closed'; askId: string; by: string }
 
 /** Hub → console (WS /api/cmux/sessions/:id/stream). */
 export type ConsoleMessage =
@@ -102,6 +161,103 @@ function toSession(v: unknown): CmuxSessionItem | null {
   return item
 }
 
+export const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const ASK_ID_RE = /^[a-f0-9]{24}$/
+export const MAX_TEXT_BYTES = 16 * 1024
+export const MAX_NAME_CHARS = 64
+export const MAX_DESCRIPTION_CHARS = 2000
+const MAX_INPUT_CHARS = 70_000
+
+function toRemote(v: unknown): RemoteState | undefined {
+  if (!isObj(v) || typeof v.disabled !== 'boolean') return undefined
+  const out: RemoteState = { disabled: v.disabled }
+  if (Array.isArray(v.roots)) out.roots = v.roots.filter(isStr).slice(0, 16).map((r) => r.slice(0, 512))
+  return out
+}
+
+function toProject(v: unknown): RepoProject | null {
+  if (!isObj(v) || !isStr(v.name) || !isStr(v.path)) return null
+  return {
+    name: v.name.slice(0, 128),
+    path: v.path.slice(0, 1024),
+    branch: isStr(v.branch) ? v.branch.slice(0, 256) : null,
+    dirty: v.dirty === true,
+    lastCommitAt: isStr(v.lastCommitAt) ? v.lastCommitAt.slice(0, 40) : null,
+    sessions: Array.isArray(v.sessions) ? v.sessions.filter((s): s is string => isStr(s) && SESSION_ID_RE.test(s)).slice(0, 50) : [],
+  }
+}
+
+function toAsk(v: Record<string, unknown>): CmuxAsk | null {
+  if (!isStr(v.askId) || !ASK_ID_RE.test(v.askId) || !isStr(v.sessionId) || !isStr(v.tool) || !isStr(v.input)) return null
+  const ask: CmuxAsk = {
+    askId: v.askId,
+    sessionId: v.sessionId.slice(0, 64),
+    cwd: isStr(v.cwd) ? v.cwd.slice(0, 1024) : '',
+    tool: v.tool.slice(0, 128),
+    input: v.input.slice(0, MAX_INPUT_CHARS),
+    reason: isStr(v.reason) ? v.reason.slice(0, 500) : '',
+    ts: isStr(v.ts) && !Number.isNaN(Date.parse(v.ts)) ? v.ts : new Date().toISOString(),
+  }
+  if (isStr(v.title) && v.title.trim()) ask.title = v.title.slice(0, 200)
+  return ask
+}
+
+const utf8Len = (s: string) => enc.encode(s).byteLength
+const hasNul = (s: string) => s.includes('\u0000')
+
+/**
+ * Validates a write command from the console (also checked again on the runner).
+ * Returns the command or `{ error }` with a short code.
+ */
+export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown): ConsoleCommand | { error: string } {
+  if (!isObj(body)) return { error: 'bad_request' }
+  const optStr = (k: string) => (body[k] === undefined || body[k] === null ? undefined : body[k])
+  switch (type) {
+    case 'send_message': {
+      const { sessionId, text } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      if (!isStr(text) || !text.trim() || hasNul(text)) return { error: 'bad_input' }
+      if (utf8Len(text) > MAX_TEXT_BYTES) return { error: 'too_large' }
+      return { type, sessionId, text }
+    }
+    case 'create_project': {
+      const { name } = body
+      const description = optStr('description')
+      const initPrompt = optStr('initPrompt')
+      if (!isStr(name) || !PROJECT_NAME_RE.test(name)) return { error: 'bad_name' }
+      if (description !== undefined && (!isStr(description) || description.length > MAX_DESCRIPTION_CHARS || hasNul(description))) {
+        return { error: 'bad_input' }
+      }
+      if (initPrompt !== undefined && (!isStr(initPrompt) || hasNul(initPrompt))) return { error: 'bad_input' }
+      if (isStr(initPrompt) && utf8Len(initPrompt) > MAX_TEXT_BYTES) return { error: 'too_large' }
+      return {
+        type,
+        name,
+        ...(isStr(description) && description.trim() ? { description } : {}),
+        ...(isStr(initPrompt) && initPrompt.trim() ? { initPrompt } : {}),
+      }
+    }
+    case 'create_session': {
+      const { projectPath, prompt } = body
+      const name = optStr('name')
+      if (!isStr(projectPath) || !projectPath.startsWith('/') || projectPath.length > 4096 || hasNul(projectPath)) {
+        return { error: 'bad_path' }
+      }
+      if (!isStr(prompt) || !prompt.trim() || hasNul(prompt)) return { error: 'bad_input' }
+      if (utf8Len(prompt) > MAX_TEXT_BYTES) return { error: 'too_large' }
+      if (name !== undefined && (!isStr(name) || name.length > MAX_NAME_CHARS || /[\u0000-\u001f\u007f]/.test(name))) {
+        return { error: 'bad_input' }
+      }
+      return { type, projectPath, prompt, ...(isStr(name) && name.trim() ? { name: name.trim() } : {}) }
+    }
+    case 'permission_decision': {
+      const { askId, allow } = body
+      if (!isStr(askId) || !ASK_ID_RE.test(askId) || typeof allow !== 'boolean') return { error: 'bad_request' }
+      return { type, askId, allow }
+    }
+  }
+}
+
 /** Parses and validates a runner frame. Returns null for anything unexpected. */
 export function parseRunnerMessage(text: string): RunnerMessage | null {
   let v: unknown
@@ -114,8 +270,39 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
   switch (v.type) {
     case 'ping':
       return { type: 'ping' }
-    case 'hello':
-      return { type: 'hello', version: isStr(v.version) ? v.version.slice(0, 32) : 'unknown' }
+    case 'hello': {
+      const remote = toRemote(v.remote)
+      return { type: 'hello', version: isStr(v.version) ? v.version.slice(0, 32) : 'unknown', ...(remote ? { remote } : {}) }
+    }
+    case 'status': {
+      const remote = toRemote(v.remote)
+      return remote ? { type: 'status', remote } : null
+    }
+    case 'projects':
+      if (!Array.isArray(v.items)) return null
+      return {
+        type: 'projects',
+        items: v.items
+          .slice(0, MAX_ITEMS)
+          .map(toProject)
+          .filter((x): x is RepoProject => x !== null),
+      }
+    case 'command_result':
+      if (!isStr(v.reqId) || typeof v.ok !== 'boolean') return null
+      return {
+        type: 'command_result',
+        reqId: v.reqId.slice(0, 64),
+        ok: v.ok,
+        ...(isStr(v.error) ? { error: v.error.slice(0, 64) } : {}),
+        ...(v.data !== undefined ? { data: v.data } : {}),
+      }
+    case 'permission_ask': {
+      const ask = toAsk(v)
+      return ask ? { type: 'permission_ask', ask } : null
+    }
+    case 'permission_closed':
+      if (!isStr(v.askId) || !ASK_ID_RE.test(v.askId)) return null
+      return { type: 'permission_closed', askId: v.askId, by: isStr(v.by) ? v.by.slice(0, 32) : 'unknown' }
     case 'sessions':
       if (!Array.isArray(v.items)) return null
       return {

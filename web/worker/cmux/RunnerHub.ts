@@ -1,9 +1,14 @@
 // RunnerHub: one Durable Object instance ("default") that relays cmux sessions
 // from the Mac soda-runner to console viewers. WebSocket Hibernation API.
 //
-// Storage holds only `lastSeen` and the sessions list. Transcript events stay in
-// memory (last 500 per session) and are lost on hibernation or eviction; the hub
-// then asks the runner for a backlog again.
+// Storage holds `lastSeen`, the sessions and projects lists, the runner's remote
+// state, open permission asks (`ask:<id>`, deleted when closed) and the last TOTP
+// step used. Transcript events stay in memory (last 500 per session) and are lost on
+// hibernation or eviction; the hub then asks the runner for a backlog again.
+//
+// Remote control: `POST /command` forwards one write command to the runner with a
+// `reqId` and waits for its `command_result`. Consoles on `/live` get the runner
+// state and every open permission ask on connect, then live updates.
 
 import { EventBuffer } from './buffer'
 import { parseSince, planJoin, planLeave, planResubscribe, runnerOnline } from './hubLogic'
@@ -11,18 +16,72 @@ import {
   byteLength,
   eventFrames,
   MAX_FRAME_BYTES,
+  parseConsoleCommand,
   parseRunnerMessage,
   PING,
   PONG,
   SESSION_ID_RE,
+  type CmuxAsk,
   type CmuxSessionItem,
   type CmuxSessionList,
+  type ConsoleCommand,
   type ConsoleMessage,
   type HubToRunner,
+  type LiveMessage,
+  type RemoteState,
+  type RepoProject,
+  type RepoProjectList,
 } from './protocol'
 
 export const RUNNER_TAG = 'runner'
 export const CONSOLE_TAG = 'console'
+export const LIVE_TAG = 'live'
+/** An ask older than this is gone on the runner side (120 s + slack), even if the close was lost. */
+export const ASK_TTL_MS = 135_000
+const MAX_OPEN_ASKS = 50
+const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
+  send_message: 30_000,
+  create_session: 60_000,
+  create_project: 90_000,
+  permission_decision: 15_000,
+}
+
+export interface CommandResult {
+  ok: boolean
+  error?: string
+  data?: unknown
+}
+
+/** HTTP status for a runner error code. */
+export function commandStatus(r: CommandResult): number {
+  if (r.ok) return 200
+  switch (r.error) {
+    case 'bad_input':
+    case 'bad_name':
+    case 'bad_path':
+    case 'bad_request':
+    case 'bad_session_id':
+      return 400
+    case 'too_large':
+      return 413
+    case 'outside_roots':
+    case 'remote_disabled':
+      return 403
+    case 'unknown_session':
+    case 'not_found':
+      return 404
+    case 'exists':
+    case 'session_ended':
+    case 'ask_closed':
+      return 409
+    case 'runner_offline':
+      return 503
+    case 'timeout':
+      return 504
+    default:
+      return 502
+  }
+}
 export const sessionTag = (id: string) => `s:${id}`
 const OPEN = 1
 const MAX_BUFFERED_SESSIONS = 20
@@ -39,8 +98,11 @@ export class RunnerHub {
   private readonly now: () => number
   private readonly buffers = new Map<string, EventBuffer>()
   private sessions: CmuxSessionItem[] | undefined
+  private projects: RepoProject[] | undefined
+  private remote: RemoteState | undefined
   private lastSeen = 0
   private lastSeenWritten = 0
+  private readonly waiting = new Map<string, { resolve: (r: CommandResult) => void; timer: ReturnType<typeof setTimeout> }>()
 
   constructor(ctx: HubState, _env?: unknown, now: () => number = Date.now) {
     this.ctx = ctx
@@ -52,10 +114,22 @@ export class RunnerHub {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
-    if (url.pathname === '/sessions') {
-      return new Response(JSON.stringify(await this.snapshot()), {
-        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-      })
+    if (url.pathname === '/sessions') return jsonResponse(await this.snapshot())
+    if (url.pathname === '/projects') return jsonResponse(await this.projectList())
+    if (url.pathname === '/command' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { type?: ConsoleCommand['type'] } | null
+      const type = body?.type
+      if (!type || !(type in COMMAND_TIMEOUT_MS)) return jsonResponse({ ok: false, error: 'bad_request' }, 400)
+      const cmd = parseConsoleCommand(type, body)
+      if ('error' in cmd) return jsonResponse({ ok: false, error: cmd.error }, 400)
+      const result = await this.command(cmd)
+      return jsonResponse(result, commandStatus(result))
+    }
+    if (url.pathname === '/stepup/claim' && request.method === 'POST') {
+      const { step } = ((await request.json().catch(() => ({}))) ?? {}) as { step?: unknown }
+      if (!Number.isSafeInteger(step)) return jsonResponse({ ok: false }, 400)
+      const ok = await this.claimTotpStep(step as number)
+      return jsonResponse({ ok }, ok ? 200 : 409)
     }
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('expected a websocket upgrade', { status: 426 })
@@ -63,6 +137,11 @@ export class RunnerHub {
     if (url.pathname === '/runner') {
       const [client, server] = Object.values(new WebSocketPair())
       await this.acceptRunner(server)
+      return new Response(null, { status: 101, webSocket: client })
+    }
+    if (url.pathname === '/live') {
+      const [client, server] = Object.values(new WebSocketPair())
+      await this.acceptLive(server)
       return new Response(null, { status: 101, webSocket: client })
     }
     if (url.pathname === '/stream') {
@@ -102,6 +181,13 @@ export class RunnerHub {
     }
   }
 
+  /** A console's app-wide socket: runner state and open asks now, then updates. */
+  async acceptLive(ws: WebSocket): Promise<void> {
+    this.ctx.acceptWebSocket(ws, [CONSOLE_TAG, LIVE_TAG])
+    send(ws, { type: 'runner', online: !!this.runner(), ...(await this.remoteState()) })
+    send(ws, { type: 'asks', items: await this.openAsks() })
+  }
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const size = byteLength(message)
     if (size > MAX_FRAME_BYTES) {
@@ -125,7 +211,11 @@ export class RunnerHub {
         sendRaw(ws, PONG)
         return
       case 'hello': {
+        if (msg.remote) await this.setRemote(msg.remote)
+        // The runner denied every ask when the link dropped; it re-sends any that are still open.
+        await this.clearAsks('runner_offline')
         this.broadcastAll({ type: 'runner', online: true })
+        this.broadcastLive({ type: 'runner', online: true, ...(await this.remoteState()) })
         for (const sub of planResubscribe(this.watchedSessions(), (id) => this.buffers.get(id)?.info())) {
           this.toRunner(ws, { type: 'subscribe', ...sub })
         }
@@ -158,6 +248,32 @@ export class RunnerHub {
       case 'unavailable':
         for (const v of this.ctx.getWebSockets(sessionTag(msg.sessionId))) send(v, { type: 'unavailable', reason: msg.reason })
         return
+      case 'status':
+        await this.setRemote(msg.remote)
+        this.broadcastLive({ type: 'runner', online: true, remote: msg.remote })
+        return
+      case 'projects':
+        this.projects = msg.items
+        await this.ctx.storage.put('projects', msg.items)
+        return
+      case 'command_result': {
+        const w = this.waiting.get(msg.reqId)
+        if (!w) return
+        this.waiting.delete(msg.reqId)
+        clearTimeout(w.timer)
+        w.resolve({ ok: msg.ok, ...(msg.error ? { error: msg.error } : {}), ...(msg.data !== undefined ? { data: msg.data } : {}) })
+        return
+      }
+      case 'permission_ask': {
+        if ((await this.openAsks()).length >= MAX_OPEN_ASKS) return // the runner times it out (deny)
+        await this.ctx.storage.put(askKey(msg.ask.askId), msg.ask)
+        this.broadcastLive({ type: 'ask', ask: msg.ask })
+        return
+      }
+      case 'permission_closed':
+        await this.ctx.storage.delete(askKey(msg.askId))
+        this.broadcastLive({ type: 'ask_closed', askId: msg.askId, by: msg.by })
+        return
     }
   }
 
@@ -179,12 +295,15 @@ export class RunnerHub {
     if (tags.includes(RUNNER_TAG)) {
       if (!this.runner(ws)) {
         this.broadcastAll({ type: 'runner', online: false })
+        this.broadcastLive({ type: 'runner', online: false, ...(await this.remoteState()) })
+        this.failWaiting('runner_offline')
+        await this.clearAsks('runner_offline')
         await this.ctx.storage.put('lastSeen', Math.max(this.lastSeen, await this.storedLastSeen()))
       }
       return
     }
     const tag = tags.find((t) => t.startsWith('s:'))
-    if (!tag) return
+    if (!tag) return // a /live socket: nothing to unsubscribe
     const sessionId = tag.slice(2)
     const remaining = this.ctx.getWebSockets(tag).filter((w) => w !== ws).length
     if (planLeave(remaining)) {
@@ -206,7 +325,92 @@ export class RunnerHub {
       runnerOnline: runnerOnline(!!runner, lastSeen, this.now()),
       lastSeen: lastSeen ? new Date(lastSeen).toISOString() : null,
       items,
+      ...(await this.remoteState()),
     }
+  }
+
+  async projectList(): Promise<RepoProjectList> {
+    const items = this.projects ?? (await this.ctx.storage.get<RepoProject[]>('projects')) ?? []
+    this.projects = items
+    const { runnerOnline } = await this.snapshot()
+    return { runnerOnline, items, ...(await this.remoteState()) }
+  }
+
+  // ---- remote control -------------------------------------------------------
+
+  /** Sends one write command to the runner and waits for its result. */
+  async command(cmd: ConsoleCommand): Promise<CommandResult> {
+    const runner = this.runner()
+    if (!runner) return { ok: false, error: 'runner_offline' }
+    if (cmd.type === 'permission_decision' && !(await this.ctx.storage.get(askKey(cmd.askId)))) {
+      return { ok: false, error: 'ask_closed' }
+    }
+    const reqId = newReqId()
+    const result = new Promise<CommandResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(reqId)
+        resolve({ ok: false, error: 'timeout' })
+      }, COMMAND_TIMEOUT_MS[cmd.type])
+      this.waiting.set(reqId, { resolve, timer })
+    })
+    this.toRunner(runner, { ...cmd, reqId })
+    if (cmd.type === 'create_project' || cmd.type === 'create_session') {
+      void result.then((r) => r.ok && this.toRunnerIfOnline({ type: 'list_projects', reqId: newReqId() }))
+    }
+    return result
+  }
+
+  /** TOTP replay guard: a step is accepted once, and never one at or below the last used. */
+  async claimTotpStep(step: number): Promise<boolean> {
+    const last = (await this.ctx.storage.get<number>('totpLastStep')) ?? -1
+    if (step <= last) return false
+    await this.ctx.storage.put('totpLastStep', step)
+    return true
+  }
+
+  private async remoteState(): Promise<{ remote?: RemoteState }> {
+    this.remote ??= await this.ctx.storage.get<RemoteState>('remote')
+    return this.remote ? { remote: this.remote } : {}
+  }
+
+  private async setRemote(remote: RemoteState): Promise<void> {
+    this.remote = remote
+    await this.ctx.storage.put('remote', remote)
+  }
+
+  async openAsks(): Promise<CmuxAsk[]> {
+    const stored = await this.ctx.storage.list<CmuxAsk>({ prefix: 'ask:' })
+    const now = this.now()
+    const open: CmuxAsk[] = []
+    for (const [key, ask] of stored) {
+      if (now - Date.parse(ask.ts) > ASK_TTL_MS) await this.ctx.storage.delete(key)
+      else open.push(ask)
+    }
+    return open.sort((a, b) => a.ts.localeCompare(b.ts))
+  }
+
+  private async clearAsks(by: string): Promise<void> {
+    for (const key of (await this.ctx.storage.list({ prefix: 'ask:' })).keys()) {
+      await this.ctx.storage.delete(key)
+      this.broadcastLive({ type: 'ask_closed', askId: key.slice(4), by })
+    }
+  }
+
+  private failWaiting(error: string): void {
+    for (const [reqId, w] of this.waiting) {
+      clearTimeout(w.timer)
+      w.resolve({ ok: false, error })
+      this.waiting.delete(reqId)
+    }
+  }
+
+  private toRunnerIfOnline(msg: HubToRunner): void {
+    const runner = this.runner()
+    if (runner) this.toRunner(runner, msg)
+  }
+
+  private broadcastLive(msg: LiveMessage): void {
+    for (const ws of this.ctx.getWebSockets(LIVE_TAG)) send(ws, msg)
   }
 
   /** Open runner socket, ignoring `except` (the one that is closing). */
@@ -217,6 +421,7 @@ export class RunnerHub {
   private watchedSessions(): Set<string> {
     const ids = new Set<string>()
     for (const ws of this.ctx.getWebSockets(CONSOLE_TAG)) {
+      if (this.ctx.getTags(ws).includes(LIVE_TAG)) continue
       const tag = this.ctx.getTags(ws).find((t) => t.startsWith('s:'))
       if (tag) ids.add(tag.slice(2))
     }
@@ -254,12 +459,27 @@ export class RunnerHub {
     send(runner, msg)
   }
 
+  /** Session stream sockets only (live sockets get their own `runner` frame). */
   private broadcastAll(msg: ConsoleMessage): void {
-    for (const ws of this.ctx.getWebSockets(CONSOLE_TAG)) send(ws, msg)
+    for (const ws of this.ctx.getWebSockets(CONSOLE_TAG)) if (!this.ctx.getTags(ws).includes(LIVE_TAG)) send(ws, msg)
   }
 }
 
-function send(ws: WebSocket, msg: ConsoleMessage | HubToRunner): void {
+const askKey = (askId: string) => `ask:${askId}`
+
+function newReqId(): string {
+  const b = crypto.getRandomValues(new Uint8Array(12))
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
+
+function send(ws: WebSocket, msg: ConsoleMessage | HubToRunner | LiveMessage): void {
   sendRaw(ws, JSON.stringify(msg))
 }
 

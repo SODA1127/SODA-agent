@@ -4,3 +4,5 @@ CONSOLE_PASSWORD_HASH='{"alg":"PBKDF2-SHA256","iter":100000,"salt":"AwoRGB8mLTQ7
 SESSION_SECRET=local-dev-only-session-secret-change-me-0123456789
 # soda-runner bearer token (>= 32 chars). Local runner.json: {"url":"ws://localhost:8787/runner/connect","token":"<same>"}
 RUNNER_TOKEN=local-dev-only-runner-token-change-me-0123456789
+# TOTP step-up for write actions (base32). Local test key only; scripts/totp-setup.mjs makes the real one.
+TOTP_SECRET=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ

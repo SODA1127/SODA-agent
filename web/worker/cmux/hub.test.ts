@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBuffer } from './buffer'
 import { bufferCovers, parseSince, planJoin, planLeave, planResubscribe, runnerOnline } from './hubLogic'
 import { eventFrames, MAX_FRAME_BYTES, parseRunnerMessage, type CmuxEvent } from './protocol'
-import { RunnerHub, type HubState } from './RunnerHub'
+import { commandStatus, RunnerHub, type HubState } from './RunnerHub'
 
 const SID = '30e0516d-0000-4000-8000-000000000001'
 const SID2 = '30e0516d-0000-4000-8000-000000000002'
@@ -157,6 +157,8 @@ function fakeState() {
     storage: {
       get: vi.fn(async (k: string) => storage.get(k)),
       put: vi.fn(async (k: string, v: unknown) => void storage.set(k, v)),
+      delete: vi.fn(async (k: string) => storage.delete(k)),
+      list: vi.fn(async ({ prefix = '' }: { prefix?: string } = {}) => new Map([...storage].filter(([k]) => k.startsWith(prefix)))),
     },
     stored: storage,
     acceptWebSocket: (ws: FakeSocket, tags: string[]) => void sockets.set(ws, tags),
@@ -315,5 +317,153 @@ describe('RunnerHub', () => {
     expect(a.messages()).toEqual([{ type: 'runner', online: false }])
     const runner = await connectRunner()
     expect(runner.messages()).toEqual([{ type: 'subscribe', sessionId: SID }])
+  })
+})
+
+// ---- remote control in the hub -------------------------------------------------
+
+describe('RunnerHub remote control', () => {
+  let state: ReturnType<typeof fakeState>
+  let hub: RunnerHub
+  let now: number
+  const asWs = (s: FakeSocket) => s as unknown as WebSocket
+  const ASK_ID = 'a1b2c3d4e5f6a1b2c3d4e5f6'
+  const ask = (id = ASK_ID, ts = new Date(1_000_000).toISOString()) => ({
+    type: 'permission_ask',
+    askId: id,
+    sessionId: SID,
+    cwd: '/Users/me/git/alpha',
+    tool: 'Bash',
+    input: 'rm -rf build',
+    reason: 'r',
+    ts,
+    title: '하네스',
+  })
+
+  beforeEach(() => {
+    state = fakeState()
+    now = 1_000_000
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+  })
+
+  async function connectRunner(remote = { disabled: false, roots: ['~/Documents/git'] }) {
+    const runner = new FakeSocket()
+    await hub.acceptRunner(asWs(runner))
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'hello', version: '0.2.0', remote }))
+    return runner
+  }
+
+  async function live() {
+    const ws = new FakeSocket()
+    await hub.acceptLive(asWs(ws))
+    return ws
+  }
+
+  it('forwards a command with a reqId and returns the runner result', async () => {
+    const runner = await connectRunner()
+    const pending = hub.command({ type: 'send_message', sessionId: SID, text: 'hello' })
+    const sent = runner.messages().at(-1)!
+    expect(sent).toMatchObject({ type: 'send_message', sessionId: SID, text: 'hello' })
+    expect(sent.reqId).toMatch(/^[a-f0-9]{24}$/)
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: sent.reqId, ok: false, error: 'session_ended' }))
+    expect(await pending).toEqual({ ok: false, error: 'session_ended' })
+    expect(commandStatus({ ok: false, error: 'session_ended' })).toBe(409)
+    expect(commandStatus({ ok: false, error: 'remote_disabled' })).toBe(403)
+  })
+
+  it('answers runner_offline without a runner, and fails waiting commands when it leaves', async () => {
+    expect(await hub.command({ type: 'create_project', name: 'x' })).toEqual({ ok: false, error: 'runner_offline' })
+    const runner = await connectRunner()
+    const pending = hub.command({ type: 'create_session', projectPath: '/a', prompt: 'p' })
+    runner.readyState = 3
+    await hub.webSocketClose(asWs(runner), 1006, '')
+    expect(await pending).toEqual({ ok: false, error: 'runner_offline' })
+  })
+
+  it('times out a command the runner never answers', async () => {
+    vi.useFakeTimers()
+    try {
+      await connectRunner()
+      const pending = hub.command({ type: 'send_message', sessionId: SID, text: 'x' })
+      vi.advanceTimersByTime(30_001)
+      expect(await pending).toEqual({ ok: false, error: 'timeout' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stores open asks, sends them to every new live console, and drops them when closed', async () => {
+    const runner = await connectRunner()
+    const a = await live()
+    expect(a.messages()).toEqual([
+      { type: 'runner', online: true, remote: { disabled: false, roots: ['~/Documents/git'] } },
+      { type: 'asks', items: [] },
+    ])
+    await hub.webSocketMessage(asWs(runner), JSON.stringify(ask()))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'ask', ask: { askId: ASK_ID, input: 'rm -rf build', title: '하네스' } })
+    // The phone reconnects: it gets the open ask again.
+    const b = await live()
+    expect(b.messages()[1]).toMatchObject({ type: 'asks', items: [{ askId: ASK_ID }] })
+    // A decision for an open ask goes to the runner; one for a closed ask does not.
+    const decided = hub.command({ type: 'permission_decision', askId: ASK_ID, allow: true })
+    await new Promise((r) => setTimeout(r, 0)) // the hub checks storage first
+    expect(runner.messages().at(-1)).toMatchObject({ type: 'permission_decision', askId: ASK_ID, allow: true })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'command_result', reqId: runner.messages().at(-1)!.reqId, ok: true }))
+    expect(await decided).toEqual({ ok: true })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'permission_closed', askId: ASK_ID, by: 'console' }))
+    expect(b.messages().at(-1)).toEqual({ type: 'ask_closed', askId: ASK_ID, by: 'console' })
+    expect(await hub.openAsks()).toEqual([])
+    expect(await hub.command({ type: 'permission_decision', askId: ASK_ID, allow: true })).toEqual({ ok: false, error: 'ask_closed' })
+  })
+
+  it('closes every ask when the runner leaves, and forgets stale ones', async () => {
+    const runner = await connectRunner()
+    await hub.webSocketMessage(asWs(runner), JSON.stringify(ask()))
+    const a = await live()
+    runner.readyState = 3
+    await hub.webSocketClose(asWs(runner), 1006, '')
+    expect(a.messages().slice(-2)).toEqual([
+      { type: 'runner', online: false, remote: { disabled: false, roots: ['~/Documents/git'] } },
+      { type: 'ask_closed', askId: ASK_ID, by: 'runner_offline' },
+    ])
+    const again = await connectRunner()
+    await hub.webSocketMessage(asWs(again), JSON.stringify(ask(ASK_ID, new Date(now).toISOString())))
+    now += 136_000
+    expect(await hub.openAsks()).toEqual([])
+  })
+
+  it('reports remote.disabled from status frames in snapshots and to live consoles', async () => {
+    const runner = await connectRunner()
+    const a = await live()
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'status', remote: { disabled: true } }))
+    expect(a.messages().at(-1)).toEqual({ type: 'runner', online: true, remote: { disabled: true } })
+    expect((await hub.snapshot()).remote).toEqual({ disabled: true })
+  })
+
+  it('keeps projects from the runner', async () => {
+    const runner = await connectRunner()
+    await hub.webSocketMessage(
+      asWs(runner),
+      JSON.stringify({ type: 'projects', items: [{ name: 'alpha', path: '/r/alpha', branch: 'main', dirty: true, lastCommitAt: null, sessions: [SID, '../x'] }] }),
+    )
+    expect(await hub.projectList()).toMatchObject({
+      runnerOnline: true,
+      items: [{ name: 'alpha', path: '/r/alpha', branch: 'main', dirty: true, lastCommitAt: null, sessions: [SID] }],
+    })
+  })
+
+  it('claims each TOTP step once', async () => {
+    expect(await hub.claimTotpStep(100)).toBe(true)
+    expect(await hub.claimTotpStep(100)).toBe(false)
+    expect(await hub.claimTotpStep(99)).toBe(false)
+    expect(await hub.claimTotpStep(101)).toBe(true)
+  })
+
+  it('live consoles do not count as session viewers', async () => {
+    const runner = await connectRunner()
+    const a = await live()
+    a.readyState = 3
+    await hub.webSocketClose(asWs(a), 1001, 'bye')
+    expect(runner.messages()).toEqual([])
   })
 })

@@ -11,7 +11,7 @@
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
   },
-  // POST /api/login: 5 attempts per 60 s, keyed by client IP.
+  // POST /api/login and POST /api/stepup: 5 attempts per 60 s, keyed by client IP (separate keys).
   "ratelimits": [
     {
       "name": "LOGIN_LIMITER",
@@ -29,4 +29,5 @@
   //   CONSOLE_PASSWORD_HASH  JSON {alg, iter, salt, hash} from `npm run hash-password`
   //   SESSION_SECRET         random string, >= 32 chars (rotate to log out everywhere)
   //   RUNNER_TOKEN           soda-runner bearer token, >= 32 chars (same as ~/.config/soda-console/runner.json)
+  //   TOTP_SECRET            base32 TOTP key for the step-up before write actions (scripts/totp-setup.mjs)
 }

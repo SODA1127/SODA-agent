@@ -8,7 +8,9 @@ import {
   timingSafeEqual,
   verifySession,
 } from './auth'
-import { SESSION_ID_RE } from './cmux/protocol'
+import { ASK_ID_RE, parseConsoleCommand, SESSION_ID_RE, type ConsoleCommand } from './cmux/protocol'
+import { clearStepUpCookie, signStepUp, STEPUP_COOKIE, STEPUP_TTL_SECONDS, stepUpCookie, verifyStepUp } from './stepup'
+import { verifyTotp } from './totp'
 
 export { RunnerHub } from './cmux/RunnerHub'
 
@@ -25,12 +27,16 @@ export interface Env {
   RUNNER_HUB: DurableObjectNamespace
   /** Secret. Bearer token of the Mac soda-runner (>= 32 chars). Separate from the login. */
   RUNNER_TOKEN: string
+  /** Secret. Base32 TOTP key for the step-up before write actions (`scripts/totp-setup.mjs`). */
+  TOTP_SECRET?: string
 }
 
 // Not exported: the Worker entry module may export only handlers and classes.
 const MIN_RUNNER_TOKEN_CHARS = 32
 
 const MAX_LOGIN_BODY = 4096
+/** Write bodies: a 16 KiB message or prompt plus JSON overhead. */
+const MAX_WRITE_BODY = 64 * 1024
 
 /**
  * Files served before sign-in: the SPA bundle (the login screen is part of it) and what a
@@ -140,13 +146,42 @@ async function runnerConnect(request: Request, env: Env): Promise<Response> {
 }
 
 const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
+const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
+const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
 
 /** Cookie-authed cmux routes. Returns null when the path is not one of them. */
-async function cmuxApi(request: Request, env: Env, url: URL): Promise<Response | null> {
+async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Promise<Response | null> {
   if (url.pathname === '/api/cmux/sessions') {
-    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+    if (request.method === 'POST') return writeCommand(request, env, url, nowMs, 'create_session', {})
+    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' })
     const res = await hub(env).fetch('https://hub/sessions')
     return withHeaders(res, { 'cache-control': 'no-store' })
+  }
+  if (url.pathname === '/api/projects') {
+    if (request.method === 'POST') return writeCommand(request, env, url, nowMs, 'create_project', {})
+    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' })
+    return withHeaders(await hub(env).fetch('https://hub/projects'), { 'cache-control': 'no-store' })
+  }
+  const msg = MESSAGES_PATH.exec(url.pathname)
+  if (msg) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(msg[1])) return json({ error: 'bad_session_id' }, 400)
+    return writeCommand(request, env, url, nowMs, 'send_message', { sessionId: msg[1] })
+  }
+  const perm = PERMISSION_PATH.exec(url.pathname)
+  if (perm) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!ASK_ID_RE.test(perm[1])) return json({ error: 'bad_ask_id' }, 400)
+    return writeCommand(request, env, url, nowMs, 'permission_decision', { askId: perm[1] }, (body) => {
+      const d = (body as { decision?: unknown }).decision
+      return d === 'allow' || d === 'deny' ? { allow: d === 'allow' } : null
+    })
+  }
+  if (url.pathname === '/api/cmux/live') {
+    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+    if (request.headers.get('origin') !== url.origin) return json({ error: 'forbidden' }, 403)
+    if (!isWebSocketUpgrade(request)) return json({ error: 'upgrade_required' }, 426, { upgrade: 'websocket' })
+    return hub(env).fetch(new Request('https://hub/live', request))
   }
   const m = STREAM_PATH.exec(url.pathname)
   if (!m) return null
@@ -167,6 +202,114 @@ async function cmuxApi(request: Request, env: Env, url: URL): Promise<Response |
 function sameOrigin(request: Request, url: URL): boolean {
   const origin = request.headers.get('origin')
   return !origin || origin === url.origin
+}
+
+/**
+ * Write actions need positive proof of the same origin: an `Origin` equal to this site,
+ * or (no Origin) `Sec-Fetch-Site: same-origin`. A request with neither is refused.
+ */
+export function strictSameOrigin(request: Request, url: URL): boolean {
+  const origin = request.headers.get('origin')
+  if (origin) return origin === url.origin
+  return request.headers.get('sec-fetch-site') === 'same-origin'
+}
+
+function sessionToken(request: Request): string | undefined {
+  return readCookie(request.headers.get('cookie'), SESSION_COOKIE)
+}
+
+/** The step-up cookie's expiry (ms) when it is valid for this session, else null. */
+export async function stepUpExpiry(request: Request, env: Env, nowMs: number): Promise<number | null> {
+  if (!env.SESSION_SECRET) return null
+  try {
+    const p = await verifyStepUp(readCookie(request.headers.get('cookie'), STEPUP_COOKIE), env.SESSION_SECRET, sessionToken(request), nowMs)
+    return p ? p.exp * 1000 : null
+  } catch {
+    return null
+  }
+}
+
+async function readJson(request: Request): Promise<unknown | Response> {
+  const length = Number(request.headers.get('content-length') ?? '0')
+  if (length > MAX_WRITE_BODY) return json({ error: 'too_large' }, 413)
+  const text = await request.text()
+  if (text.length > MAX_WRITE_BODY) return json({ error: 'too_large' }, 413)
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return json({ error: 'bad_request' }, 400)
+  }
+}
+
+/**
+ * Every write: same origin, a valid step-up for this session (the session itself was checked
+ * before), a validated body, then the RunnerHub forwards it to the runner and waits.
+ */
+async function writeCommand(
+  request: Request,
+  env: Env,
+  url: URL,
+  nowMs: number,
+  type: ConsoleCommand['type'],
+  fromPath: Record<string, unknown>,
+  mapBody: (body: Record<string, unknown>) => Record<string, unknown> | null = (b) => b,
+): Promise<Response> {
+  if (!strictSameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+  if ((await stepUpExpiry(request, env, nowMs)) === null) return json({ error: 'stepup_required' }, 401)
+  const body = await readJson(request)
+  if (body instanceof Response) return body
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return json({ error: 'bad_request' }, 400)
+  const mapped = mapBody(body as Record<string, unknown>)
+  if (!mapped) return json({ error: 'bad_request' }, 400)
+  const cmd = parseConsoleCommand(type, { ...mapped, ...fromPath })
+  if ('error' in cmd) return json({ error: cmd.error }, 400)
+  const res = await hub(env).fetch('https://hub/command', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(cmd),
+  })
+  return withHeaders(res, { 'cache-control': 'no-store' })
+}
+
+/** `GET /api/stepup`: state. `POST /api/stepup {code}`: verify a TOTP code. `POST {lock:true}`: forget it. */
+async function stepUp(request: Request, env: Env, url: URL, nowMs: number): Promise<Response> {
+  if (request.method === 'GET') {
+    const exp = await stepUpExpiry(request, env, nowMs)
+    return json({
+      configured: !!env.TOTP_SECRET,
+      active: exp !== null,
+      expiresAt: exp ? new Date(exp).toISOString() : null,
+    })
+  }
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' })
+  if (!strictSameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
+  const body = await readJson(request)
+  if (body instanceof Response) return body
+  const { code, lock } = (body ?? {}) as { code?: unknown; lock?: unknown }
+  if (lock === true) return json({ ok: true, active: false }, 200, { 'set-cookie': clearStepUpCookie() })
+
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown'
+  const { success } = await env.LOGIN_LIMITER.limit({ key: `stepup:${ip}` })
+  if (!success) return json({ error: 'rate_limited' }, 429, { 'retry-after': '60' })
+  if (!env.TOTP_SECRET) return json({ error: 'not_configured' }, 503)
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return json({ error: 'bad_code' }, 400)
+  let step: number | null
+  try {
+    step = await verifyTotp(env.TOTP_SECRET, code, nowMs)
+  } catch {
+    return json({ error: 'not_configured' }, 503)
+  }
+  if (step === null) return json({ error: 'invalid_code' }, 401)
+  const claim = await hub(env).fetch('https://hub/stepup/claim', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ step }),
+  })
+  if (claim.status === 409) return json({ error: 'code_reused' }, 401)
+  if (!claim.ok) return json({ error: 'unavailable' }, 503)
+  const token = await signStepUp(env.SESSION_SECRET, sessionToken(request)!, nowMs)
+  const exp = (Math.floor(nowMs / 1000) + STEPUP_TTL_SECONDS) * 1000
+  return json({ ok: true, active: true, expiresAt: new Date(exp).toISOString() }, 200, { 'set-cookie': stepUpCookie(token) })
 }
 
 export async function isAuthenticated(request: Request, env: Env, nowMs: number): Promise<boolean> {
@@ -229,7 +372,9 @@ async function api(request: Request, env: Env, url: URL, nowMs: number): Promise
   if (pathname === '/api/logout') {
     if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!sameOrigin(request, url)) return json({ error: 'forbidden' }, 403)
-    return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie() })
+    const out = json({ ok: true }, 200, { 'set-cookie': clearSessionCookie() })
+    out.headers.append('set-cookie', clearStepUpCookie())
+    return out
   }
   if (pathname === '/api/session') {
     if (method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
@@ -237,7 +382,8 @@ async function api(request: Request, env: Env, url: URL, nowMs: number): Promise
   }
 
   if (!(await isAuthenticated(request, env, nowMs))) return json({ error: 'unauthorized' }, 401)
-  const cmux = await cmuxApi(request, env, url)
+  if (pathname === '/api/stepup') return stepUp(request, env, url, nowMs)
+  const cmux = await cmuxApi(request, env, url, nowMs)
   if (cmux) return cmux
   // Sprint routes arrive with the SprintHub backend; the console mocks them for now.
   return json({ error: 'not_found' }, 404)

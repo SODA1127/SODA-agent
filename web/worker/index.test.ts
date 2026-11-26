@@ -210,8 +210,8 @@ describe('gate', () => {
     }
   })
 
-  it('lets a signed-in user through to /api/* (404 until the backend exists)', async () => {
-    const res = await handle(req('/api/projects', { cookie: await validCookie() }), env, NOW)
+  it('lets a signed-in user through to /api/* (sprint routes 404 until the backend exists)', async () => {
+    const res = await handle(req('/api/skills', { cookie: await validCookie() }), env, NOW)
     expect(res.status).toBe(404)
   })
 
