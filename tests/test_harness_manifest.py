@@ -158,3 +158,40 @@ def test_cli_no_sandbox_checked_against_effective_profile(monkeypatch, capsys):
         cli.main()
     assert e.value.code == 1  # the sprint "failed", but the option was accepted
     assert called[0].profile == "full" and called[0].sandbox is False
+
+
+def test_mcp_servers_join_the_registry_and_close_at_sprint_end(repo: Path, tmp_path: Path, monkeypatch):
+    from tests.protocols.test_mcp_client import fake, wait_dead
+
+    seen = spy_generate(monkeypatch)
+    starts = tmp_path / "starts.txt"
+    provider = ScriptedProvider([Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
+                                 Completion("done", [], "stop")])
+    h = manifest_harness(repo, tmp_path, provider, {"mcp_servers": [fake("f", "--start-count", str(starts))]})
+    assert h.run_sprint("fix").unwrap().state is HarnessState.DONE
+    assert "f__echo" in seen["registry"]
+    pid = int(starts.read_text().split()[0])
+    assert wait_dead(pid)  # closed in finally
+    # the model was offered the remote tool
+    assert any(s["function"]["name"] == "f__echo" for s in provider.tools_seen[0])
+
+
+def test_mcp_servers_are_not_started_for_read_only(repo: Path, tmp_path: Path, monkeypatch):
+    from tests.protocols.test_mcp_client import fake
+
+    seen = spy_generate(monkeypatch)
+    starts = tmp_path / "starts.txt"
+    provider = ScriptedProvider([Completion("report", [], "stop")])
+    h = manifest_harness(repo, tmp_path, provider,
+                         {"profile": "read-only", "mcp_servers": [fake("f", "--start-count", str(starts))]})
+    h.evaluator.judge_report = lambda c, text, r: TypedResult.ok(EvaluationResult(True, 90, [], "ok"))
+    h.run_sprint("look")
+    assert "f__echo" not in seen["registry"]
+    assert not starts.exists()
+
+
+def test_bad_mcp_servers_fail_the_sprint(repo: Path, tmp_path: Path):
+    h = manifest_harness(repo, tmp_path, ScriptedProvider([]),
+                         {"mcp_servers": [{"name": "a", "command": "x"}, {"name": "a", "command": "y"}]})
+    res = h.run_sprint("x")
+    assert not res.is_ok() and "duplicate MCP server" in res.error

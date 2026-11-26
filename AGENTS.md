@@ -89,6 +89,12 @@ soda-agent/
 - `notify`는 `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`(환경 변수, 없으면 `jobs/.env`). 토큰은 결과·로그·오류에 남기지 않는다.
 - 스케줄러는 없다. openclaw cron이 부른다. 지금 cron은 `jobs/` 스크립트를 직접 부르고, `workflows/`는 같은 잡의 대체 경로다.
 
+### MCP 서버 (스킬 `mcp_servers:`, `core/protocols/mcp_client.py`)
+- 레포 스프린트가 worktree를 cwd로 띄우고, 도구를 `<server>__<tool>` 이름으로 레지스트리에 더한다. 스프린트가 끝나면(`finally`) 프로세스 그룹째 SIGKILL.
+- 원격 도구는 read-only가 아니다: `read-only` → 서버를 띄우지 않음, `workspace-write` → ASK(무인이면 DENY), `full` → ALLOW. 스킬 `tools:` 목록은 내장 도구에만 적용된다.
+- MCP 서버는 sandbox 밖에서 돈다(사람이 설정한 명령). env는 `PATH HOME TERM LANG LC_ALL TMPDIR` + spec의 `env`만. API 키는 넘어가지 않는다.
+- 상한: 서버 16, 도구 128, 설명 1 KiB, 스키마 4 KiB, 프레임 4 MiB. 타임아웃·연결 끊김 → dead 표시, 다음 호출 때 지수 backoff로 재시작(최대 3회).
+
 ### 출력 모드 (스킬 `output:`)
 - `diff` (쓰기 프로필 기본): 빈 diff면 실패, 통과하면 브랜치에 커밋.
 - `report` (`read-only` 기본, `read-only`면 항상): 파일을 바꾸면 실패(`unchanged` 센서), verify는 그대로 실행, forbidden·문법 검사는 생략. Judge는 diff 대신 에이전트의 최종 보고서와 센서 증거를 본다. 통과해도 커밋하지 않고 worktree를 지운다. 보고서는 `SprintResult.report`와 일지에 남는다. `read-only`에서는 Planner verify 명령을 버린다(게이트가 모두 거부하므로). 스킬 `verify:`만 돈다.

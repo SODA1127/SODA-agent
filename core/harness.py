@@ -23,6 +23,7 @@ from core.agents.events import AgentEvent
 from core.agents.tool_loop import LoopResult
 from core.sensors import RealSensorReport, resolve_verify_commands, run_real_sensors
 from core.tools.permission import PermissionGate, redact_args, redact_secrets
+from core.protocols.mcp_client import McpToolset
 from core.workspace import SprintWorkspace, commit_all, create_workspace, diff, diff_stat, discard
 
 logger = logging.getLogger(__name__)
@@ -307,6 +308,7 @@ class Harness:
         profile = cfg.profile
         ws: Optional[SprintWorkspace] = None
         sprint_tmp: Optional[Path] = None
+        mcp: Optional[McpToolset] = None
         passed = False
         committed = False
         keep = False  # set only as the try block's last step: branch fate == reported state
@@ -340,6 +342,7 @@ class Harness:
             # The sprint's own temp dir: the only temp dir the sandbox lets
             # commands write (shared /tmp and $TMPDIR are not writable).
             sprint_tmp = Path(tempfile.mkdtemp(prefix="soda-sprint-")).resolve()
+            mcp = self._start_mcp(skill_config.get("mcp_servers"), profile, ws.path, registry)
 
             knowledge = self.knowledge.load_all()
 
@@ -462,6 +465,11 @@ class Harness:
             except OSError as rec_err:
                 logger.warning("could not record failure: %s", rec_err)
         finally:
+            if mcp is not None:
+                try:
+                    mcp.close()
+                except Exception as e:  # noqa: BLE001 — do not mask the sprint result
+                    logger.error("could not stop MCP servers: %s", e)
             if sprint_tmp is not None:
                 shutil.rmtree(sprint_tmp, ignore_errors=True)
             if ws is not None:
@@ -489,6 +497,26 @@ class Harness:
         if error is not None:
             return TypedResult.fail(error)
         return TypedResult.ok(result)
+
+    def _start_mcp(self, servers: Any, profile: str, cwd: Path,
+                   registry: ToolRegistry) -> Optional[McpToolset]:
+        """Start the skill's ``mcp_servers`` in the worktree and add their
+        tools (``server__tool``) to ``registry``. Not for read-only runs: the
+        gate denies every remote tool there. The caller closes the toolset."""
+        if not servers:
+            return None
+        if profile == "read-only":
+            self._log(f"   read-only: not starting {len(servers)} MCP server(s)")
+            return None
+        toolset = McpToolset(servers)
+        try:
+            toolset.start(cwd)
+            added = toolset.register_into(registry)
+        except BaseException:
+            toolset.close()
+            raise
+        self._log(f"   MCP: {len(servers)} server(s), {added} tool(s)")
+        return toolset
 
     @staticmethod
     def _retry_feedback(loop: LoopResult, evidence: str, output: str = "diff") -> str:
