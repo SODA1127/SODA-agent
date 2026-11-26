@@ -15,7 +15,24 @@ export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'tasks'; items: CmuxTask[] }
 )
+
+/**
+ * A background task of the session (runner/sodarun/tasks.py). A `tasks` event is a full
+ * snapshot that replaces the previous one; the runner sends it with every subscribe answer.
+ */
+export interface CmuxTask {
+  /** The launching tool_use id. */
+  id: string
+  kind: 'agent' | 'bash' | 'workflow'
+  /** Redacted on the Mac, at most 120 characters. Never the prompt or the report. */
+  description: string
+  subagentType?: string
+  startedAt: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  endedAt?: string
+}
 
 export interface CmuxSessionItem {
   id: string
@@ -164,6 +181,28 @@ const isStr = (v: unknown): v is string => typeof v === 'string'
 const isSeq = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0
 const MAX_ITEMS = 500
 
+export const MAX_TASKS = 50
+export const TASK_DESCRIPTION_CHARS = 120
+const TASK_KINDS = new Set(['agent', 'bash', 'workflow'])
+const TASK_STATUSES = new Set(['running', 'completed', 'failed', 'stopped'])
+const TASK_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+const isTime = (v: unknown): v is string => isStr(v) && v.length <= 40 && !Number.isNaN(Date.parse(v))
+
+function toTask(v: unknown): CmuxTask | null {
+  if (!isObj(v) || !isStr(v.id) || !TASK_ID_RE.test(v.id) || !isStr(v.description) || !isTime(v.startedAt)) return null
+  if (!isStr(v.kind) || !TASK_KINDS.has(v.kind) || !isStr(v.status) || !TASK_STATUSES.has(v.status)) return null
+  const task: CmuxTask = {
+    id: v.id,
+    kind: v.kind as CmuxTask['kind'],
+    description: v.description.slice(0, TASK_DESCRIPTION_CHARS),
+    startedAt: v.startedAt,
+    status: v.status as CmuxTask['status'],
+  }
+  if (isStr(v.subagentType) && v.subagentType.trim()) task.subagentType = v.subagentType.slice(0, 64)
+  if (isTime(v.endedAt)) task.endedAt = v.endedAt
+  return task
+}
+
 function toEvent(v: unknown): CmuxEvent | null {
   if (!isObj(v) || !isSeq(v.seq) || !isSeq(v.sub)) return null
   const base = { seq: v.seq, sub: v.sub, ...(isStr(v.ts) ? { ts: v.ts } : {}) }
@@ -180,6 +219,9 @@ function toEvent(v: unknown): CmuxEvent | null {
   }
   if (v.kind === 'tool_result' && isStr(v.id) && typeof v.ok === 'boolean' && isStr(v.text)) {
     return { ...base, kind: 'tool_result', id: v.id, ok: v.ok, text: v.text }
+  }
+  if (v.kind === 'tasks' && Array.isArray(v.items)) {
+    return { ...base, kind: 'tasks', items: v.items.slice(0, MAX_TASKS).map(toTask).filter((x): x is CmuxTask => x !== null) }
   }
   return null
 }

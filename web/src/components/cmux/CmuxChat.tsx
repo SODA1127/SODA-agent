@@ -15,6 +15,7 @@ import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
 import { Composer } from './Composer'
+import { TasksPanel } from './TasksPanel'
 import { TrustCard } from './TrustCard'
 
 /** Distance from the bottom (px) that still counts as "following". */
@@ -189,6 +190,7 @@ export function CmuxChat({
           </button>
         )}
       </div>
+      <TasksPanel tasks={state.tasks?.items} />
       <Composer
         sessionId={sessionId}
         blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
