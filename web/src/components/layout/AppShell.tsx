@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, type ComponentType } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { Link, Outlet, useLocation, useMatch } from 'react-router'
 import { useApi } from '../../api/ApiContext'
 import { useOnline } from '../../hooks/useOnline'
 import { cx } from '../../lib/format'
+import { applyUpdate, pwaStore } from '../../pwa/pwa'
 import { useDisconnected, useHub } from '../../state/HubContext'
 import { ActivityIcon, FolderIcon, OfflineIcon, PlusIcon, SettingsIcon, TerminalIcon } from '../icons'
 import { PermissionDock } from '../permission/PermissionSheet'
@@ -40,7 +41,7 @@ export function AppShell() {
     <div className="min-h-dvh bg-bg text-fg lg:flex">
       <Sidebar />
       <div className="min-w-0 flex-1">
-        <DisconnectBanner />
+        <TopBanners />
         <main className={cx('min-w-0', !fullScreen && 'pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0')}>
           <Outlet />
         </main>
@@ -148,20 +149,22 @@ function TabBar() {
   )
 }
 
-function DisconnectBanner() {
+function TopBanners() {
   const hub = useHub()
   const disconnected = useDisconnected()
   const online = useOnline()
+  const { updateReady } = useSyncExternalStore(pwaStore.subscribe, pwaStore.get, pwaStore.get)
   const ref = useRef<HTMLDivElement>(null)
-  const visible = !online || disconnected
+  const offline = !online || disconnected
+  const visible = offline || updateReady
 
-  // Sticky screen headers sit below the banner while it shows.
+  // Sticky screen headers sit below the banners while they show.
   useLayoutEffect(() => {
     const root = document.documentElement
     const h = visible ? (ref.current?.offsetHeight ?? 44) : 0
     root.style.setProperty('--banner-h', `${h}px`)
     return () => root.style.setProperty('--banner-h', '0px')
-  }, [visible])
+  }, [visible, offline, updateReady])
 
   useEffect(() => {
     const onOnline = () => hub.reconnectNow()
@@ -171,27 +174,44 @@ function DisconnectBanner() {
 
   if (!visible) return null
   return (
-    <div
-      ref={ref}
-      role="status"
-      data-testid="disconnect-banner"
-      className="pt-safe sticky top-0 z-40 border-b border-fail/30 bg-fail-soft text-fail backdrop-blur"
-    >
-      <div className="flex min-h-11 items-center gap-2.5 px-4 text-sm lg:px-6">
-        <OfflineIcon size={18} className="shrink-0" />
-        <span className="min-w-0 flex-1">
-          {online ? '서버 연결이 끊겼습니다. 다시 연결하는 중…' : '오프라인입니다. 네트워크가 돌아오면 다시 연결합니다.'}
-        </span>
-        {online && (
+    <div ref={ref} className="pt-safe sticky top-0 z-40 bg-bg">
+      {updateReady && (
+        <div
+          role="status"
+          data-testid="update-banner"
+          className="flex min-h-11 items-center gap-2.5 border-b border-accent/30 bg-accent-soft px-4 text-sm text-accent lg:px-6"
+        >
+          <span className="min-w-0 flex-1">새 버전이 준비됐습니다.</span>
           <button
             type="button"
-            onClick={() => hub.reconnectNow()}
-            className="min-h-11 shrink-0 rounded-md px-2 font-medium underline underline-offset-2"
+            onClick={applyUpdate}
+            className="min-h-11 shrink-0 rounded-md px-2 font-semibold underline underline-offset-2"
           >
-            지금 재시도
+            업데이트
           </button>
-        )}
-      </div>
+        </div>
+      )}
+      {offline && (
+        <div
+          role="status"
+          data-testid="disconnect-banner"
+          className="flex min-h-11 items-center gap-2.5 border-b border-fail/30 bg-fail-soft px-4 text-sm text-fail backdrop-blur lg:px-6"
+        >
+          <OfflineIcon size={18} className="shrink-0" />
+          <span className="min-w-0 flex-1">
+            {online ? '서버 연결이 끊겼습니다. 다시 연결하는 중…' : '오프라인입니다. 네트워크가 돌아오면 다시 연결합니다.'}
+          </span>
+          {online && (
+            <button
+              type="button"
+              onClick={() => hub.reconnectNow()}
+              className="min-h-11 shrink-0 rounded-md px-2 font-medium underline underline-offset-2"
+            >
+              지금 재시도
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

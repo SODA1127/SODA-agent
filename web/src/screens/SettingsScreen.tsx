@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { mockSprints } from '../api'
 import { useApi } from '../api/ApiContext'
@@ -7,6 +7,7 @@ import { authDisabled, logout } from '../auth/auth'
 import { sessionKey } from '../auth/AuthGate'
 import { Button, ScreenHeader, Section } from '../components/ui'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { isIos, isStandalone, promptInstall, pwaStore } from '../pwa/pwa'
 
 export function SettingsScreen() {
   const api = useApi()
@@ -24,6 +25,12 @@ export function SettingsScreen() {
         <Section title="화면">
           <Card>
             <Row label="테마" value={`시스템 설정을 따름 (지금: ${dark ? '다크' : '라이트'})`} />
+          </Card>
+        </Section>
+
+        <Section title="홈 화면에 추가">
+          <Card>
+            <InstallHelp />
           </Card>
         </Section>
 
@@ -85,6 +92,48 @@ export function SettingsScreen() {
 
         <p className="text-center font-mono text-xs text-faint">soda-console 0.1.0</p>
       </div>
+    </div>
+  )
+}
+
+function InstallHelp() {
+  const { canInstall } = useSyncExternalStore(pwaStore.subscribe, pwaStore.get, pwaStore.get)
+  const standaloneQuery = useMediaQuery('(display-mode: standalone)')
+  const standalone = standaloneQuery || isStandalone()
+  const ios = isIos()
+  return (
+    <div data-testid="install-help">
+      <Row
+        label="상태"
+        value={
+          <span data-testid="install-state" className={standalone ? 'font-medium text-ok' : undefined}>
+            {standalone ? '설치됨 · 앱으로 실행 중' : '브라우저에서 실행 중'}
+          </span>
+        }
+      />
+      {!standalone && (
+        <div className="space-y-3 py-3 text-[13px] text-muted">
+          {ios ? (
+            <p>
+              Safari 아래쪽 <span className="font-medium text-fg">공유</span> 버튼 →{' '}
+              <span className="font-medium text-fg">홈 화면에 추가</span>를 누르세요. 홈 화면의 SODA 아이콘으로 열면 주소창 없이
+              전체 화면으로 열립니다.
+            </p>
+          ) : canInstall ? (
+            <>
+              <p>이 기기에 SODA 앱으로 설치할 수 있습니다.</p>
+              <Button variant="primary" className="w-full" data-testid="install-button" onClick={() => void promptInstall()}>
+                앱 설치
+              </Button>
+            </>
+          ) : (
+            <p>
+              Android Chrome: 메뉴(⋮) → <span className="font-medium text-fg">앱 설치</span> 또는{' '}
+              <span className="font-medium text-fg">홈 화면에 추가</span>. iPhone: Safari 공유 버튼 → 홈 화면에 추가.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
