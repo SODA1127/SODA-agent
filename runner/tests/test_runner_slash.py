@@ -292,17 +292,28 @@ def test_send_slash_refuses_bad_text_without_touching_cmux(tmp_path, home, proje
     assert audit["result"] == "refused" and code in audit["detail"]
 
 
-def test_send_slash_busy_and_unknown_state(tmp_path, home, project):
-    run = FakeRun(sidebar="status_count=1\n  claude_code=Running icon=bolt.fill work=running\n")
-    ctl, _ = make(tmp_path, home, run)
-    assert asyncio.run(ctl.execute(msg("/compact"))) == (False, None, "busy")
-    assert [a[1] for a in run.calls] == ["sidebar-state"]
-    run2 = FakeRun(sidebar="cwd=/x\n")
-    ctl2, _ = make(tmp_path, home, run2)
-    assert asyncio.run(ctl2.execute(msg("/compact"))) == (False, None, "not_idle")
+def test_send_slash_types_while_running_or_unknown(tmp_path, home, project):
+    # Claude Code queues input typed while it works (same as typing in the cmux terminal),
+    # and cmux itself refuses to type over a draft or into an open dialog.
+    for sidebar in ("status_count=1\n  claude_code=Running icon=bolt.fill work=running\n", "cwd=/x\n"):
+        run = FakeRun(sidebar=sidebar)
+        ctl, _ = make(tmp_path, home, run)
+        ok, _data, err = asyncio.run(ctl.execute(msg("/compact")))
+        assert ok and err is None
+        assert "send" in [a[1] for a in run.calls]
     run3 = FakeRun(fail={"sidebar-state"})
     ctl3, _ = make(tmp_path, home, run3)
-    assert asyncio.run(ctl3.execute(msg("/compact")))[2] == "not_idle"
+    assert asyncio.run(ctl3.execute(msg("/compact")))[0] is True
+
+
+def test_send_slash_refuses_trust_prompt_and_reports_cmux_refusal(tmp_path, home, project):
+    run = FakeRun(sidebar="status_count=1\n  claude_code=trust this folder icon=bell.fill\n")
+    ctl, _ = make(tmp_path, home, run)
+    assert asyncio.run(ctl.execute(msg("/compact")))[2] == "needs_trust"
+    assert "send" not in [a[1] for a in run.calls]
+    run2 = FakeRun(fail={"send"})
+    ctl2, _ = make(tmp_path, home, run2)
+    assert asyncio.run(ctl2.execute(msg("/compact")))[2] == "prompt_busy"
 
 
 def test_send_slash_disabled_switch(tmp_path, home, project):
@@ -328,7 +339,7 @@ def test_send_slash_needs_a_live_session_with_a_surface(tmp_path, home, project)
 def test_send_slash_cmux_refusal(tmp_path, home, project):
     run = FakeRun(fail={"send"})
     ctl, _ = make(tmp_path, home, run)
-    assert asyncio.run(ctl.execute(msg("/compact")))[2] == "cmux_failed"
+    assert asyncio.run(ctl.execute(msg("/compact")))[2] == "prompt_busy"
     assert "send-key" not in [a[1] for a in run.calls]
 
 

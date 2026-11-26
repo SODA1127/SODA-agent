@@ -17,7 +17,8 @@ export type SlashOutcome = 'sent' | 'failed' | 'cancelled'
 const SENT_SHOWN_MS = 4000
 /** A console without a catalog asks for one at most this often (the hub limits it too). */
 const CATALOG_ASK_MS = 10_000
-export const SESSION_BUSY = '세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.'
+export const SESSION_BUSY = '입력창에 쓰던 글이나 열린 창이 있어요. Mac에서 정리한 뒤 다시 보내 주세요.'
+export const NEEDS_TRUST = '먼저 이 폴더 신뢰를 승인해 주세요.'
 
 /**
  * The composer's `/` menu and slash command sending.
@@ -139,9 +140,11 @@ export function useSlashCommands({
           setStatus(null)
           return 'cancelled'
         }
-        // `busy` here means Claude is working (the same code means "too many uploads" elsewhere).
-        const busy = e instanceof ApiError && e.code === 'busy'
-        const error = busy ? SESSION_BUSY : errorText(e, '명령을 보내지 못했습니다.')
+        // cmux refused to type over a draft or into an open dialog. (A running session is fine:
+        // Claude Code queues typed input.) `busy` elsewhere means "too many uploads".
+        const code = e instanceof ApiError ? e.code : ''
+        const busy = code === 'prompt_busy'
+        const error = busy ? SESSION_BUSY : code === 'needs_trust' ? NEEDS_TRUST : errorText(e, '명령을 보내지 못했습니다.')
         setStatus({ kind: busy ? 'busy' : 'failed', text: body, error })
         return 'failed'
       }

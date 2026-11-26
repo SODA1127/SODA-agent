@@ -99,7 +99,8 @@ export interface ConsoleApi {
   /** Asks for the session's `/` menu on its open stream (it arrives as a `catalog` frame). False when no stream is open. */
   requestCmuxCatalog(sessionId: string): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
-  /** Types `/name args` into the session's terminal prompt (only while it is idle; `busy` otherwise). */
+  /** Types `/name args` into the session's terminal prompt, also while it runs (Claude Code queues it).
+   *  `prompt_busy`: cmux refused (draft or dialog open); `needs_trust`: the folder-trust dialog is open. */
   sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>
   /** The session's visible terminal screen (read only, but a step-up action like every cmux write). */
   readCmuxScreen(sessionId: string): Promise<CmuxScreen>
@@ -168,6 +169,8 @@ const ERROR_TEXT: Record<string, string> = {
   trust_still_showing: 'Enter를 보냈지만 확인 창이 그대로입니다. Mac에서 확인하세요.',
   no_surface: '이 세션의 cmux 터미널을 찾지 못했습니다.',
   not_idle: '세션이 입력을 기다리는 상태가 아니에요. 잠시 뒤 다시 보내 주세요.',
+  prompt_busy: '입력창에 쓰던 글이나 열린 창이 있어요. Mac에서 정리한 뒤 다시 보내 주세요.',
+  needs_trust: '먼저 이 폴더 신뢰를 승인해 주세요.',
   unknown_command: '이 세션에서 쓸 수 없는 명령이에요.',
   bad_key: '보낼 수 없는 키예요.',
   bad_type: '이미지(png·jpeg·webp·gif·heic)나 영상(mp4·mov)만 보낼 수 있습니다.',

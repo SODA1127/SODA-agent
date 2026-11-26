@@ -93,6 +93,8 @@ export function commandStatus(r: CommandResult): number {
     case 'out_of_order':
     case 'busy':
     case 'not_idle':
+    case 'prompt_busy':
+    case 'needs_trust':
       return 409
     case 'too_large':
       return 413

@@ -154,7 +154,7 @@ describe('slash menu in the composer', () => {
     await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
     const status = await screen.findByTestId('slash-status')
     await waitFor(() => expect(status).toHaveAttribute('data-status', 'busy'))
-    expect(status).toHaveTextContent('세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.')
+    expect(status).toHaveTextContent('입력창에 쓰던 글이나 열린 창이 있어요. Mac에서 정리한 뒤 다시 보내 주세요.')
     await user.click(screen.getByTestId('slash-retry'))
     await waitFor(() => expect(screen.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent'))
   })

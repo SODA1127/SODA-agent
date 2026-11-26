@@ -68,7 +68,7 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * (deploy builds default to `http`, dev and e2e builds to `mock`).
  * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
  * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled),
- * `?sendfail=1` (the next mock cmux send fails), `?slashbusy=1` (the first mock slash command answers `busy`),
+ * `?sendfail=1` (the next mock cmux send fails), `?slashbusy=1` (the first mock slash command answers `prompt_busy`),
  * `?nocatalog=1` (mock chat streams send no `/` menu until the console asks for it),
  * `?eventfirst=1` (a sent message's transcript line arrives before the send result),
  * `?histslow=<ms>` (older pages answer late), `?histdrop=<n>` (the next n older-page requests get no answer),

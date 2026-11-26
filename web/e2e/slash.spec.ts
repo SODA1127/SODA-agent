@@ -79,7 +79,7 @@ test('slash menu: filter, keys or tap, then the command runs', async ({ page }, 
   await expect(page.getByTestId('bubble-pending')).toHaveCount(0)
 })
 
-test('slash command while the session works: busy, then retry', async ({ page }, info) => {
+test('slash command when cmux refuses (draft or dialog): message, then retry', async ({ page }, info) => {
   await page.goto(`/cmux/${CMUX_WEB}?stepup=1&slashbusy=1`)
   const box = page.getByRole('textbox', { name: '메시지' })
   await expect(page.getByTestId('bubble-assistant').last()).toBeVisible()
@@ -88,7 +88,7 @@ test('slash command while the session works: busy, then retry', async ({ page },
   await page.getByTestId('composer-send').click()
   const status = page.getByTestId('slash-status')
   await expect(status).toHaveAttribute('data-status', 'busy')
-  await expect(status).toContainText('세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.')
+  await expect(status).toContainText('입력창에 쓰던 글이나 열린 창이 있어요. Mac에서 정리한 뒤 다시 보내 주세요.')
   await assertNoHorizontalOverflow(page, info)
   await shot(page, info, '63-slash-busy')
   await page.getByTestId('slash-retry').click()

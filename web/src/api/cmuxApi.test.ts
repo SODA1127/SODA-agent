@@ -29,10 +29,13 @@ describe('MockApi cmux', () => {
     expect(later[2].type === 'events' && later[2].events.every((e) => e.seq > mid)).toBe(true)
   })
 
-  it('runs a known slash command, answers busy while the session runs, refuses the rest', async () => {
+  it('runs a known slash command, also while the session runs, refuses the rest', async () => {
     api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true })
     expect(await api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact keep the plan ')).toEqual({ command: 'compact', confirmed: true })
-    await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.live, '/compact')).rejects.toMatchObject({ code: 'busy', status: 409 })
+    // Claude Code queues typed input while it works, as in the cmux terminal.
+    expect(await api.sendCmuxSlash(MOCK_CMUX_IDS.live, '/compact')).toMatchObject({ command: 'compact' })
+    const refusing = new MockApi({ latency: 0, autoStart: false, stepUpActive: true, cmuxSlashBusy: 1 })
+    await expect(refusing.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact')).rejects.toMatchObject({ code: 'prompt_busy', status: 409 })
     await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/nope')).rejects.toMatchObject({ code: 'unknown_command' })
     await expect(api.sendCmuxSlash(MOCK_CMUX_IDS.web, '/compact\nx')).rejects.toMatchObject({ code: 'bad_input' })
     await api.lockStepUp()

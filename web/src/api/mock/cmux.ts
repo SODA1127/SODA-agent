@@ -678,9 +678,11 @@ export class MockCmux {
     if (!m || /[\u0000-\u001f\u007f\\]/.test(t)) throw new ApiError(400, 'bad_input', 'bad_input')
     if (new TextEncoder().encode(t).byteLength > MAX_SLASH_BYTES) throw new ApiError(400, 'too_large', 'too_large')
     if (!MOCK_CATALOG.some((e) => e.name === m[1])) throw new ApiError(400, 'unknown_command', 'unknown_command')
-    if (this.slashBusy > 0 || rec.session.status === 'running') {
+    // Like the runner: typing works while Claude runs (it queues the input); cmux only refuses
+    // over a draft or an open dialog, which `slashBusy` simulates.
+    if (this.slashBusy > 0) {
       this.slashBusy = Math.max(0, this.slashBusy - 1)
-      throw new ApiError(409, 'busy', 'busy')
+      throw new ApiError(409, 'prompt_busy', 'prompt_busy')
     }
     if (MOCK_CATALOG.find((e) => e.name === m[1])?.interactive) {
       // A panel opens in the terminal; nothing reaches the transcript. The runner reads the screen.
