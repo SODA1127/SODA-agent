@@ -65,7 +65,7 @@ export function CmuxChat({
   /** From the sessions list (the stream's own `runner` frame wins once it arrives). */
   listRunnerOnline?: boolean
 }) {
-  const { state, status, reconnecting, reconnectNow } = useCmuxStream(sessionId)
+  const { state, status, reconnecting, reconnectNow, loadOlder } = useCmuxStream(sessionId)
   const pendingAll = usePendingMessages(sessionId)
   // Bubbles the transcript already shows are hidden at once and dropped from the store after render.
   const pending = useMemo(() => reconcile(pendingAll, state, knownIds(sessionId)).open, [pendingAll, state, sessionId])
@@ -80,6 +80,11 @@ export function CmuxChat({
   const content = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const shown = useRef(0)
+  // Older history is prepended: the first visible item keeps its place on screen.
+  const anchor = useRef<{ key: string; top: number } | null>(null)
+  const firstKey = useRef<string | undefined>(undefined)
+  const lastKey = useRef<string | undefined>(undefined)
+  const autoPages = useRef(0)
   const [unseen, setUnseen] = useState(0)
   // On mobile the permission pill floats just above the footer; keep the jump button clear of it.
   const pillShown = usePermissions().queue.length > 0
@@ -93,16 +98,63 @@ export function CmuxChat({
     else el.scrollTop = el.scrollHeight
   }, [])
 
-  // New items: stay pinned when following, otherwise count them for the jump button.
-  // A message the user just sent always scrolls into view.
+  /** Remembers the first item visible at the top of the list and its offset. */
+  const captureAnchor = useCallback(() => {
+    const box = scroll.current
+    if (!box || !content.current) return
+    const top = box.getBoundingClientRect().top
+    for (const el of content.current.querySelectorAll<HTMLElement>('[data-key]')) {
+      const r = el.getBoundingClientRect()
+      if (r.bottom > top) {
+        anchor.current = { key: el.dataset.key!, top: r.top - top }
+        return
+      }
+    }
+  }, [])
+
+  const loadEarlier = useCallback(() => {
+    captureAnchor()
+    loadOlder()
+  }, [captureAnchor, loadOlder])
+
+  // New items: stay pinned when following, otherwise count the appended ones for the jump button.
+  // Prepended (older) items keep the anchor item in place. A sent message always scrolls into view.
   useLayoutEffect(() => {
-    const added = state.items.length - shown.current
-    shown.current = state.items.length
+    const items = state.items
+    const prevFirst = firstKey.current
+    const prevLast = lastKey.current
+    firstKey.current = items[0]?.key
+    lastKey.current = items.at(-1)?.key
+    const lastIdx = prevLast ? items.findIndex((i) => i.key === prevLast) : -1
+    const added = lastIdx >= 0 ? items.length - 1 - lastIdx : items.length - shown.current
+    shown.current = items.length
+    const prepended = !!prevFirst && items.length > 0 && items[0].key !== prevFirst
     const sent = pending.length > sentCount.current
     sentCount.current = pending.length
     if (following.current || sent) toBottom()
-    else if (added > 0) setUnseen((n) => n + added)
+    else {
+      const a = anchor.current
+      const box = scroll.current
+      if (prepended && a && box) {
+        const el = content.current?.querySelector<HTMLElement>(`[data-key="${a.key}"]`)
+        if (el) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - a.top
+      }
+      if (added > 0) setUnseen((n) => n + added)
+    }
   }, [state.items, state.tools, pending.length, toBottom])
+
+  // The first screen should hold at least two screens of messages: the 200-line tail can map to a
+  // few bubbles only (tool lines), so ask for up to two older pages while it is short.
+  useEffect(() => {
+    const box = scroll.current
+    const inner = content.current
+    if (!box || !inner || status !== 'open' || state.items.length === 0) return
+    if (state.historyLoading || state.hasMore === false || state.historyError || autoPages.current >= 2) return
+    if (inner.offsetHeight < 2 * box.clientHeight) {
+      autoPages.current += 1
+      loadEarlier()
+    }
+  }, [state.items.length, state.historyLoading, state.hasMore, state.historyError, status, loadEarlier])
 
   // Content can grow without new items (a failed tool card opens), and the list can shrink
   // (the keyboard opens): keep pinned to the bottom.
@@ -122,6 +174,9 @@ export function CmuxChat({
     if (!el) return
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_SLACK
     if (following.current) setUnseen(0)
+    captureAnchor()
+    // Near the top: fetch the previous page (once at a time; a failed one waits for a tap).
+    if (el.scrollTop < 240 && !state.historyLoading && state.hasMore !== false && !state.historyError) loadOlder()
   }
 
   // data-kb-fit: with the keyboard up the chat is pinned to the visible area (composer on the keyboard).
@@ -165,14 +220,14 @@ export function CmuxChat({
         <div
           ref={scroll}
           onScroll={onScroll}
-          className="h-full overflow-y-auto overscroll-contain"
+          className="h-full overflow-y-auto overscroll-contain [overflow-anchor:none]"
           data-testid="cmux-scroll"
         >
           <div ref={content} className="mx-auto max-w-3xl space-y-3 px-4 py-4 lg:px-8 lg:py-6">
             {session?.status === 'needs_trust' ? (
               <TrustCard session={session} back={back ?? '/cmux'} />
             ) : (
-              <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} />
+              <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} onLoadEarlier={loadEarlier} />
             )}
           </div>
         </div>
@@ -232,11 +287,13 @@ function ChatBody({
   open,
   pending,
   sessionId,
+  onLoadEarlier,
 }: {
   state: CmuxChatState
   open: boolean
   pending: PendingMessage[]
   sessionId: string
+  onLoadEarlier: () => void
 }) {
   if (state.items.length === 0 && pending.length === 0) {
     if (state.unavailable === 'starting') {
@@ -261,12 +318,48 @@ function ChatBody({
   }
   return (
     <div className="space-y-3" data-testid="cmux-messages" aria-live="polite" aria-relevant="additions">
+      {state.items.length > 0 && <HistoryTop state={state} onLoad={onLoadEarlier} />}
       {state.items.map((item) => (
-        <Item key={item.key} item={item} state={state} sessionId={sessionId} />
+        <div key={item.key} data-key={item.key}>
+          <Item item={item} state={state} sessionId={sessionId} />
+        </div>
       ))}
       {pending.map((p) => (
         <PendingBubble key={p.localId} p={p} sessionId={sessionId} />
       ))}
+    </div>
+  )
+}
+
+/** Top of the list: load older history, a spinner while it comes, or where the transcript starts. */
+function HistoryTop({ state, onLoad }: { state: CmuxChatState; onLoad: () => void }) {
+  if (state.historyLoading) {
+    return (
+      <div className="flex min-h-11 items-center justify-center gap-2 text-[13px] text-muted" role="status" data-testid="history-loading">
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+        이전 대화를 불러오는 중
+      </div>
+    )
+  }
+  if (state.hasMore === false) {
+    return (
+      <div className="flex items-center gap-3 py-2 text-[12px] text-faint" data-testid="history-start">
+        <span className="h-px flex-1 bg-border" />
+        대화의 시작
+        <span className="h-px flex-1 bg-border" />
+      </div>
+    )
+  }
+  return (
+    <div className="flex justify-center">
+      <button
+        type="button"
+        onClick={onLoad}
+        data-testid="history-more"
+        className="inline-flex min-h-11 items-center rounded-full px-4 text-[13px] font-medium text-accent hover:bg-accent-soft"
+      >
+        {state.historyError ? '불러오지 못했습니다 · 다시 시도' : '이전 대화 불러오기'}
+      </button>
     </div>
   )
 }

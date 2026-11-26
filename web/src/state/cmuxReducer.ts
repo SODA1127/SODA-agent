@@ -27,9 +27,26 @@ export interface CmuxChatState {
   cmuxIds: Record<string, true>
   /** Newest background tasks snapshot (the `tasks` event with the highest seq, sub). */
   tasks?: { seq: number; sub: number; items: CmuxTask[] }
+  /** First transcript line loaded with older history (lines before it are not loaded yet). */
+  historyFrom?: number
+  /** Older lines exist before `historyFrom`. undefined: not asked yet. */
+  hasMore?: boolean
+  /** An older page was asked for and has not fully arrived. */
+  historyLoading?: boolean
+  historyError?: string
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
+}
+
+/** Stream frames plus the chat's own history bookkeeping. */
+export type CmuxAction = CmuxStreamMessage | { type: 'history_request' } | { type: 'history_failed'; error: string }
+
+/** Where the next older page ends: before the first line loaded so far. */
+export function historyBefore(state: CmuxChatState): number {
+  const firstItem = state.items[0]?.seq
+  const candidates = [state.historyFrom, firstItem].filter((x): x is number => typeof x === 'number' && x > 0)
+  return candidates.length ? Math.min(...candidates) : state.lastSeq + 1 || 1e12
 }
 
 export function initialCmuxState(): CmuxChatState {
@@ -40,8 +57,27 @@ const keyOf = (e: { seq: number; sub: number }) => `${e.seq}.${e.sub}`
 const before = (a: { seq: number; sub: number }, b: { seq: number; sub: number }) => a.seq - b.seq || a.sub - b.sub
 
 /** Pure fold of stream frames. Duplicate (seq, sub) pairs are ignored. */
-export function applyCmux(state: CmuxChatState, msg: CmuxStreamMessage): CmuxChatState {
+export function applyCmux(state: CmuxChatState, msg: CmuxAction): CmuxChatState {
   switch (msg.type) {
+    case 'history_request':
+      return { ...state, historyLoading: true, historyError: undefined }
+    case 'history_failed':
+      return { ...state, historyLoading: false, historyError: msg.error }
+    case 'history': {
+      // Older lines are prepended (sorted by seq, duplicates dropped); they never move lastSeq.
+      const lastSeq = state.lastSeq
+      const merged = msg.events.length ? applyEvents(state, msg.events) : state
+      const next: CmuxChatState = { ...merged, lastSeq: lastSeq || merged.lastSeq }
+      if (!msg.final) return next
+      if (msg.error) return { ...next, historyLoading: false, historyError: msg.error }
+      return {
+        ...next,
+        historyLoading: false,
+        historyError: undefined,
+        historyFrom: Math.min(state.historyFrom ?? Infinity, msg.fromSeq),
+        hasMore: msg.hasMore,
+      }
+    }
     case 'runner':
       return state.runnerOnline === msg.online ? state : { ...state, runnerOnline: msg.online }
     case 'unavailable':

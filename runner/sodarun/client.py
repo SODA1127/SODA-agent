@@ -23,10 +23,12 @@ from .backoff import backoff_delay, next_attempt
 from .attachments import Attachments
 from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, apply_cmux_password, load_config
 from .control import RemoteControl, run as run_argv
+from .history import history_page
 from .hookserver import HookServer, PermissionBroker
 from .projects import scan_projects
 from .protocol import (
-    MAX_FRAME_BYTES, PING, command_result, hello, parse_hub_message, projects_frame, sessions_frame, status_frame,
+    MAX_FRAME_BYTES, PING, command_result, hello, history_frames, parse_hub_message, projects_frame, sessions_frame,
+    status_frame,
     transcript_frames, unavailable, workspaces_frame,
 )
 from . import workspaces as sidebar
@@ -273,6 +275,8 @@ class Runner:
                 await self.send(command_result(msg["reqId"], True))
             elif msg["type"] in ("send_message", "create_project", "create_session", "trust_folder", "close_session"):
                 asyncio.create_task(self.run_command(msg))
+            elif msg["type"] == "history":
+                asyncio.create_task(self.history(msg))
             elif msg["type"] == "attach_chunk":
                 await self.run_attach(msg)  # in order, one at a time
             elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
@@ -287,6 +291,23 @@ class Runner:
             await self.send(sessions_frame(self.sessions_for_hub()))
             if self._projects_wakeup:
                 self._projects_wakeup.set()
+
+    async def history(self, msg: dict[str, Any]) -> None:
+        """An older page of a session's transcript, for the console that asked (never live frames)."""
+        sid, req = msg["sessionId"], msg["reqId"]
+        path = await asyncio.to_thread(find_transcript, sid, self.projects_dir) if self.known(sid) else None
+        if path is None:
+            frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="no_transcript")
+        else:
+            try:
+                page = await asyncio.to_thread(history_page, path, msg["beforeSeq"], msg["limit"], map_lines)
+                frames = history_frames(sid, req, page.events, from_seq=page.from_seq, to_seq=page.to_seq,
+                                        has_more=page.has_more)
+            except OSError as e:
+                log.warning("history read failed: %s", type(e).__name__)
+                frames = history_frames(sid, req, [], from_seq=1, to_seq=0, has_more=False, error="read_failed")
+        for frame in frames:
+            await self.send(frame)
 
     async def run_attach(self, msg: dict[str, Any]) -> None:
         assert self.attachments is not None

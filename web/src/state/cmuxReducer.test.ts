@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CmuxEvent } from '../api/types'
-import { applyCmux, initialCmuxState, type CmuxChatState } from './cmuxReducer'
+import { applyCmux, historyBefore, initialCmuxState, type CmuxChatState } from './cmuxReducer'
 
 const m = (seq: number, text: string, role: 'user' | 'assistant' = 'assistant', sub = 0): CmuxEvent => ({
   seq,
@@ -108,5 +108,42 @@ describe('applyCmux tasks snapshots', () => {
     expect(s.tasks).toMatchObject({ seq: 3, items: [{ status: 'completed' }] })
     expect(s.lastSeq).toBe(3)
     expect(applyCmux(s, { type: 'reset' }).tasks).toBeUndefined()
+  })
+})
+
+describe('older history pages', () => {
+  const hist = (events: CmuxEvent[], fromSeq: number, hasMore: boolean, final = true) =>
+    ({ type: 'history', events, fromSeq, toSeq: 999, hasMore, final }) as const
+
+  it('prepends in seq order, drops duplicates, keeps lastSeq, and records where it stops', () => {
+    let s = fold([m(300, 'live a'), m(305, 'live b')])
+    expect(historyBefore(s)).toBe(300)
+    s = applyCmux(s, { type: 'history_request' })
+    expect(s.historyLoading).toBe(true)
+    s = applyCmux(s, hist([m(120, 'old 1'), m(250, 'old 2')], 100, true, false))
+    expect(s.historyLoading).toBe(true) // not final yet
+    s = applyCmux(s, hist([m(299, 'old 3'), m(300, 'live a')], 100, true))
+    expect(s.items.map((i) => i.seq)).toEqual([120, 250, 299, 300, 305])
+    expect(s.lastSeq).toBe(305)
+    expect(s.historyLoading).toBe(false)
+    expect(s.historyFrom).toBe(100)
+    expect(historyBefore(s)).toBe(100)
+    s = applyCmux(s, hist([m(5, 'first')], 1, false))
+    expect(s.hasMore).toBe(false)
+    expect(s.items[0].seq).toBe(5)
+  })
+
+  it('cmux ids from history count for dedupe and reconcile; errors stop loading', () => {
+    const cm: CmuxEvent = { seq: 50, sub: 0, kind: 'message', role: 'user', text: 'x', via: 'cmux', from: 'SODA 콘솔', messageId: 'H-1' }
+    let s = fold([m(300, 'live')])
+    s = applyCmux(s, hist([cm], 1, false))
+    expect(s.cmuxIds).toEqual({ 'h-1': true })
+    s = applyCmux(s, { type: 'events', events: [{ ...cm, seq: 310 }] }) // the same message again later
+    expect(s.items.filter((i) => i.kind === 'message' && i.messageId)).toHaveLength(1)
+    let t = applyCmux(fold([m(9, 'a')]), { type: 'history_request' })
+    t = applyCmux(t, { type: 'history', events: [], fromSeq: 0, toSeq: 0, hasMore: true, final: true, error: 'runner_offline' })
+    expect(t).toMatchObject({ historyLoading: false, historyError: 'runner_offline' })
+    expect(t.hasMore).toBeUndefined()
+    expect(applyCmux(t, { type: 'reset' }).historyError).toBeUndefined()
   })
 })

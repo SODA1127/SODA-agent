@@ -206,6 +206,8 @@ export type CmuxStreamMessage =
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+  /** An older page, asked for with `requestCmuxHistory` (only this socket gets it). */
+  | { type: 'history'; events: CmuxEvent[]; fromSeq: number; toSeq: number; hasMore: boolean; final: boolean; error?: string }
 
 // ---- remote control (step-up required for writes) ------------------------------------
 
