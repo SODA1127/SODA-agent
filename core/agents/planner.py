@@ -1,6 +1,11 @@
+import re
 from dataclasses import dataclass, field
 from typing import List
 from .base import BaseAgent
+
+# A list marker in front of a VERIFY command: "- ", "* ", "1. ", "2) ".
+# Only the marker is removed, so "./gradlew test" and "2to3" stay intact.
+_LIST_MARKER = re.compile(r"^(?:[-*]|\d+[.)])\s+")
 
 
 @dataclass
@@ -10,6 +15,10 @@ class SprintContract:
     success_criteria: List[str] = field(default_factory=list)
     forbidden: List[str] = field(default_factory=list)
     status: str = "draft"  # draft | active | done | failed
+    # Shell commands that exit 0 when the goal is met. They come from the
+    # Planner LLM, so they are untrusted: the sensors run them through the
+    # permission gate (core/sensors.py).
+    verify_commands: List[str] = field(default_factory=list)
 
 
 class PlannerAgent(BaseAgent):
@@ -37,7 +46,10 @@ SUCCESS_CRITERIA:
 - [measurable criterion]
 
 FORBIDDEN:
-- [thing to never do]"""
+- [thing to never do]
+
+VERIFY:
+- <shell command that exits 0 when done, e.g. python3 -m pytest -q>"""
 
         response = self.execute(
             prompt=f"Create a sprint contract for: {goal}",
@@ -57,6 +69,12 @@ FORBIDDEN:
                 section = "criteria"
             elif line.upper().startswith("FORBIDDEN:"):
                 section = "forbidden"
+            elif line.upper().startswith("VERIFY:"):
+                section = "verify"
+            elif line and section == "verify":
+                command = _LIST_MARKER.sub("", line).strip().strip("`").strip()
+                if command:
+                    contract.verify_commands.append(command)
             elif line and section:
                 clean = line.lstrip("0123456789.-) ").strip()
                 if clean:
