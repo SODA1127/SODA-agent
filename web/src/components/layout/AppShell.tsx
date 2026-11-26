@@ -35,7 +35,8 @@ function isActivePath(to: string, pathname: string): boolean {
 export function AppShell() {
   const liveSession = useMatch('/sprints/:sprintId')
   const cmuxMatch = useMatch('/cmux/:sessionId')
-  const cmuxChat = !!cmuxMatch && cmuxMatch.params.sessionId !== 'new'
+  const subagentChat = useMatch('/cmux/:sessionId/agent/:agentId')
+  const cmuxChat = (!!cmuxMatch && cmuxMatch.params.sessionId !== 'new') || !!subagentChat
   // Full-height screens with their own footer: no tab bar on mobile.
   const fullScreen = !!liveSession || cmuxChat
   return (

@@ -8,13 +8,21 @@ export const TARGET_FRAME_BYTES = 256 * 1024
 export const PING = '{"type":"ping"}'
 export const PONG = '{"type":"pong"}'
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/
+/** Hex id of a subagent (`toolUseResult.agentId`): its transcript is `<session>/subagents/agent-<id>.jsonl`. */
+export const AGENT_ID_RE = /^[0-9a-f]{8,40}$/
+/**
+ * What a chat stream may follow: a session, or a subagent of it as `<sessionId>.agent.<agentId>`
+ * (view-only: write commands take SESSION_ID_RE only). Runner side: runner/sodarun/subagents.py.
+ */
+export const STREAM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}(?:\.agent\.[0-9a-f]{8,40})?$/
+export const isSubStream = (id: string) => id.includes('.agent.')
 /** cmux agent message id (a UUID today). */
 export const MESSAGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
-  | { kind: 'tool_result'; id: string; ok: boolean; text: string }
+  | { kind: 'tool_result'; id: string; ok: boolean; text: string; agentId?: string }
   | { kind: 'tasks'; items: CmuxTask[] }
 )
 
@@ -32,6 +40,8 @@ export interface CmuxTask {
   startedAt: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   endedAt?: string
+  /** A subagent: its transcript opens as the sub-session `<sessionId>.agent.<agentId>`. */
+  agentId?: string
 }
 
 export interface CmuxSessionItem {
@@ -266,6 +276,7 @@ function toTask(v: unknown): CmuxTask | null {
   }
   if (isStr(v.subagentType) && v.subagentType.trim()) task.subagentType = v.subagentType.slice(0, 64)
   if (isTime(v.endedAt)) task.endedAt = v.endedAt
+  if (isStr(v.agentId) && AGENT_ID_RE.test(v.agentId)) task.agentId = v.agentId
   return task
 }
 
@@ -284,7 +295,8 @@ function toEvent(v: unknown): CmuxEvent | null {
     return { ...base, kind: 'tool_call', id: v.id, name: v.name, input: v.input }
   }
   if (v.kind === 'tool_result' && isStr(v.id) && typeof v.ok === 'boolean' && isStr(v.text)) {
-    return { ...base, kind: 'tool_result', id: v.id, ok: v.ok, text: v.text }
+    const agent = isStr(v.agentId) && AGENT_ID_RE.test(v.agentId) ? { agentId: v.agentId } : {}
+    return { ...base, kind: 'tool_result', id: v.id, ok: v.ok, text: v.text, ...agent }
   }
   if (v.kind === 'tasks' && Array.isArray(v.items)) {
     return { ...base, kind: 'tasks', items: v.items.slice(0, MAX_TASKS).map(toTask).filter((x): x is CmuxTask => x !== null) }
@@ -599,7 +611,7 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
           .filter((x): x is CmuxSessionItem => x !== null),
       }
     case 'transcript': {
-      if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId) || !Array.isArray(v.events) || !isSeq(v.cursor)) {
+      if (!isStr(v.sessionId) || !STREAM_ID_RE.test(v.sessionId) || !Array.isArray(v.events) || !isSeq(v.cursor)) {
         return null
       }
       const events = v.events.map(toEvent).filter((x): x is CmuxEvent => x !== null)
@@ -627,7 +639,7 @@ export function parseRunnerMessage(text: string): RunnerMessage | null {
       return { type: 'catalog', sessionId: v.sessionId, items }
     }
     case 'unavailable':
-      if (!isStr(v.sessionId) || !SESSION_ID_RE.test(v.sessionId)) return null
+      if (!isStr(v.sessionId) || !STREAM_ID_RE.test(v.sessionId)) return null
       return { type: 'unavailable', sessionId: v.sessionId, reason: isStr(v.reason) ? v.reason.slice(0, 64) : 'unknown' }
     default:
       return null
