@@ -240,6 +240,13 @@ describe('gate', () => {
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
   })
+
+  it('lets object-URL previews load (attachment thumbnails, fetched media)', async () => {
+    const csp = (await handle(req('/'), env, NOW)).headers.get('content-security-policy') ?? ''
+    expect(csp).toMatch(/img-src 'self' data: blob:;/)
+    expect(csp).toMatch(/media-src 'self' blob:;/)
+    expect(csp).not.toMatch(/img-src[^;]*https?:/) // still no remote images
+  })
 })
 
 const SID = '30e0516d-0000-4000-8000-000000000001'
