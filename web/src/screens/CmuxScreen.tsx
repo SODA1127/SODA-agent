@@ -1,8 +1,8 @@
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { useCmuxSessions } from '../api/queries'
 import { CmuxChat } from '../components/cmux/CmuxChat'
 import { CmuxSessionList, RunnerOfflineBanner } from '../components/cmux/CmuxSessionList'
-import { TerminalIcon } from '../components/icons'
+import { PlusIcon, TerminalIcon } from '../components/icons'
 import { EmptyState, ScreenHeader, Spinner } from '../components/ui'
 import { useIsDesktop } from '../hooks/useMediaQuery'
 
@@ -25,13 +25,20 @@ export function CmuxScreen() {
         </div>
         <div className="min-w-0">
           {sessionId ? (
-            <CmuxChat key={sessionId} sessionId={sessionId} session={selected} lastSeen={sessions.data?.lastSeen} />
+            <CmuxChat
+              key={sessionId}
+              sessionId={sessionId}
+              session={selected}
+              lastSeen={sessions.data?.lastSeen}
+              remote={sessions.data?.remote}
+              listRunnerOnline={sessions.data?.runnerOnline}
+            />
           ) : (
             <div className="flex h-full items-center justify-center p-8">
               <div className="max-w-sm text-center text-muted">
                 <TerminalIcon size={28} className="mx-auto mb-3 text-faint" />
                 <p className="font-medium text-fg">세션을 고르세요</p>
-                <p className="mt-1 text-sm">Mac의 cmux에서 실행 중인 Claude Code 대화를 보기 전용으로 엽니다.</p>
+                <p className="mt-1 text-sm">Mac의 cmux에서 실행 중인 Claude Code 대화를 열고 메시지를 보냅니다.</p>
               </div>
             </div>
           )}
@@ -42,7 +49,15 @@ export function CmuxScreen() {
 
   if (sessionId) {
     return (
-      <CmuxChat key={sessionId} sessionId={sessionId} session={selected} back="/cmux" lastSeen={sessions.data?.lastSeen} />
+      <CmuxChat
+        key={sessionId}
+        sessionId={sessionId}
+        session={selected}
+        back="/cmux"
+        lastSeen={sessions.data?.lastSeen}
+        remote={sessions.data?.remote}
+        listRunnerOnline={sessions.data?.runnerOnline}
+      />
     )
   }
 
@@ -51,6 +66,7 @@ export function CmuxScreen() {
       <ScreenHeader
         title="cmux"
         subtitle={items.length ? `${items.length}개 세션 · ${items.filter((s) => s.pidExists).length}개 살아 있음` : undefined}
+        right={<NewSessionLink />}
       />
       <div className="space-y-3 px-4 py-4">
         <ListBody sessions={sessions} />
@@ -59,10 +75,23 @@ export function CmuxScreen() {
   )
 }
 
+export function NewSessionLink({ project, compact }: { project?: string; compact?: boolean }) {
+  return (
+    <Link
+      to={project ? `/cmux/new?project=${encodeURIComponent(project)}` : '/cmux/new'}
+      data-testid="new-session-link"
+      className="inline-flex h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-accent hover:bg-accent-soft"
+    >
+      <PlusIcon size={18} />
+      <span className={compact ? 'sr-only' : undefined}>새 세션</span>
+    </Link>
+  )
+}
+
 function ListHeader({ count, working }: { count: number; working: number }) {
   return (
-    <div className="flex min-h-14 items-center px-5">
-      <div className="min-w-0">
+    <div className="flex min-h-14 items-center gap-2 pr-2 pl-5">
+      <div className="min-w-0 flex-1">
         <h1 className="text-[17px] font-semibold leading-tight">cmux 세션</h1>
         {count > 0 && (
           <p className="mt-0.5 text-[13px] text-muted">
@@ -70,6 +99,7 @@ function ListHeader({ count, working }: { count: number; working: number }) {
           </p>
         )}
       </div>
+      <NewSessionLink />
     </div>
   )
 }

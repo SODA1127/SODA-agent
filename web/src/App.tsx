@@ -8,6 +8,8 @@ import { RequireAuth } from './auth/AuthGate'
 import { AppShell } from './components/layout/AppShell'
 import { PermissionProvider } from './components/permission/PermissionContext'
 import { CmuxScreen } from './screens/CmuxScreen'
+import { NewCmuxSessionScreen } from './screens/NewCmuxSessionScreen'
+import { NewProjectScreen } from './screens/NewProjectScreen'
 import { LoginScreen } from './screens/LoginScreen'
 import { NewSprintScreen } from './screens/NewSprintScreen'
 import { NotFoundScreen } from './screens/NotFoundScreen'
@@ -17,6 +19,7 @@ import { SessionScreen } from './screens/SessionScreen'
 import { SessionsScreen } from './screens/SessionsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { HubContext } from './state/HubContext'
+import { StepUpProvider } from './state/StepUpContext'
 import { StreamHub } from './state/streamHub'
 
 export function createQueryClient() {
@@ -57,17 +60,21 @@ export function AppRoutes() {
       <Route
         element={
           <RequireAuth>
-            <PermissionProvider>
-              <AppShell />
-            </PermissionProvider>
+            <StepUpProvider>
+              <PermissionProvider>
+                <AppShell />
+              </PermissionProvider>
+            </StepUpProvider>
           </RequireAuth>
         }
       >
         <Route index element={<ProjectsScreen />} />
+        <Route path="projects/new" element={<NewProjectScreen />} />
         <Route path="projects/:projectId" element={<ProjectsScreen />} />
         <Route path="new" element={<NewSprintScreen />} />
         <Route path="sessions" element={<SessionsScreen />} />
         <Route path="cmux" element={<CmuxScreen />} />
+        <Route path="cmux/new" element={<NewCmuxSessionScreen />} />
         <Route path="cmux/:sessionId" element={<CmuxScreen />} />
         <Route path="settings" element={<SettingsScreen />} />
         <Route path="sprints/:sprintId" element={<SessionScreen />} />

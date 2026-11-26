@@ -117,7 +117,7 @@ test.describe('standalone layout', () => {
 
     await page.goto(`${MOCK}/cmux/7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02`)
     await expect(page.getByTestId('bubble-user').first()).toBeVisible()
-    const footer = await page.getByTestId('view-only').evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))
+    const footer = await page.getByTestId('composer').evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom))
     expect(footer).toBe(34)
     await shot(page, info.project.name, '22-standalone-cmux-chat')
   })

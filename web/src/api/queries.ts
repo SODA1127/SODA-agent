@@ -9,6 +9,8 @@ export const qk = {
   sprint: (id: string) => ['sprint', id] as const,
   diff: (id: string) => ['diff', id] as const,
   cmuxSessions: ['cmux', 'sessions'] as const,
+  repoProjects: ['repo-projects'] as const,
+  stepUp: ['stepup'] as const,
 }
 
 export function useProjects() {
@@ -102,4 +104,16 @@ export function useCmuxSessions() {
     refetchInterval: 5_000,
     staleTime: 2_000,
   })
+}
+
+/** Real git projects on the Mac (runner roots). Polled; the runner rescans every 30 s. */
+export function useRepoProjects() {
+  const api = useApi()
+  return useQuery({ queryKey: qk.repoProjects, queryFn: () => api.listRepoProjects(), refetchInterval: 15_000, staleTime: 5_000 })
+}
+
+/** TOTP step-up state (cookie expiry). */
+export function useStepUpState() {
+  const api = useApi()
+  return useQuery({ queryKey: qk.stepUp, queryFn: () => api.getStepUp(), refetchInterval: 60_000, staleTime: 10_000 })
 }

@@ -3,10 +3,15 @@ import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { mockSprints } from '../api'
 import { useApi } from '../api/ApiContext'
+import { errorText } from '../api/ConsoleApi'
+import { useCmuxSessions, useStepUpState } from '../api/queries'
 import { authDisabled, logout } from '../auth/auth'
 import { sessionKey } from '../auth/AuthGate'
 import { Button, ScreenHeader, Section } from '../components/ui'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { useNow } from '../hooks/useNow'
+import { countdown } from '../lib/format'
+import { useStepUp } from '../state/StepUpContext'
 import { isIos, isStandalone, promptInstall, pwaStore } from '../pwa/pwa'
 
 export function SettingsScreen() {
@@ -31,6 +36,12 @@ export function SettingsScreen() {
         <Section title="홈 화면에 추가">
           <Card>
             <InstallHelp />
+          </Card>
+        </Section>
+
+        <Section title="원격 제어">
+          <Card>
+            <RemoteControlSettings />
           </Card>
         </Section>
 
@@ -91,6 +102,83 @@ export function SettingsScreen() {
         </Section>
 
         <p className="text-center font-mono text-xs text-faint">soda-console 0.1.0</p>
+      </div>
+    </div>
+  )
+}
+
+function RemoteControlSettings() {
+  const sessions = useCmuxSessions()
+  const stepUp = useStepUpState()
+  const { prompt, lock } = useStepUp()
+  const now = useNow(1000)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const online = sessions.data?.runnerOnline
+  const remote = sessions.data?.remote
+  const exp = stepUp.data?.expiresAt ? Date.parse(stepUp.data.expiresAt) : 0
+  const left = Math.max(0, (exp - now) / 1000)
+  const active = !!stepUp.data?.active && left > 0
+
+  let state: { text: string; tone: string }
+  if (!sessions.data) state = { text: '확인하는 중', tone: 'text-muted' }
+  else if (!online) state = { text: 'Mac 실행기 오프라인', tone: 'text-warn' }
+  else if (remote?.disabled) state = { text: '꺼짐 · Mac의 remote.disabled', tone: 'text-warn' }
+  else state = { text: '켜짐', tone: 'font-medium text-ok' }
+
+  return (
+    <div data-testid="remote-settings">
+      <Row label="원격 제어" value={<span data-testid="remote-state" className={state.tone}>{state.text}</span>} />
+      <Row
+        label="2차 인증"
+        value={
+          <span data-testid="stepup-left" className={active ? 'font-mono font-medium text-fg tabular-nums' : undefined}>
+            {stepUp.data && !stepUp.data.configured ? 'TOTP 미설정' : active ? `${countdown(left)} 남음` : '잠김'}
+          </span>
+        }
+      />
+      {remote?.roots && remote.roots.length > 0 && (
+        <Row label="허용 폴더" value={<span className="font-mono text-[12.5px] wrap-anywhere">{remote.roots.join(', ')}</span>} />
+      )}
+      <div className="space-y-2 py-3">
+        <p className="text-[13px] text-muted">
+          메시지 보내기, 세션·프로젝트 만들기, 권한 승인은 인증 앱 코드를 넣은 뒤 15분 동안 열립니다. Mac에서{' '}
+          <code className="font-mono">touch ~/.config/soda-console/remote.disabled</code>로 모두 끌 수 있습니다.
+        </p>
+        <div className="grid grid-cols-2 gap-2.5">
+          <Button
+            disabled={busy || !stepUp.data?.configured}
+            onClick={() => {
+              setError(null)
+              void prompt()
+            }}
+          >
+            {active ? '다시 인증' : '지금 인증'}
+          </Button>
+          <Button
+            variant="secondary"
+            className="text-fail"
+            disabled={busy || !active}
+            onClick={async () => {
+              setBusy(true)
+              setError(null)
+              try {
+                await lock()
+              } catch (e) {
+                setError(errorText(e))
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            지금 잠금
+          </Button>
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-fail">
+            {error}
+          </p>
+        )}
       </div>
     </div>
   )

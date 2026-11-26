@@ -1,0 +1,198 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import { MockApi } from '../api/mock/MockApi'
+import { MOCK_BAD_CODE, MOCK_CMUX_IDS, MOCK_ROOT } from '../api/mock/cmux'
+import { PermissionSheet } from '../components/permission/PermissionSheet'
+import { usePermissions } from '../components/permission/PermissionContext'
+import { applyLive } from '../state/useCmuxLive'
+import { renderWithApp } from '../test/render'
+import { CmuxScreen } from './CmuxScreen'
+import { NewCmuxSessionScreen } from './NewCmuxSessionScreen'
+import { NewProjectScreen } from './NewProjectScreen'
+import { ProjectsScreen } from './ProjectsScreen'
+import { SettingsScreen } from './SettingsScreen'
+
+let api: MockApi
+afterEach(() => {
+  api?.dispose()
+  window.__desktop = false
+})
+
+const chat = (opts: ConstructorParameters<typeof MockApi>[0] = {}) => {
+  api = new MockApi({ latency: 0, autoStart: false, speed: 100, ...opts })
+  return renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+}
+
+describe('composer', () => {
+  it('asks for the TOTP code, then sends and clears', async () => {
+    const user = userEvent.setup()
+    chat()
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '테두리 색을 하나 더 진하게{Enter}부탁해')
+    expect(box).toHaveValue('테두리 색을 하나 더 진하게\n부탁해') // Enter is a newline
+    await user.keyboard('{Control>}{Enter}{/Control}')
+    const code = await screen.findByLabelText('인증 코드')
+    expect(code).toHaveAttribute('inputmode', 'numeric')
+    expect(code).toHaveAttribute('autocomplete', 'one-time-code')
+    await user.type(code, MOCK_BAD_CODE)
+    expect(await screen.findByRole('alert')).toHaveTextContent('맞지 않습니다')
+    await user.type(code, '135790') // six digits submit by themselves
+    await waitFor(() => expect(screen.queryByTestId('stepup-modal')).toBeNull())
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(screen.getByRole('status')).toHaveTextContent('보냈습니다')
+    await waitFor(() => expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('부탁해'))
+  })
+
+  it('cancelling the code modal keeps the text and shows no error', async () => {
+    const user = userEvent.setup()
+    chat()
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '안녕')
+    await user.click(screen.getByTestId('composer-send'))
+    await user.click(await screen.findByRole('button', { name: '취소' }))
+    expect(box).toHaveValue('안녕')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('with step-up already done it sends right away', async () => {
+    const user = userEvent.setup()
+    chat({ stepUpActive: true })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '바로')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(screen.queryByTestId('stepup-modal')).toBeNull()
+  })
+
+  it('is off when remote control is disabled on the Mac', async () => {
+    chat({ remoteDisabled: true })
+    await waitFor(() => expect(screen.getByTestId('view-only')).toHaveTextContent('원격 제어가 꺼져'))
+  })
+})
+
+function Sheet() {
+  const { setSheetOpen } = usePermissions()
+  return (
+    <>
+      <button onClick={() => setSheetOpen(true)}>open</button>
+      <PermissionSheet />
+    </>
+  )
+}
+
+describe('cmux permission ask', () => {
+  it('shows session title, cwd and the full input, and allow closes it', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, cmuxAsk: true, stepUpActive: true })
+    renderWithApp(<Sheet />, { api })
+    await user.click(await screen.findByRole('button', { name: 'open' }))
+    const panel = await screen.findByTestId('permission-panel')
+    expect(within(panel).getByTestId('ask-source')).toHaveTextContent('soda-agent 하네스 (block/buzz 참고)')
+    expect(within(panel).getByTestId('ask-source')).toHaveTextContent('/Users/me/projects/SODA-agent')
+    expect(within(panel).getByTestId('ask-input').textContent).toContain('npx playwright install chromium')
+    expect(within(panel).getByTestId('ask-input').textContent).toContain('# Playwright와 Chromium 설치')
+    await user.click(within(panel).getByRole('button', { name: '승인' }))
+    await waitFor(() => expect(screen.queryByTestId('permission-panel')).toBeNull())
+  })
+})
+
+describe('new session', () => {
+  it('starts a session in the picked project and opens its chat', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true, speed: 100 })
+    renderWithApp(<NewCmuxSessionScreen />, { api, route: `/cmux/new?project=${encodeURIComponent(`${MOCK_ROOT}/users-api`)}`, path: '/cmux/new' })
+    const select = await screen.findByLabelText('프로젝트')
+    await waitFor(() => expect(select).toHaveValue(`${MOCK_ROOT}/users-api`))
+    await user.type(screen.getByLabelText('프롬프트'), '정렬 테스트를 고쳐줘')
+    await user.type(screen.getByLabelText('이름 (선택)'), '정렬 수정')
+    await user.click(screen.getByRole('button', { name: '세션 시작' }))
+    expect(await screen.findByTestId('elsewhere')).toBeInTheDocument() // navigated to /cmux/:id
+    const list = await api.listCmuxSessions()
+    expect(list.items.find((s) => s.title === '정렬 수정')).toMatchObject({ cwd: `${MOCK_ROOT}/users-api`, pidExists: true })
+  })
+})
+
+describe('new project', () => {
+  it('checks the name and creates the repo with a first session', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true, speed: 100 })
+    renderWithApp(<NewProjectScreen />, { api, route: '/projects/new', path: '/projects/new' })
+    const name = await screen.findByLabelText('이름')
+    expect(await screen.findByText(`${MOCK_ROOT}/<이름>`)).toBeInTheDocument() // the runner's first root
+    await user.type(name, 'Bad_Name')
+    expect(screen.getByText(/소문자·숫자로 시작/)).toBeInTheDocument()
+    await user.clear(name)
+    await user.type(name, 'briefing-web')
+    expect(await screen.findByText('같은 이름의 프로젝트가 있습니다.')).toBeInTheDocument()
+    await user.clear(name)
+    await user.type(name, 'todo-app')
+    const submit = screen.getByRole('button', { name: '만들고 세션 시작' })
+    expect(submit).toBeDisabled() // the first prompt is required while the toggle is on
+    await user.click(screen.getByTestId('start-now'))
+    expect(screen.getByTestId('start-now')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByLabelText('첫 프롬프트')).toBeNull()
+    await user.click(screen.getByTestId('start-now'))
+    await user.type(screen.getByLabelText('첫 프롬프트'), '할 일 앱 뼈대')
+    await user.click(screen.getByRole('button', { name: '만들고 세션 시작' }))
+    expect(await screen.findByTestId('elsewhere')).toBeInTheDocument()
+    const repos = await api.listRepoProjects()
+    expect(repos.items[0]).toMatchObject({ name: 'todo-app', path: `${MOCK_ROOT}/todo-app` })
+    expect(repos.items[0].sessions).toHaveLength(1)
+  })
+})
+
+describe('projects tab', () => {
+  it('lists the real projects with live sessions and a start button', async () => {
+    api = new MockApi({ latency: 0, autoStart: false })
+    renderWithApp(<ProjectsScreen />, { api, route: '/', path: '/' })
+    const cards = await screen.findAllByTestId('project-card')
+    expect(cards).toHaveLength(5)
+    expect(cards[0]).toHaveTextContent('SODA-agent')
+    expect(within(cards[0]).getByTestId('project-sessions')).toHaveTextContent('soda-agent 하네스')
+    expect(within(cards[0]).getByTestId('start-session')).toHaveAttribute('href', `/cmux/new?project=${encodeURIComponent(`${MOCK_ROOT}/SODA-agent`)}`)
+    expect(screen.getByTestId('new-project-link')).toHaveAttribute('href', '/projects/new')
+  })
+
+  it('project detail shows its sessions and the mocked sprints of the same name', async () => {
+    api = new MockApi({ latency: 0, autoStart: false })
+    renderWithApp(<ProjectsScreen />, { api, route: '/projects/briefing-web', path: '/projects/:projectId' })
+    expect(await screen.findByTestId('project-detail')).toHaveTextContent(`${MOCK_ROOT}/briefing-web`)
+    expect(await screen.findAllByTestId('cmux-row')).toHaveLength(1)
+    expect((await screen.findAllByTestId('sprint-row')).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('detail-start-session')).toHaveTextContent('세션 시작')
+  })
+})
+
+describe('settings', () => {
+  it('shows remote control, step-up time left and locks', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true })
+    renderWithApp(<SettingsScreen />, { api })
+    const section = await screen.findByTestId('remote-settings')
+    await waitFor(() => expect(within(section).getByTestId('remote-state')).toHaveTextContent('켜짐'))
+    await waitFor(() => expect(within(section).getByTestId('stepup-left')).toHaveTextContent(/1[45]:\d\d/))
+    await user.click(within(section).getByRole('button', { name: '지금 잠금' }))
+    await waitFor(() => expect(within(section).getByTestId('stepup-left')).toHaveTextContent('잠김'))
+    expect(within(section).getByRole('button', { name: '지금 잠금' })).toBeDisabled()
+  })
+
+  it('reports remote.disabled from the runner', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, remoteDisabled: true })
+    renderWithApp(<SettingsScreen />, { api })
+    await waitFor(() => expect(screen.getByTestId('remote-state')).toHaveTextContent('꺼짐'))
+  })
+})
+
+describe('live reducer', () => {
+  const ask = (askId: string, ts: string) => ({ askId, sessionId: 's', cwd: '/', tool: 'Bash', input: 'ls', reason: '', ts })
+  it('replaces on asks, adds once, removes on close', () => {
+    let s = applyLive({ asks: [], status: 'open' }, { type: 'asks', items: [ask('b', '2'), ask('a', '1')] })
+    expect(s.asks.map((a) => a.askId)).toEqual(['a', 'b'])
+    s = applyLive(s, { type: 'ask', ask: ask('a', '1') })
+    expect(s.asks).toHaveLength(2)
+    s = applyLive(s, { type: 'ask_closed', askId: 'a', by: 'console' })
+    s = applyLive(s, { type: 'runner', online: false, remote: { disabled: true } })
+    expect(s).toMatchObject({ asks: [{ askId: 'b' }], runnerOnline: false, remote: { disabled: true } })
+  })
+})

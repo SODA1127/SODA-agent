@@ -1,0 +1,189 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { assertNoHorizontalOverflow, assertNoPageOverflow, isMobile, shot } from './helpers'
+
+// Mock remote control (see src/api/mock/cmux.ts): any 6 digits pass the step-up once, 000000 is wrong.
+const CMUX_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01' // soda-agent 하네스, the mock ask's session
+const CMUX_WEB = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02' // 브리핑 웹 다크 모드 테두리 (alive)
+const ROOT = '/Users/me/projects'
+
+async function check(page: Page, info: TestInfo) {
+  await assertNoPageOverflow(page)
+  await assertNoHorizontalOverflow(page, info)
+}
+
+test.describe('remote control (mock)', () => {
+  test('composer, step-up modal, then the message lands', async ({ page }, info) => {
+    await page.goto(`/cmux/${CMUX_WEB}?speed=4`)
+    const box = page.getByRole('textbox', { name: '메시지' })
+    await box.fill('테두리 색을 한 단계 더 진하게 해 줘.\n다크 모드만 바꾸면 돼.')
+    await expect(page.getByTestId('composer-send')).toBeEnabled()
+    await check(page, info)
+    await shot(page, info, '24-cmux-composer')
+    if (isMobile(info)) await page.getByTestId('composer-send').click()
+    else await box.press('Control+Enter')
+    const code = page.getByLabel('인증 코드')
+    await expect(code).toBeVisible()
+    await expect(code).toHaveAttribute('inputmode', 'numeric')
+    await expect(code).toHaveAttribute('autocomplete', 'one-time-code')
+    await code.fill('000000')
+    await expect(page.getByTestId('stepup-modal').getByRole('alert')).toContainText('맞지 않습니다')
+    await check(page, info)
+    await page.waitForTimeout(400) // let the sheet animation finish
+    await shot(page, info, '25-stepup-modal')
+    await code.fill('246810')
+    await expect(page.getByTestId('stepup-modal')).toBeHidden()
+    await expect(box).toHaveValue('')
+    await expect(page.getByTestId('bubble-user').last()).toContainText('다크 모드만 바꾸면 돼.')
+    await expect(page.getByTestId('bubble-assistant').last()).toContainText('확인했습니다')
+  })
+
+  test('new session from the cmux tab opens its chat', async ({ page }, info) => {
+    await page.goto('/cmux?stepup=1&speed=4')
+    await page.getByTestId('new-session-link').first().click()
+    await expect(page).toHaveURL(/\/cmux\/new$/)
+    await page.getByLabel('프로젝트').selectOption(`${ROOT}/users-api`)
+    await page.getByLabel('프롬프트').fill('정렬 테스트가 가끔 실패해. created_at이 같을 때 id로 한 번 더 정렬하도록 고치고 테스트를 20번 돌려 확인해 줘.')
+    await page.getByLabel('이름 (선택)').fill('users-api 정렬 고치기')
+    await check(page, info)
+    await shot(page, info, '26-new-session')
+    await page.getByRole('button', { name: '세션 시작' }).click()
+    await expect(page).toHaveURL(/\/cmux\/[0-9a-f-]{36}/)
+    await expect(page.getByRole('heading', { name: 'users-api 정렬 고치기' })).toBeVisible()
+    await expect(page.getByTestId('bubble-user').first()).toContainText('정렬 테스트가')
+    await check(page, info)
+    await shot(page, info, '27-new-session-chat')
+  })
+
+  test('projects: real repos with sessions, detail, new project form', async ({ page }, info) => {
+    await page.goto('/')
+    await expect(page.getByTestId('project-card')).toHaveCount(5)
+    await expect(page.getByTestId('project-card').first().getByTestId('project-sessions')).toContainText('soda-agent 하네스')
+    if (!isMobile(info)) await expect(page.getByTestId('event-stream')).toBeVisible() // mocked sprints of SODA-agent
+    await check(page, info)
+    await shot(page, info, '28-projects-real')
+    await page.goto('/projects/SODA-agent')
+    await expect(page.getByTestId('project-detail')).toContainText(`${ROOT}/SODA-agent`)
+    await expect(page.getByTestId('detail-start-session')).toBeVisible()
+    await expect(page.getByTestId('sprint-row').first()).toBeVisible()
+    if (!isMobile(info)) await expect(page.getByTestId('event-stream')).toBeVisible()
+    await check(page, info)
+    await shot(page, info, '29-project-detail')
+    await page.goto('/projects/new?stepup=1&speed=4')
+    await page.getByLabel('이름').fill('Todo App')
+    await expect(page.getByText(/소문자·숫자로 시작/)).toBeVisible()
+    await page.getByLabel('이름').fill('todo-app')
+    await expect(page.getByText(`${ROOT}/todo-app`)).toBeVisible()
+    await page.getByLabel('설명 (선택)').fill('폰에서 만든 할 일 앱')
+    await page.getByLabel('첫 프롬프트').fill('Vite + React로 할 일 목록 앱 뼈대를 만들어 줘.')
+    await expect(page.getByTestId('start-now')).toHaveAttribute('aria-checked', 'true')
+    await check(page, info)
+    await shot(page, info, '30-new-project')
+    await page.getByRole('button', { name: '만들고 세션 시작' }).click()
+    await expect(page).toHaveURL(/\/cmux\/[0-9a-f-]{36}/)
+    await expect(page.getByRole('heading', { name: 'todo-app' })).toBeVisible()
+  })
+
+  test('cmux permission ask: full input, approve after step-up', async ({ page }, info) => {
+    await page.goto(`/cmux/${CMUX_LIVE}?ask=1`)
+    const panel = page.getByTestId('permission-panel')
+    if (isMobile(info)) await expect(page.getByRole('dialog', { name: '권한 승인' })).toBeVisible() // opens by itself here
+    else await expect(page.getByTestId('permission-float')).toBeVisible()
+    await expect(panel.getByTestId('ask-source')).toContainText('soda-agent 하네스 (block/buzz 참고)')
+    await expect(panel.getByTestId('ask-source')).toContainText(`${ROOT}/SODA-agent`)
+    await expect(panel.getByTestId('ask-input')).toContainText('npx playwright install chromium')
+    await check(page, info)
+    await page.waitForTimeout(400)
+    await shot(page, info, '31-cmux-permission')
+    await panel.getByRole('button', { name: '승인' }).click()
+    await page.getByLabel('인증 코드').fill('112233')
+    await expect(panel).toBeHidden()
+    await expect(page.getByTestId('tool-call').last()).toContainText('npm install')
+  })
+
+  test('settings: remote control state, step-up time left, lock now', async ({ page }, info) => {
+    await page.goto('/settings?stepup=1')
+    const section = page.getByTestId('remote-settings')
+    await expect(section.getByTestId('remote-state')).toHaveText('켜짐')
+    await expect(section.getByTestId('stepup-left')).toContainText(/1[45]:\d\d 남음/)
+    await section.scrollIntoViewIfNeeded()
+    await check(page, info)
+    await shot(page, info, '32-settings-remote')
+    await section.getByRole('button', { name: '지금 잠금' }).click()
+    await expect(section.getByTestId('stepup-left')).toHaveText('잠김')
+  })
+
+  test('remote.disabled on the Mac turns writes off', async ({ page }, info) => {
+    await page.goto(`/cmux/${CMUX_WEB}?remote=off`)
+    await expect(page.getByTestId('view-only')).toContainText('원격 제어가 꺼져')
+    await page.goto('/cmux/new?remote=off')
+    await expect(page.getByTestId('remote-notice')).toContainText('remote.disabled')
+    await expect(page.getByRole('button', { name: '세션 시작' })).toBeDisabled()
+    await check(page, info)
+    await shot(page, info, '33-remote-disabled')
+    await page.goto('/settings?remote=off')
+    await expect(page.getByTestId('remote-state')).toContainText('꺼짐')
+  })
+})
+
+test.describe('dark theme (remote control)', () => {
+  test.use({ colorScheme: 'dark' })
+  test('permission ask and step-up modal in dark', async ({ page }, info) => {
+    await page.goto(`/cmux/${CMUX_LIVE}?ask=1`)
+    await expect(page.getByTestId('permission-panel')).toBeVisible()
+    await page.waitForTimeout(400)
+    await shot(page, info, '34-dark-cmux-permission')
+    await page.goto(`/cmux/${CMUX_WEB}`)
+    await page.getByRole('textbox', { name: '메시지' }).fill('다크에서 보내기')
+    await page.getByTestId('composer-send').click()
+    await expect(page.getByTestId('stepup-modal')).toBeVisible()
+    await page.waitForTimeout(400)
+    await shot(page, info, '35-dark-stepup')
+  })
+})
+
+test.describe('HttpApi step-up round trip (production build, stubbed Worker)', () => {
+  const AUTH = 'http://localhost:4174'
+  const sid = '30e0516d-0000-4000-8000-0000000000aa'
+
+  test('401 stepup_required → code → retry succeeds', async ({ page }) => {
+    let unlocked = false
+    const sent: unknown[] = []
+    await page.route('**/api/session', (r) => r.fulfill({ json: { authenticated: true } }))
+    await page.route('**/api/cmux/sessions', (r) =>
+      r.fulfill({
+        json: {
+          runnerOnline: true,
+          lastSeen: new Date().toISOString(),
+          remote: { disabled: false },
+          items: [{ id: sid, agent: 'claude', cwd: '/Users/me/Documents/git/real', title: '실제 워크스페이스', updated: new Date().toISOString(), pidExists: true, status: 'idle' }],
+        },
+      }),
+    )
+    await page.route('**/api/stepup', async (r) => {
+      if (r.request().method() === 'GET') return r.fulfill({ json: { configured: true, active: unlocked, expiresAt: null } })
+      const body = r.request().postDataJSON() as { code: string }
+      if (body.code !== '777777') return r.fulfill({ status: 401, json: { error: 'invalid_code' } })
+      unlocked = true
+      return r.fulfill({ json: { ok: true, active: true, expiresAt: new Date(Date.now() + 900_000).toISOString() } })
+    })
+    await page.route(`**/api/cmux/sessions/${sid}/messages`, async (r) => {
+      if (!unlocked) return r.fulfill({ status: 401, json: { error: 'stepup_required' } })
+      sent.push(r.request().postDataJSON())
+      return r.fulfill({ json: { ok: true, data: { sessionId: sid } } })
+    })
+    await page.routeWebSocket('**/api/cmux/sessions/*/stream*', (ws) => ws.send(JSON.stringify({ type: 'runner', online: true })))
+    await page.routeWebSocket('**/api/cmux/live*', (ws) => {
+      ws.send(JSON.stringify({ type: 'runner', online: true, remote: { disabled: false } }))
+      ws.send(JSON.stringify({ type: 'asks', items: [] }))
+    })
+    await page.goto(`${AUTH}/cmux/${sid}`)
+    await expect(page.getByRole('heading', { name: '실제 워크스페이스' })).toBeVisible()
+    await page.getByRole('textbox', { name: '메시지' }).fill('진짜 백엔드로')
+    await page.getByTestId('composer-send').click()
+    await page.getByLabel('인증 코드').fill('123456')
+    await expect(page.getByTestId('stepup-modal').getByRole('alert')).toContainText('맞지 않습니다')
+    await page.getByLabel('인증 코드').fill('777777')
+    await expect(page.getByTestId('stepup-modal')).toBeHidden()
+    await expect.poll(() => sent).toEqual([{ text: '진짜 백엔드로' }])
+  })
+})

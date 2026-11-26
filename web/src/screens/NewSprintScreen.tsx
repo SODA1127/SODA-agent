@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useApi } from '../api/ApiContext'
 import { mockSprints } from '../api'
 import { SCENARIO_IDS, SCENARIO_LABELS, type ScenarioId } from '../api/mock/scenarios'
 import { useCreateSprint, useProjects, useSkills } from '../api/queries'
 import { PROFILES, REMOTE_PROFILE_CAP, type Backend, type Profile, type Skill } from '../api/types'
+import { Field, fieldClass } from '../components/form'
 import { Button, ScreenHeader, Segmented } from '../components/ui'
 import { BACKEND_LABEL } from '../lib/format'
 
@@ -15,8 +16,6 @@ export function clampProfile(p: Profile): Profile {
   return PROFILES.indexOf(p) > capIndex ? REMOTE_PROFILE_CAP : p
 }
 
-const fieldClass =
-  'block h-12 w-full rounded-lg border border-border-strong bg-surface px-3 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/25'
 
 export function NewSprintScreen() {
   const api = useApi()
@@ -157,32 +156,6 @@ export function NewSprintScreen() {
           {create.isPending ? '시작하는 중…' : '스프린트 시작'}
         </Button>
       </form>
-    </div>
-  )
-}
-
-function Field({
-  label,
-  htmlFor,
-  hint,
-  children,
-}: {
-  label: string
-  htmlFor?: string
-  hint?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="space-y-1.5">
-      {htmlFor ? (
-        <label htmlFor={htmlFor} className="block text-sm font-medium">
-          {label}
-        </label>
-      ) : (
-        <p className="text-sm font-medium">{label}</p>
-      )}
-      {children}
-      {hint && <p className="text-[13px] text-muted">{hint}</p>}
     </div>
   )
 }

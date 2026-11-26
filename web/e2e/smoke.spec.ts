@@ -1,4 +1,5 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { assertNoHorizontalOverflow, isMobile, shot } from './helpers'
 
 // Seeded MockApi ids (see src/api/mock/seed.ts):
 const LIVE_PERMISSION = 'sp-0144' // users-api, permission scenario, starts on load
@@ -8,31 +9,6 @@ const DONE_HANDOFF = 'sp-0141' // briefing-web, finished with a 3-file diff
 const CMUX_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01' // SODA-agent, scripted live chat
 const CMUX_WEB = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b02' // briefing-web, history with a failed build
 
-async function shot(page: Page, info: TestInfo, name: string) {
-  await page.screenshot({ path: `screenshots/${info.project.name}-${name}.png`, fullPage: false })
-}
-
-/** Mobile checks: no horizontal scroll at 390px, and every visible control is at least 44px tall. */
-async function assertNoHorizontalOverflow(page: Page, info: TestInfo) {
-  if (info.project.name !== 'mobile') return
-  const { scrollWidth, innerWidth, small } = await page.evaluate(() => {
-    const controls = document.querySelectorAll<HTMLElement>(
-      'button, a[href], select, input, textarea, summary, [role="radio"]',
-    )
-    const small: string[] = []
-    for (const el of controls) {
-      const r = el.getBoundingClientRect()
-      if (r.width === 0 || r.height === 0) continue // hidden
-      if (el.closest('p')) continue // inline text links
-      if (r.height < 44) small.push(`${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 30)}" ${Math.round(r.height)}px`)
-    }
-    return { scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth, small }
-  })
-  expect(scrollWidth, 'no horizontal scroll at 390px').toBeLessThanOrEqual(innerWidth)
-  expect(small, 'touch targets >= 44px').toEqual([])
-}
-
-const isMobile = (info: TestInfo) => info.project.name === 'mobile'
 
 test.describe('screens', () => {
   test('projects', async ({ page }, info) => {
@@ -133,7 +109,7 @@ test.describe('cmux sessions', () => {
     await page.goto(`/cmux/${CMUX_WEB}`)
     await expect(page.getByTestId('bubble-user').first()).toBeVisible()
     await expect(page.getByTestId('tool-call').first()).toBeVisible()
-    await expect(page.getByTestId('view-only')).toContainText('보기 전용')
+    await expect(page.getByTestId('composer')).toBeVisible()
     if (isMobile(info)) {
       await expect(page.getByRole('navigation', { name: '주 메뉴' })).toBeHidden() // full-screen chat
     } else {

@@ -1,10 +1,10 @@
-import type { CmuxCallback, ConsoleApi, EventCallback, StatusCallback } from './ConsoleApi'
+import type { CmuxCallback, CmuxLiveCallback, ConsoleApi, EventCallback, StatusCallback } from './ConsoleApi'
 import { HttpApi } from './HttpApi'
 import { MockApi } from './mock/MockApi'
-import type { CreateSprintInput, Decision } from './types'
+import type { CreateCmuxSessionInput, CreateProjectInput, CreateSprintInput, Decision } from './types'
 
 export type { ConsoleApi } from './ConsoleApi'
-export { ApiError } from './ConsoleApi'
+export { ApiError, errorText, isStepUpRequired } from './ConsoleApi'
 export { MockApi } from './mock/MockApi'
 export { HttpApi } from './HttpApi'
 
@@ -35,6 +35,16 @@ export class CompositeApi implements ConsoleApi {
   listCmuxSessions = () => this.cmux.listCmuxSessions()
   subscribeCmux = (sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback) =>
     this.cmux.subscribeCmux(sessionId, since, cb, onStatus)
+  // Remote control goes where cmux goes (the Mac runner).
+  listRepoProjects = () => this.cmux.listRepoProjects()
+  createProject = (input: CreateProjectInput) => this.cmux.createProject(input)
+  createCmuxSession = (input: CreateCmuxSessionInput) => this.cmux.createCmuxSession(input)
+  sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
+  decideCmuxPermission = (askId: string, decision: Decision) => this.cmux.decideCmuxPermission(askId, decision)
+  subscribeCmuxLive = (cb: CmuxLiveCallback, onStatus?: StatusCallback) => this.cmux.subscribeCmuxLive(cb, onStatus)
+  getStepUp = () => this.cmux.getStepUp()
+  verifyStepUp = (code: string) => this.cmux.verifyStepUp(code)
+  lockStepUp = () => this.cmux.lockStepUp()
 }
 
 type Kind = 'mock' | 'http'
@@ -43,7 +53,8 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
 /**
  * Sprint screens: `VITE_API` (default `mock`). cmux screens: `VITE_CMUX_API`
  * (deploy builds default to `http`, dev and e2e builds to `mock`).
- * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner).
+ * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
+ * `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled).
  */
 export function createApi(search = typeof window === 'undefined' ? '' : window.location.search): ConsoleApi {
   const params = new URLSearchParams(search)
@@ -56,6 +67,9 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
     ? new MockApi({
         speed: Number.isFinite(speed) && speed > 0 ? speed : 1,
         cmuxRunnerOnline: params.get('runner') !== 'offline',
+        stepUpActive: params.get('stepup') === '1',
+        cmuxAsk: params.get('ask') === '1',
+        remoteDisabled: params.get('remote') === 'off',
       })
     : undefined
   const http = sprintKind === 'http' || cmuxKind === 'http' ? new HttpApi() : undefined

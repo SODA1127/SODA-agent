@@ -1,5 +1,12 @@
 import type {
+  CmuxLiveMessage,
   CmuxSessionList,
+  CreateCmuxSessionInput,
+  CreatedCmuxSession,
+  CreatedProject,
+  CreateProjectInput,
+  RepoProjectList,
+  StepUpState,
   CmuxStreamMessage,
   ConnectionStatus,
   CreateSprintInput,
@@ -14,6 +21,7 @@ import type {
 
 export type EventCallback = (event: SprintEvent) => void
 export type CmuxCallback = (message: CmuxStreamMessage) => void
+export type CmuxLiveCallback = (message: CmuxLiveMessage) => void
 /** Connection state of one stream. `closed` means the caller should reconnect. */
 export type StatusCallback = (status: ConnectionStatus) => void
 
@@ -31,6 +39,14 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   WS   /api/sprints/:id/events?since subscribe
  *   GET  /api/cmux/sessions            listCmuxSessions
  *   WS   /api/cmux/sessions/:id/stream?since  subscribeCmux
+ * Remote control (Mac runner; writes need the TOTP step-up, else 401 `stepup_required`):
+ *   GET  /api/projects                 listRepoProjects   (the real git repos; sprint projects stay mocked)
+ *   POST /api/projects                 createProject
+ *   POST /api/cmux/sessions            createCmuxSession
+ *   POST /api/cmux/sessions/:id/messages  sendCmuxMessage
+ *   POST /api/cmux/permissions/:askId  decideCmuxPermission
+ *   WS   /api/cmux/live                subscribeCmuxLive  (runner state + open permission asks)
+ *   GET/POST /api/stepup               getStepUp / verifyStepUp / lockStepUp
  */
 export interface ConsoleApi {
   /** Backend of the sprint screens. */
@@ -57,12 +73,60 @@ export interface ConsoleApi {
    * Returns an unsubscribe function. `closed` status means the caller should reconnect.
    */
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void
+  listRepoProjects(): Promise<RepoProjectList>
+  createProject(input: CreateProjectInput): Promise<CreatedProject>
+  createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
+  sendCmuxMessage(sessionId: string, text: string): Promise<void>
+  decideCmuxPermission(askId: string, decision: Decision): Promise<void>
+  /** App-wide stream: runner state and open permission asks (all of them again after every connect). */
+  subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void
+  getStepUp(): Promise<StepUpState>
+  verifyStepUp(code: string): Promise<StepUpState>
+  lockStepUp(): Promise<void>
 }
 
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  /** Short error code from the JSON body (`{"error": "..."}`), when there is one. */
+  readonly code: string | undefined
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
+}
+
+/** A write was refused because the TOTP step-up is missing or expired. */
+export function isStepUpRequired(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 401 && e.code === 'stepup_required'
+}
+
+const ERROR_TEXT: Record<string, string> = {
+  stepup_required: '2차 인증이 필요합니다.',
+  invalid_code: '인증 코드가 맞지 않습니다.',
+  code_reused: '이미 쓴 코드입니다. 다음 코드를 기다려 입력하세요.',
+  bad_code: '6자리 숫자를 입력하세요.',
+  rate_limited: '시도가 너무 많습니다. 1분 뒤에 다시 하세요.',
+  not_configured: '서버에 TOTP가 설정되지 않았습니다.',
+  runner_offline: 'Mac 실행기가 오프라인입니다.',
+  remote_disabled: 'Mac에서 원격 제어가 꺼져 있습니다 (remote.disabled).',
+  timeout: 'Mac 실행기가 제때 답하지 않았습니다.',
+  session_ended: '세션이 끝나 보낼 수 없습니다.',
+  unknown_session: 'Mac 실행기가 모르는 세션입니다.',
+  exists: '같은 이름의 폴더가 이미 있습니다.',
+  bad_name: '이름은 소문자·숫자로 시작하고 a-z 0-9 . _ - 만 쓸 수 있습니다 (64자 이하).',
+  outside_roots: '허용된 폴더 밖의 경로입니다.',
+  not_found: '폴더를 찾지 못했습니다.',
+  too_large: '내용이 너무 깁니다 (16 KiB 이하).',
+  ask_closed: '이미 처리된 요청입니다.',
+  cmux_failed: 'cmux가 명령을 처리하지 못했습니다.',
+  git_failed: 'git 초기화에 실패했습니다.',
+  forbidden: '다른 출처의 요청이라 거부되었습니다.',
+}
+
+/** A short Korean message for an API error. */
+export function errorText(e: unknown, fallback = '요청을 보내지 못했습니다.'): string {
+  if (e instanceof ApiError && e.code && ERROR_TEXT[e.code]) return ERROR_TEXT[e.code]
+  if (e instanceof ApiError && e.status === 0) return '네트워크에 연결할 수 없습니다.'
+  return fallback
 }

@@ -34,9 +34,10 @@ function isActivePath(to: string, pathname: string): boolean {
 
 export function AppShell() {
   const liveSession = useMatch('/sprints/:sprintId')
-  const cmuxChat = useMatch('/cmux/:sessionId')
+  const cmuxMatch = useMatch('/cmux/:sessionId')
+  const cmuxChat = !!cmuxMatch && cmuxMatch.params.sessionId !== 'new'
   // Full-height screens with their own footer: no tab bar on mobile.
-  const fullScreen = !!liveSession || !!cmuxChat
+  const fullScreen = !!liveSession || cmuxChat
   return (
     <div className="min-h-dvh bg-bg text-fg lg:flex">
       <Sidebar />

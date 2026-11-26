@@ -12,17 +12,21 @@ export function PermissionSheet() {
   const head = queue[0]
   const onSessionPage = useMatch('/sprints/:sprintId')
   const sessionSprintId = onSessionPage?.params.sprintId
-  const onCmuxChat = useMatch('/cmux/:sessionId')
+  const cmuxMatch = useMatch('/cmux/:sessionId')
+  const cmuxSessionId = cmuxMatch && cmuxMatch.params.sessionId !== 'new' ? cmuxMatch.params.sessionId : undefined
   const autoOpened = useRef(new Set<string>())
   const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const ask = queue.find((a) => a.sprintId === sessionSprintId)
+    // Opens by itself on the asking sprint's page or the asking cmux session's chat.
+    const ask = queue.find(
+      (a) => (sessionSprintId && a.sprintId === sessionSprintId) || (cmuxSessionId && a.kind === 'cmux' && a.sessionId === cmuxSessionId),
+    )
     if (ask && !autoOpened.current.has(ask.askId)) {
       autoOpened.current.add(ask.askId)
       setSheetOpen(true)
     }
-  }, [queue, sessionSprintId, setSheetOpen])
+  }, [queue, sessionSprintId, cmuxSessionId, setSheetOpen])
 
   useEffect(() => {
     if (!sheetOpen) return
@@ -44,8 +48,8 @@ export function PermissionSheet() {
           'fixed left-1/2 z-30 inline-flex min-h-11 -translate-x-1/2 items-center gap-2 rounded-full border border-accent bg-surface px-4 text-sm font-medium text-accent shadow-lg',
           sessionSprintId
             ? 'bottom-[calc(84px+env(safe-area-inset-bottom))]'
-            : onCmuxChat
-              ? 'bottom-[calc(56px+env(safe-area-inset-bottom))]' // above the "보기 전용" footer
+            : cmuxSessionId
+              ? 'bottom-[calc(76px+env(safe-area-inset-bottom))]' // above the message composer
               : 'bottom-[calc(68px+env(safe-area-inset-bottom))]',
         )}
       >
@@ -87,7 +91,7 @@ export function PermissionSheet() {
             busy={busyAskId === head.askId}
             error={error}
             onDecide={(d) => decide(head.askId, d)}
-            showSprintLink={sessionSprintId !== head.sprintId}
+            showSprintLink={head.kind === 'cmux' ? head.sessionId !== cmuxSessionId : sessionSprintId !== head.sprintId}
             large
           />
         </div>
@@ -97,7 +101,7 @@ export function PermissionSheet() {
 }
 
 /** The ask to show first: this sprint's own ask, otherwise the oldest in the queue. */
-function pickAsk<T extends { sprintId: string }>(queue: T[], sprintId?: string): T | undefined {
+function pickAsk<T extends { sprintId?: string }>(queue: T[], sprintId?: string): T | undefined {
   return (sprintId && queue.find((a) => a.sprintId === sprintId)) || queue[0]
 }
 
@@ -108,13 +112,17 @@ function pickAsk<T extends { sprintId: string }>(queue: T[], sprintId?: string):
 export function PermissionCard({ sprintId, floating }: { sprintId?: string; floating?: boolean }) {
   const { queue, decide, busyAskId, error } = usePermissions()
   const head = pickAsk(queue, sprintId)
+  const cmuxMatch = useMatch('/cmux/:sessionId')
+  // On a cmux chat the composer sits at the bottom: float above it.
+  const aboveComposer = !!cmuxMatch && cmuxMatch.params.sessionId !== 'new'
   if (!head) return null
   return (
     <div
       data-testid={floating ? 'permission-float' : 'permission-card'}
       className={cx(
         'rounded-xl border border-accent bg-surface p-4 shadow-lg',
-        floating && 'animate-sheet-in fixed right-6 bottom-6 z-40 w-[380px]',
+        floating && 'animate-sheet-in fixed right-6 z-40 max-h-[calc(100dvh-48px)] w-[400px] overflow-y-auto',
+        floating && (aboveComposer ? 'bottom-24' : 'bottom-6'),
       )}
     >
       <PermissionPanel
@@ -125,7 +133,7 @@ export function PermissionCard({ sprintId, floating }: { sprintId?: string; floa
         error={error}
         onDecide={(d) => decide(head.askId, d)}
         showShortcuts
-        showSprintLink={floating || head.sprintId !== sprintId}
+        showSprintLink={floating || head.kind === 'cmux' || head.sprintId !== sprintId}
       />
     </div>
   )

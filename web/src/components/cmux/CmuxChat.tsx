@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CmuxSession } from '../../api/types'
+import type { CmuxSession, RemoteState } from '../../api/types'
 import { clockTime, cx } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
 import { useCmuxStream } from '../../state/useCmuxStream'
-import { ArrowDownIcon, EyeIcon, OfflineIcon } from '../icons'
+import { ArrowDownIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
 import { AliveBadge, RunnerOfflineBanner, sessionTitle } from './CmuxSessionList'
+import { Composer } from './Composer'
 
 /** Distance from the bottom (px) that still counts as "following". */
 const FOLLOW_SLACK = 80
@@ -17,17 +18,40 @@ const UNAVAILABLE: Record<string, string> = {
   unknown_session: 'Mac 실행기가 모르는 세션입니다. cmux에서 닫혔을 수 있습니다.',
 }
 
+/** Why the composer is off, or undefined when messages can be sent. */
+export function composerBlock({
+  session,
+  runnerOnline,
+  remote,
+}: {
+  session?: CmuxSession
+  runnerOnline?: boolean
+  remote?: RemoteState
+}): string | undefined {
+  if (runnerOnline === false) return 'Mac 실행기가 오프라인입니다'
+  if (remote?.disabled) return 'Mac에서 원격 제어가 꺼져 있습니다'
+  if (!session) return '세션 정보를 기다리는 중입니다'
+  if (session.status === 'starting') return '세션을 시작하는 중입니다'
+  if (!session.pidExists) return '세션이 끝나 메시지를 보낼 수 없습니다'
+  return undefined
+}
+
 export function CmuxChat({
   sessionId,
   session,
   back,
   lastSeen,
+  remote,
+  listRunnerOnline,
 }: {
   sessionId: string
   session?: CmuxSession
   /** Mobile: back link to the list. */
   back?: string
   lastSeen?: string | null
+  remote?: RemoteState
+  /** From the sessions list (the stream's own `runner` frame wins once it arrives). */
+  listRunnerOnline?: boolean
 }) {
   const { state, status, reconnecting, reconnectNow } = useCmuxStream(sessionId)
   const scroll = useRef<HTMLDivElement>(null)
@@ -133,19 +157,24 @@ export function CmuxChat({
           </button>
         )}
       </div>
-      <footer className="pb-safe border-t border-border bg-surface/95" data-testid="view-only">
-        <p className="flex min-h-11 items-center justify-center gap-2 px-4 text-[13px] text-muted">
-          <EyeIcon size={16} className="shrink-0" />
-          <span className="font-medium text-fg">보기 전용</span>
-          <span className="truncate">· 메시지 보내기는 다음 단계에서 열립니다</span>
-        </p>
-      </footer>
+      <Composer
+        sessionId={sessionId}
+        blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
+      />
     </div>
   )
 }
 
 function ChatBody({ state, open }: { state: CmuxChatState; open: boolean }) {
   if (state.items.length === 0) {
+    if (state.unavailable === 'starting') {
+      return (
+        <div className="flex items-center gap-2 py-6 text-sm text-muted" role="status" data-testid="cmux-starting">
+          <span className="h-3 w-3 animate-spin rounded-full border-2 border-border-strong border-t-accent" />
+          세션을 시작하는 중입니다. Mac의 cmux에 새 워크스페이스가 열렸습니다.
+        </div>
+      )
+    }
     if (state.unavailable) {
       return (
         <EmptyState title="대화를 볼 수 없습니다">{UNAVAILABLE[state.unavailable] ?? state.unavailable}</EmptyState>

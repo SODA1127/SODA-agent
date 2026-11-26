@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { MockApi } from '../api/mock/MockApi'
 import { createQueryClient, Providers } from '../App'
 import { PermissionProvider } from '../components/permission/PermissionContext'
+import { StepUpProvider } from '../state/StepUpContext'
 
 export function renderWithApp(
   ui: ReactElement,
@@ -14,12 +15,14 @@ export function renderWithApp(
   const utils = render(
     <Providers api={api} queryClient={queryClient}>
       <MemoryRouter initialEntries={[route]}>
-        <PermissionProvider pollMs={1000}>
-          <Routes>
-            <Route path={path} element={ui} />
-            <Route path="*" element={<div data-testid="elsewhere" />} />
-          </Routes>
-        </PermissionProvider>
+        <StepUpProvider>
+          <PermissionProvider pollMs={1000}>
+            <Routes>
+              <Route path={path} element={ui} />
+              <Route path="*" element={<div data-testid="elsewhere" />} />
+            </Routes>
+          </PermissionProvider>
+        </StepUpProvider>
       </MemoryRouter>
     </Providers>,
   )

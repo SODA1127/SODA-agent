@@ -1,8 +1,17 @@
-import { ApiError, type CmuxCallback, type ConsoleApi, type EventCallback, type StatusCallback } from '../ConsoleApi'
+import {
+  ApiError,
+  type CmuxCallback,
+  type CmuxLiveCallback,
+  type ConsoleApi,
+  type EventCallback,
+  type StatusCallback,
+} from '../ConsoleApi'
 import {
   PROFILES,
   REMOTE_PROFILE_CAP,
   type CmuxSessionList,
+  type CreateCmuxSessionInput,
+  type CreateProjectInput,
   type CreateSprintInput,
   type Decision,
   type DiffFile,
@@ -32,6 +41,12 @@ export interface MockApiOptions {
   now?: () => number
   /** Mock Mac runner state for the cmux screens. Default true. */
   cmuxRunnerOnline?: boolean
+  /** Start with the TOTP step-up done (writes work without the code modal). */
+  stepUpActive?: boolean
+  /** Raise a cmux permission ask on load. */
+  cmuxAsk?: boolean
+  /** The mock Mac has `remote.disabled`. */
+  remoteDisabled?: boolean
 }
 
 interface Subscriber {
@@ -87,6 +102,10 @@ export class MockApi implements ConsoleApi {
       now: this.now,
       runnerOnline: opts.cmuxRunnerOnline,
       autoStart: opts.autoStart ?? true,
+      stepUpActive: opts.stepUpActive,
+      ask: opts.cmuxAsk,
+      remoteDisabled: opts.remoteDisabled,
+      askTimeoutMs: opts.permissionTimeoutMs,
     })
   }
 
@@ -220,6 +239,42 @@ export class MockApi implements ConsoleApi {
 
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
     return this.cmux.subscribe(sessionId, since, cb, onStatus)
+  }
+
+  listRepoProjects() {
+    return this.cmux.listProjects()
+  }
+
+  createProject(input: CreateProjectInput) {
+    return this.cmux.createProject(input)
+  }
+
+  createCmuxSession(input: CreateCmuxSessionInput) {
+    return this.cmux.createSession(input)
+  }
+
+  sendCmuxMessage(sessionId: string, text: string) {
+    return this.cmux.sendMessage(sessionId, text)
+  }
+
+  decideCmuxPermission(askId: string, decision: Decision) {
+    return this.cmux.decide(askId, decision)
+  }
+
+  subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
+    return this.cmux.subscribeLive(cb, onStatus)
+  }
+
+  getStepUp() {
+    return this.cmux.stepUpState()
+  }
+
+  verifyStepUp(code: string) {
+    return this.cmux.verifyStepUp(code)
+  }
+
+  lockStepUp() {
+    return this.cmux.lockStepUp()
   }
 
   // ---- internals ----------------------------------------------------------

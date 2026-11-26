@@ -1,6 +1,24 @@
-// Synthetic cmux sessions and a scripted live chat for MockApi. No real transcript content.
-import type { StatusCallback } from '../ConsoleApi'
-import type { CmuxEvent, CmuxSession, CmuxSessionList, CmuxStreamMessage } from '../types'
+// Synthetic cmux sessions, git projects and remote control for MockApi. No real transcript content.
+import { ApiError, type StatusCallback } from '../ConsoleApi'
+import {
+  MAX_MESSAGE_BYTES,
+  PERMISSION_TIMEOUT_MS,
+  PROJECT_NAME_RE,
+  type CmuxAsk,
+  type CmuxEvent,
+  type CmuxLiveMessage,
+  type CmuxSession,
+  type CmuxSessionList,
+  type CmuxStreamMessage,
+  type CreateCmuxSessionInput,
+  type CreatedCmuxSession,
+  type CreatedProject,
+  type CreateProjectInput,
+  type Decision,
+  type RepoProject,
+  type RepoProjectList,
+  type StepUpState,
+} from '../types'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string }
@@ -107,24 +125,72 @@ export interface MockCmuxOptions {
   now: () => number
   runnerOnline?: boolean
   autoStart?: boolean
+  /** Start with the TOTP step-up already done. */
+  stepUpActive?: boolean
+  /** Raise a permission ask on the live session right away. */
+  ask?: boolean
+  /** The Mac has `remote.disabled`. */
+  remoteDisabled?: boolean
+  /** Real ms before an unanswered ask is denied. Default 120 000. */
+  askTimeoutMs?: number
 }
+
+export const MOCK_ROOT = '/Users/me/projects'
+/** The code the mock step-up refuses as wrong. Any other 6 digits pass (once). */
+export const MOCK_BAD_CODE = '000000'
+export const STEPUP_MS = 15 * 60_000
+
+interface MockRepo {
+  name: string
+  branch: string | null
+  dirty: boolean
+  lastCommitAgoMin: number | null
+}
+
+const REPOS: MockRepo[] = [
+  { name: 'SODA-agent', branch: 'feat/web-console', dirty: true, lastCommitAgoMin: 12 },
+  { name: 'briefing-web', branch: 'main', dirty: false, lastCommitAgoMin: 60 * 5 },
+  { name: 'users-api', branch: 'fix/sort-order', dirty: true, lastCommitAgoMin: 60 * 26 },
+  { name: 'schedule-bot', branch: 'main', dirty: false, lastCommitAgoMin: 60 * 24 * 6 },
+  { name: 'android-wallet', branch: 'release/2.4', dirty: false, lastCommitAgoMin: 60 * 24 * 21 },
+]
+
+const REMOTE_REPLIES = [
+  '네, 확인했습니다. 지금 작업에 반영하겠습니다.',
+  '알겠습니다. 바뀐 점을 정리해서 알려 드릴게요.',
+]
+
+function uuid(): string {
+  const h = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+const askIdOf = () => Array.from({ length: 24 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
 
 export class MockCmux {
   private readonly records = new Map<string, SessionRecord>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly opts: MockCmuxOptions
   runnerOnline: boolean
+  remoteDisabled: boolean
   private downUntil = 0
+  private repos: (MockRepo & { createdAt?: number })[] = REPOS.map((r) => ({ ...r }))
+  private stepUpUntil = 0
+  private lastCode = ''
+  private readonly asks = new Map<string, { ask: CmuxAsk; timer: ReturnType<typeof setTimeout> }>()
+  private readonly live = new Set<{ cb: (m: CmuxLiveMessage) => void; open: boolean; closed: boolean; onStatus?: StatusCallback }>()
+  private replyCursor = 0
 
   constructor(opts: MockCmuxOptions) {
     this.opts = opts
     this.runnerOnline = opts.runnerOnline ?? true
+    this.remoteDisabled = opts.remoteDisabled ?? false
+    if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
     const seeds: [string, string, number, boolean, string | undefined, string, string][] = [
       [MOCK_CMUX_IDS.live, '/Users/me/projects/SODA-agent', 0.2, true, 'running', HARNESS_TITLE, 'workspace:3'],
       [MOCK_CMUX_IDS.web, '/Users/me/projects/briefing-web', 14, true, 'idle', '브리핑 웹 다크 모드 테두리', 'workspace:5'],
-      [MOCK_CMUX_IDS.api, '/Users/me/work/users-api', 95, true, 'idle', 'users-api 정렬 테스트 가끔 실패', 'workspace:6'],
+      [MOCK_CMUX_IDS.api, '/Users/me/projects/users-api', 95, true, 'idle', 'users-api 정렬 테스트 가끔 실패', 'workspace:6'],
       [
         MOCK_CMUX_IDS.ended,
         '/Users/me/work/infra/deploy-scripts-with-a-rather-long-directory-name',
@@ -158,6 +224,9 @@ export class MockCmux {
       for (const line of HISTORY[id]) this.append(rec, line, (t += 20_000))
     }
     if (opts.autoStart ?? true) this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+    if (opts.ask) {
+      this.raiseAsk(MOCK_CMUX_IDS.live, 'Bash', 'cd web && npm install --save-dev @playwright/test@1.64.1 \\\n  && npx playwright install chromium\n\n# Playwright와 Chromium 설치')
+    }
   }
 
   async list(): Promise<CmuxSessionList> {
@@ -167,7 +236,196 @@ export class MockCmux {
       runnerOnline: this.runnerOnline,
       lastSeen: new Date(this.opts.now() - (this.runnerOnline ? 2_000 : 42 * 60_000)).toISOString(),
       items,
+      remote: { disabled: this.remoteDisabled, roots: [MOCK_ROOT] },
     }
+  }
+
+  // ---- remote control -----------------------------------------------------------
+
+  async listProjects(): Promise<RepoProjectList> {
+    await this.wait()
+    const now = this.opts.now()
+    const items: RepoProject[] = this.repos.map((r) => {
+      const path = `${MOCK_ROOT}/${r.name}`
+      return {
+        name: r.name,
+        path,
+        branch: r.branch,
+        dirty: r.dirty,
+        lastCommitAt: r.lastCommitAgoMin === null ? null : new Date(now - r.lastCommitAgoMin * 60_000).toISOString(),
+        sessions: [...this.records.values()]
+          .filter((rec) => rec.session.cwd === path || rec.session.cwd.startsWith(path + '/'))
+          .map((rec) => rec.session.id),
+      }
+    })
+    return { runnerOnline: this.runnerOnline, items, remote: { disabled: this.remoteDisabled, roots: [MOCK_ROOT] } }
+  }
+
+  async stepUpState(): Promise<StepUpState> {
+    await this.wait()
+    return this.stepUpSnapshot()
+  }
+
+  async verifyStepUp(code: string): Promise<StepUpState> {
+    await this.wait()
+    if (!/^\d{6}$/.test(code)) throw new ApiError(400, 'bad_code', 'bad_code')
+    if (code === MOCK_BAD_CODE) throw new ApiError(401, 'invalid_code', 'invalid_code')
+    if (code === this.lastCode) throw new ApiError(401, 'code_reused', 'code_reused')
+    this.lastCode = code
+    this.stepUpUntil = this.opts.now() + STEPUP_MS
+    return this.stepUpSnapshot()
+  }
+
+  async lockStepUp(): Promise<void> {
+    await this.wait()
+    this.stepUpUntil = 0
+  }
+
+  async createSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession> {
+    await this.wait()
+    this.guardWrite()
+    const repo = this.repos.find((r) => `${MOCK_ROOT}/${r.name}` === input.projectPath)
+    if (!repo) throw new ApiError(403, 'outside_roots', 'outside_roots')
+    if (!input.prompt.trim()) throw new ApiError(400, 'bad_input', 'bad_input')
+    return this.startSession(`${MOCK_ROOT}/${repo.name}`, input.prompt, input.name?.trim() || repo.name)
+  }
+
+  async createProject(input: CreateProjectInput): Promise<CreatedProject> {
+    await this.wait()
+    this.guardWrite()
+    if (!PROJECT_NAME_RE.test(input.name)) throw new ApiError(400, 'bad_name', 'bad_name')
+    if (this.repos.some((r) => r.name === input.name)) throw new ApiError(409, 'exists', 'exists')
+    this.repos.unshift({ name: input.name, branch: 'main', dirty: false, lastCommitAgoMin: 0 })
+    const path = `${MOCK_ROOT}/${input.name}`
+    const out: CreatedProject = { name: input.name, path }
+    if (input.initPrompt?.trim()) out.session = this.startSession(path, input.initPrompt, input.name)
+    return out
+  }
+
+  async sendMessage(sessionId: string, text: string): Promise<void> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    if (!rec.session.pidExists) throw new ApiError(409, 'session_ended', 'session_ended')
+    if (!text.trim()) throw new ApiError(400, 'bad_input', 'bad_input')
+    if (new TextEncoder().encode(text).byteLength > MAX_MESSAGE_BYTES) throw new ApiError(413, 'too_large', 'too_large')
+    // cmux delivers it through the agent's hooks; the transcript then shows it as a user turn.
+    this.later(() => {
+      this.push(rec, { body: { kind: 'message', role: 'user', text }, gap: 1 })
+      rec.session.status = 'running'
+      this.later(() => {
+        this.push(rec, { body: { kind: 'message', role: 'assistant', text: REMOTE_REPLIES[this.replyCursor++ % REMOTE_REPLIES.length] } })
+        rec.session.status = 'idle'
+      }, 1400 / this.opts.speed)
+    }, 300 / this.opts.speed)
+  }
+
+  async decide(askId: string, decision: Decision): Promise<void> {
+    await this.wait()
+    this.guardWrite()
+    const entry = this.asks.get(askId)
+    if (!entry) throw new ApiError(409, 'ask_closed', 'ask_closed')
+    this.closeAsk(askId, 'console')
+    const rec = this.records.get(entry.ask.sessionId)
+    if (rec && decision === 'allow') {
+      const id = `toolu_r${askId.slice(0, 6)}`
+      this.push(rec, { body: { kind: 'tool_call', id, name: entry.ask.tool, input: entry.ask.input.split('\n')[0] } })
+      this.later(() => this.push(rec, { body: { kind: 'tool_result', id, ok: true, text: 'added 12 packages in 3s' } }), 900 / this.opts.speed)
+    } else if (rec) {
+      this.push(rec, { body: { kind: 'message', role: 'assistant', text: '권한이 거부되어 다른 방법을 찾겠습니다.' } })
+    }
+  }
+
+  subscribeLive(cb: (m: CmuxLiveMessage) => void, onStatus?: StatusCallback): () => void {
+    const sub = { cb, open: false, closed: false, onStatus }
+    onStatus?.('connecting')
+    this.later(() => {
+      if (sub.closed) return
+      if (this.downUntil > this.opts.now()) {
+        sub.closed = true
+        onStatus?.('closed')
+        return
+      }
+      sub.open = true
+      this.live.add(sub)
+      onStatus?.('open')
+      cb({ type: 'runner', online: this.runnerOnline, remote: { disabled: this.remoteDisabled } })
+      cb({ type: 'asks', items: [...this.asks.values()].map((a) => structuredClone(a.ask)) })
+    }, this.opts.latency)
+    return () => {
+      sub.closed = true
+      this.live.delete(sub)
+    }
+  }
+
+  /** A permission prompt from a session (mock: raised a few seconds after a remote session starts). */
+  raiseAsk(sessionId: string, tool: string, input: string): CmuxAsk {
+    const rec = this.records.get(sessionId)
+    const ask: CmuxAsk = {
+      askId: askIdOf(),
+      sessionId,
+      cwd: rec?.session.cwd ?? '',
+      tool,
+      input,
+      reason: `Claude Code가 ${tool} 도구를 쓰려고 승인을 요청합니다.`,
+      ts: new Date(this.opts.now()).toISOString(),
+      ...(rec?.session.title ? { title: rec.session.title } : {}),
+    }
+    const t = setTimeout(() => this.closeAsk(ask.askId, 'timeout'), this.opts.askTimeoutMs ?? PERMISSION_TIMEOUT_MS)
+    this.timers.add(t)
+    this.asks.set(ask.askId, { ask, timer: t })
+    for (const s of this.live) if (s.open && !s.closed) s.cb({ type: 'ask', ask: structuredClone(ask) })
+    return ask
+  }
+
+  private closeAsk(askId: string, by: string): void {
+    const entry = this.asks.get(askId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.timers.delete(entry.timer)
+    this.asks.delete(askId)
+    for (const s of this.live) if (s.open && !s.closed) s.cb({ type: 'ask_closed', askId, by })
+  }
+
+  private stepUpSnapshot(): StepUpState {
+    const active = this.stepUpUntil > this.opts.now()
+    return { configured: true, active, expiresAt: active ? new Date(this.stepUpUntil).toISOString() : null }
+  }
+
+  private guardWrite(): void {
+    if (this.stepUpUntil <= this.opts.now()) throw new ApiError(401, 'stepup_required', 'stepup_required')
+    if (!this.runnerOnline) throw new ApiError(503, 'runner_offline', 'runner_offline')
+    if (this.remoteDisabled) throw new ApiError(403, 'remote_disabled', 'remote_disabled')
+  }
+
+  private startSession(cwd: string, prompt: string, title: string): CreatedCmuxSession {
+    const id = uuid()
+    const now = this.opts.now()
+    const rec: SessionRecord = {
+      session: { id, agent: 'claude', cwd, title, updated: new Date(now).toISOString(), pidExists: true, status: 'starting' },
+      events: [],
+      nextSeq: 1,
+      subs: new Set(),
+    }
+    this.records.set(id, rec)
+    this.later(() => {
+      rec.session.status = 'running'
+      this.push(rec, { body: { kind: 'message', role: 'user', text: prompt }, gap: 3 })
+      this.later(() => {
+        this.push(rec, { body: { kind: 'message', role: 'assistant', text: '먼저 프로젝트 구조를 살펴보겠습니다.' } })
+        this.later(() => this.raiseAsk(id, 'Bash', 'npm install\n\n# 의존성 설치'), 1500 / this.opts.speed)
+      }, 1200 / this.opts.speed)
+    }, 900 / this.opts.speed)
+    return { sessionId: id, cwd, title, workspaceRef: `workspace:${20 + this.records.size}` }
+  }
+
+  /** Appends one line now and sends it to the session's viewers. */
+  private push(rec: SessionRecord, line: Line): void {
+    const now = this.opts.now()
+    const event = this.append(rec, line, now)
+    rec.session.updated = new Date(now).toISOString()
+    for (const sub of rec.subs) if (sub.open && !sub.closed) sub.cb({ type: 'events', events: [structuredClone(event)] })
   }
 
   subscribe(id: string, since: number, cb: (m: CmuxStreamMessage) => void, onStatus?: StatusCallback): () => void {
@@ -201,6 +459,11 @@ export class MockCmux {
   /** Drops every open cmux stream for `ms`. */
   disconnect(ms: number): void {
     this.downUntil = this.opts.now() + ms
+    for (const s of this.live) {
+      s.closed = true
+      s.onStatus?.('closed')
+    }
+    this.live.clear()
     for (const rec of this.records.values()) {
       for (const sub of rec.subs) {
         sub.closed = true
@@ -233,10 +496,7 @@ export class MockCmux {
         rec.session.status = 'idle'
         return
       }
-      const now = this.opts.now()
-      const event = this.append(rec, line, now)
-      rec.session.updated = new Date(now).toISOString()
-      for (const sub of rec.subs) if (sub.open && !sub.closed) sub.cb({ type: 'events', events: [structuredClone(event)] })
+      this.push(rec, line)
       this.later(step, (lines[i]?.delay ?? 1000) / this.opts.speed)
     }
     this.later(step, (lines[0]?.delay ?? 1000) / this.opts.speed)

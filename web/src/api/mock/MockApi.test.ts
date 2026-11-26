@@ -243,3 +243,42 @@ describe('MockApi subscribe', () => {
     expect(ok).toEqual(['connecting', 'open'])
   })
 })
+
+describe('mock remote control', () => {
+  const now = () => Date.now()
+
+  it('every write needs the step-up; codes work once; lock ends it', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, now })
+    const { MOCK_CMUX_IDS, MOCK_ROOT } = await import('./cmux')
+    const writes = [
+      () => api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'hi'),
+      () => api.createCmuxSession({ projectPath: `${MOCK_ROOT}/users-api`, prompt: 'x' }),
+      () => api.createProject({ name: 'new-one' }),
+      () => api.decideCmuxPermission('a'.repeat(24), 'allow'),
+    ]
+    for (const w of writes) await expect(w()).rejects.toMatchObject({ status: 401, code: 'stepup_required' })
+    await expect(api.verifyStepUp('000000')).rejects.toMatchObject({ code: 'invalid_code' })
+    expect(await api.verifyStepUp('424242')).toMatchObject({ active: true })
+    await expect(api.verifyStepUp('424242')).rejects.toMatchObject({ code: 'code_reused' })
+    await api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'hi')
+    await expect(api.sendCmuxMessage(MOCK_CMUX_IDS.ended, 'hi')).rejects.toMatchObject({ code: 'session_ended' })
+    await expect(api.createProject({ name: 'briefing-web' })).rejects.toMatchObject({ code: 'exists' })
+    await expect(api.createCmuxSession({ projectPath: '/etc', prompt: 'x' })).rejects.toMatchObject({ code: 'outside_roots' })
+    await api.lockStepUp()
+    expect(await api.getStepUp()).toMatchObject({ active: false, expiresAt: null })
+  })
+
+  it('a new session raises an ask; the live stream replays open asks and the ask times out', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, speed: 10, stepUpActive: true, permissionTimeoutMs: 5_000, now })
+    const { MOCK_ROOT } = await import('./cmux')
+    const created = await api.createCmuxSession({ projectPath: `${MOCK_ROOT}/schedule-bot`, prompt: '알림 시간 고쳐' })
+    expect(created).toMatchObject({ cwd: `${MOCK_ROOT}/schedule-bot`, title: 'schedule-bot' })
+    await flush(1000)
+    const frames: unknown[] = []
+    api.subscribeCmuxLive((m) => frames.push(m))
+    await flush(0)
+    expect(frames[1]).toMatchObject({ type: 'asks', items: [{ sessionId: created.sessionId, tool: 'Bash' }] })
+    await flush(5_000)
+    expect(frames.at(-1)).toMatchObject({ type: 'ask_closed', by: 'timeout' })
+  })
+})

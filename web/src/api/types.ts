@@ -136,6 +136,7 @@ export interface CmuxSessionList {
   runnerOnline: boolean
   lastSeen: string | null
   items: CmuxSession[]
+  remote?: RemoteState
 }
 
 /** Frames on `WS /api/cmux/sessions/:id/stream`. */
@@ -144,3 +145,90 @@ export type CmuxStreamMessage =
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+
+// ---- remote control (step-up required for writes) ------------------------------------
+
+/** Remote control state the Mac runner reports. `disabled`: `~/.config/soda-console/remote.disabled` exists. */
+export interface RemoteState {
+  disabled: boolean
+  roots?: string[]
+}
+
+/** A git repo one level under a runner root (`~/Documents/git` by default). */
+export interface RepoProject {
+  name: string
+  /** Absolute path on the Mac. */
+  path: string
+  branch: string | null
+  dirty: boolean
+  lastCommitAt: string | null
+  /** Ids of cmux sessions whose cwd is inside this project. */
+  sessions: string[]
+}
+
+export interface RepoProjectList {
+  runnerOnline: boolean
+  items: RepoProject[]
+  remote?: RemoteState
+}
+
+/** A Claude Code permission prompt of a cmux session created from the console. `input` is the full, unredacted input. */
+export interface CmuxAsk {
+  askId: string
+  sessionId: string
+  cwd: string
+  tool: string
+  input: string
+  reason: string
+  /** ISO time the ask was raised. The runner denies it 120 s later. */
+  ts: string
+  /** Workspace title of the session. */
+  title?: string
+}
+
+/** Frames on `WS /api/cmux/live`. */
+export type CmuxLiveMessage =
+  | { type: 'runner'; online: boolean; remote?: RemoteState }
+  | { type: 'asks'; items: CmuxAsk[] }
+  | { type: 'ask'; ask: CmuxAsk }
+  | { type: 'ask_closed'; askId: string; by: string }
+
+export interface StepUpState {
+  /** The Worker has a TOTP secret. */
+  configured: boolean
+  active: boolean
+  /** ISO time the step-up cookie expires. */
+  expiresAt: string | null
+}
+
+export interface CreateCmuxSessionInput {
+  /** Absolute project path on the Mac (from RepoProject.path). */
+  projectPath: string
+  prompt: string
+  name?: string
+}
+
+export interface CreatedCmuxSession {
+  sessionId: string
+  cwd: string
+  title: string
+  workspaceRef?: string
+}
+
+export interface CreateProjectInput {
+  name: string
+  description?: string
+  /** When set, a session starts in the new project with this prompt. */
+  initPrompt?: string
+}
+
+export interface CreatedProject {
+  name: string
+  path: string
+  session?: CreatedCmuxSession
+  /** The project was made but its first session did not start. */
+  sessionError?: string
+}
+
+export const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const MAX_MESSAGE_BYTES = 16 * 1024

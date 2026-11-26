@@ -1,6 +1,20 @@
-import { ApiError, type CmuxCallback, type ConsoleApi, type EventCallback, type StatusCallback } from './ConsoleApi'
+import {
+  ApiError,
+  type CmuxCallback,
+  type CmuxLiveCallback,
+  type ConsoleApi,
+  type EventCallback,
+  type StatusCallback,
+} from './ConsoleApi'
 import type {
+  CmuxLiveMessage,
   CmuxSessionList,
+  CreateCmuxSessionInput,
+  CreatedCmuxSession,
+  CreatedProject,
+  CreateProjectInput,
+  RepoProjectList,
+  StepUpState,
   CmuxStreamMessage,
   CreateSprintInput,
   Decision,
@@ -47,6 +61,56 @@ export class HttpApi implements ConsoleApi {
     )
   }
 
+  subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
+    return this.openSocket(
+      '/api/cmux/live',
+      undefined,
+      (data) => {
+        const msg = JSON.parse(data) as CmuxLiveMessage
+        if (msg && typeof msg === 'object' && 'type' in msg && msg.type !== ('pong' as string)) cb(msg)
+      },
+      onStatus,
+      true,
+    )
+  }
+
+  listRepoProjects(): Promise<RepoProjectList> {
+    return this.request('GET', '/api/projects')
+  }
+
+  async createProject(input: CreateProjectInput): Promise<CreatedProject> {
+    return (await this.request<{ data: CreatedProject }>('POST', '/api/projects', input)).data
+  }
+
+  async createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession> {
+    return (await this.request<{ data: CreatedCmuxSession }>('POST', '/api/cmux/sessions', input)).data
+  }
+
+  async sendCmuxMessage(sessionId: string, text: string): Promise<void> {
+    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/messages`, { text })
+  }
+
+  async decideCmuxPermission(askId: string, decision: Decision): Promise<void> {
+    await this.request('POST', `/api/cmux/permissions/${encodeURIComponent(askId)}`, { decision })
+  }
+
+  getStepUp(): Promise<StepUpState> {
+    return this.request('GET', '/api/stepup')
+  }
+
+  async verifyStepUp(code: string): Promise<StepUpState> {
+    const r = await this.request<StepUpState>('POST', '/api/stepup', { code })
+    return { configured: true, active: r.active, expiresAt: r.expiresAt }
+  }
+
+  async lockStepUp(): Promise<void> {
+    await this.request('POST', '/api/stepup', { lock: true })
+  }
+
+  /**
+   * The real git projects on the Mac come from `listRepoProjects`. Sprint projects have no
+   * backend yet, so production pairs this class with MockApi for them (see createApi).
+   */
   listProjects(): Promise<Project[]> {
     return this.request('GET', '/api/projects')
   }
@@ -91,7 +155,7 @@ export class HttpApi implements ConsoleApi {
 
   private openSocket(
     path: string,
-    since: number,
+    since: number | undefined,
     onData: (data: string) => void,
     onStatus: StatusCallback | undefined,
     keepalive: boolean,
@@ -99,7 +163,7 @@ export class HttpApi implements ConsoleApi {
     const origin = this.base || window.location.origin
     const url = new URL(path, origin)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-    url.searchParams.set('since', String(since))
+    if (since !== undefined) url.searchParams.set('since', String(since))
     onStatus?.('connecting')
     let closedByUs = false
     let ping: ReturnType<typeof setInterval> | undefined
@@ -135,13 +199,28 @@ export class HttpApi implements ConsoleApi {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await fetch(this.base + path, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => res.statusText))
+    let res: Response
+    try {
+      res = await fetch(this.base + path, {
+        method,
+        credentials: 'same-origin',
+        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    } catch {
+      throw new ApiError(0, 'network error', 'network')
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => res.statusText)
+      let code: string | undefined
+      try {
+        const v = JSON.parse(text) as { error?: unknown }
+        if (typeof v.error === 'string') code = v.error
+      } catch {
+        // not JSON
+      }
+      throw new ApiError(res.status, text, code)
+    }
     if (res.status === 204) return undefined as T
     return (await res.json()) as T
   }

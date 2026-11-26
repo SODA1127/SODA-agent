@@ -113,15 +113,15 @@ export function CmuxSessionList({ sessions, selectedId }: { sessions: CmuxSessio
                   <span className="min-w-0 truncate text-[15px] font-semibold" data-testid="cmux-title" title={sessionTitle(s)}>
                     {sessionTitle(s)}
                   </span>
-                  {suffix && (
-                    <span className="shrink-0 font-mono text-[11.5px] text-muted" data-testid="cmux-title-suffix">
-                      · {suffix}
-                    </span>
-                  )}
                   <AliveBadge session={s} />
                 </div>
-                <p className="mt-0.5 truncate font-mono text-[11.5px] leading-snug text-faint" title={s.cwd}>
-                  {s.cwd}
+                <p className="mt-0.5 flex min-w-0 items-baseline gap-1.5 text-[11.5px] leading-snug text-faint" title={s.cwd}>
+                  {suffix && (
+                    <span className="shrink-0 text-[12px] font-medium text-muted" data-testid="cmux-title-suffix">
+                      {suffix} ·
+                    </span>
+                  )}
+                  <span className="min-w-0 truncate font-mono">{s.cwd}</span>
                 </p>
               </div>
               <time dateTime={s.updated} className="shrink-0 pt-0.5 text-xs text-muted tabular-nums" title={s.updated}>

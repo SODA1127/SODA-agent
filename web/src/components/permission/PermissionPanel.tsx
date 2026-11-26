@@ -3,15 +3,15 @@ import { useProjects, useSprint } from '../../api/queries'
 import { PERMISSION_TIMEOUT_MS, type Decision } from '../../api/types'
 import { useNow } from '../../hooks/useNow'
 import { countdown, cx } from '../../lib/format'
-import type { PermissionAskView } from '../../state/sprintReducer'
-import { ShieldIcon } from '../icons'
+import { ShieldIcon, TerminalIcon } from '../icons'
 import { Button } from '../ui'
+import type { QueueAsk } from './PermissionContext'
 
-export function remainingSeconds(ask: PermissionAskView, now: number): number {
+export function remainingSeconds(ask: { ts: string }, now: number): number {
   return Math.max(0, (Date.parse(ask.ts) + PERMISSION_TIMEOUT_MS - now) / 1000)
 }
 
-export function Countdown({ ask }: { ask: PermissionAskView }) {
+export function Countdown({ ask }: { ask: { ts: string } }) {
   const now = useNow(1000)
   const left = remainingSeconds(ask, now)
   const pct = (left / (PERMISSION_TIMEOUT_MS / 1000)) * 100
@@ -46,7 +46,7 @@ export function PermissionPanel({
   showSprintLink,
   large,
 }: {
-  ask: PermissionAskView
+  ask: QueueAsk
   position: number
   total: number
   busy: boolean
@@ -56,7 +56,7 @@ export function PermissionPanel({
   showSprintLink?: boolean
   large?: boolean
 }) {
-  const sprint = useSprint(ask.sprintId)
+  const sprint = useSprint(ask.kind === 'sprint' ? ask.sprintId : undefined)
   const projects = useProjects()
   const project = projects.data?.find((p) => p.id === sprint.data?.projectId)
   const now = useNow(1000)
@@ -67,6 +67,12 @@ export function PermissionPanel({
       <div className="flex items-center gap-2">
         <ShieldIcon size={18} className="shrink-0 text-accent" />
         <h2 className="flex-1 text-[15px] font-semibold">권한 승인 요청</h2>
+        {ask.kind === 'cmux' && (
+          <span className="inline-flex h-6 items-center gap-1 rounded-md bg-surface-2 px-2 font-mono text-[11.5px] text-muted">
+            <TerminalIcon size={13} />
+            cmux
+          </span>
+        )}
         {total > 1 && (
           <span className="rounded-md bg-surface-2 px-2 py-0.5 font-mono text-xs text-muted" data-testid="queue-position">
             {position} / {total}
@@ -74,7 +80,9 @@ export function PermissionPanel({
         )}
       </div>
 
-      {sprint.data && (
+      {ask.kind === 'cmux' && <CmuxAskSource ask={ask} link={!!showSprintLink} />}
+
+      {ask.kind === 'sprint' && sprint.data && (
         <p className="text-[13px] text-muted">
           {project && <span className="font-medium text-fg">{project.name}</span>}
           {project && ' · '}
@@ -90,7 +98,17 @@ export function PermissionPanel({
 
       <div className="rounded-lg border border-border bg-surface-2 px-3 py-2.5">
         <p className="font-mono text-xs text-faint">{ask.tool}</p>
-        <p className="mt-0.5 font-mono text-[13.5px] wrap-anywhere">{ask.argsPreview}</p>
+        {ask.kind === 'cmux' ? (
+          // The full input, not a preview: the user approves exactly what will run.
+          <pre
+            data-testid="ask-input"
+            className="mt-1 max-h-[40dvh] overflow-auto font-mono text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere"
+          >
+            {ask.input}
+          </pre>
+        ) : (
+          <p className="mt-0.5 font-mono text-[13.5px] wrap-anywhere">{ask.argsPreview}</p>
+        )}
       </div>
       <p className="text-sm text-muted">{ask.reason}</p>
 
@@ -122,6 +140,26 @@ export function PermissionPanel({
           {showShortcuts && <Kbd inverted>A</Kbd>}
         </Button>
       </div>
+    </div>
+  )
+}
+
+function CmuxAskSource({ ask, link }: { ask: Extract<QueueAsk, { kind: 'cmux' }>; link: boolean }) {
+  const title = ask.title || ask.cwd.split('/').filter(Boolean).pop() || ask.sessionId.slice(0, 8)
+  return (
+    <div className="min-w-0 text-[13px]" data-testid="ask-source">
+      <p className="line-clamp-2 font-medium wrap-anywhere">
+        {link ? (
+          <Link to={`/cmux/${ask.sessionId}`} className="underline decoration-border-strong underline-offset-2 hover:decoration-fg">
+            {title}
+          </Link>
+        ) : (
+          title
+        )}
+      </p>
+      <p className="mt-0.5 truncate font-mono text-[12px] text-faint" title={ask.cwd}>
+        {ask.cwd}
+      </p>
     </div>
   )
 }
