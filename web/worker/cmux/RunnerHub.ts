@@ -202,6 +202,8 @@ export class RunnerHub {
     send(ws, { type: 'runner', online: !!runner })
     const buffer = this.buffers.get(sessionId)
     if (buffer) for (const frame of eventFrames(buffer.since(since))) sendRaw(ws, frame)
+    // State, not history: the newest tasks snapshot goes to every new viewer, whatever its `since`.
+    if (buffer?.tasks) for (const frame of eventFrames([buffer.tasks])) sendRaw(ws, frame)
     const plan = planJoin({ viewersBefore, buffer: buffer?.info(), since })
     if (plan.subscribe && runner) {
       this.toRunner(runner, { type: 'subscribe', sessionId, ...(plan.since !== undefined ? { since: plan.since } : {}) })
@@ -268,8 +270,11 @@ export class RunnerHub {
         }
         const added = buffer.merge(msg.events)
         if (msg.backlog) buffer.primed = true
-        if (added.length) {
-          const frames = eventFrames(added)
+        // Every tasks snapshot is forwarded (the runner re-sends it with the same seq).
+        const snapshot = msg.events.findLast((e) => e.kind === 'tasks')
+        if (snapshot) buffer.tasks = snapshot
+        if (added.length || snapshot) {
+          const frames = eventFrames(snapshot ? [...added, snapshot] : added)
           for (const v of viewers) for (const f of frames) sendRaw(v, f)
         }
         return

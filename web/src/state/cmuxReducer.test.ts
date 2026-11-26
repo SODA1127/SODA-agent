@@ -102,11 +102,18 @@ describe('applyCmux tasks snapshots', () => {
     items: [{ ...task, status }],
   })
 
-  it('keeps the newest snapshot, adds no chat item, and resets with the stream', () => {
-    const s = fold([m(1, 'a'), snap(1)], [snap(3, 'completed')], [snap(2)]) // a late older snapshot never wins
+  it('replaces the tasks with every snapshot, adds no chat item, and resets with the stream', () => {
+    const s = fold([m(1, 'a'), snap(1)], [snap(3, 'completed')])
     expect(s.items.map((i) => i.key)).toEqual(['1.0'])
     expect(s.tasks).toMatchObject({ seq: 3, items: [{ status: 'completed' }] })
-    expect(s.lastSeq).toBe(3)
+    expect(s.lastSeq).toBe(1) // history only
     expect(applyCmux(s, { type: 'reset' }).tasks).toBeUndefined()
+  })
+
+  it('never dedupes a snapshot by seq: a re-sent one with the same seq still replaces', () => {
+    const s = fold([m(4, 'a'), snap(4)], [snap(4, 'completed')])
+    expect(s.tasks?.items[0].status).toBe('completed')
+    // A reconnect that starts past the snapshot (since=lastSeq) still applies it.
+    expect(fold([m(9, 'x')], [snap(2)]).tasks?.items).toHaveLength(1)
   })
 })

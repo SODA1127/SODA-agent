@@ -14,6 +14,7 @@ import contextlib
 import logging
 import signal
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,8 @@ PING_SECONDS = 30.0
 PONG_TIMEOUT_SECONDS = 75.0
 OPEN_TIMEOUT_SECONDS = 20.0
 PROJECTS_POLL_SECONDS = 30.0
+#: The tasks snapshot is state, not history: re-sent this often while it shows anything.
+TASKS_RESEND_SECONDS = 30.0
 
 
 def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
@@ -62,6 +65,26 @@ class Subscription:
     #: Background tasks over the whole file (the backlog only carries the last lines).
     tasks: TaskTracker = field(default_factory=TaskTracker)
     tasks_sent: int = -1  # tracker version of the last `tasks` event sent
+    tasks_at: float = float("-inf")  # monotonic time of that event
+    tasks_shown: bool = False  # it had items
+
+    def due_tasks(self, cursor: int, now: float, *, force: bool = False,
+                  wall: float | None = None) -> dict[str, Any] | None:
+        """The ``tasks`` event to send now, or ``None``.
+
+        Sent on ``force`` (every subscribe answer, a reset), when the set changed, and every
+        :data:`TASKS_RESEND_SECONDS` while the last one had items (elapsed time, stale and
+        finished-30-s states move with the clock; a viewer that missed one catches up).
+        """
+        changed = self.tasks.version != self.tasks_sent
+        if not (force or changed or now - self.tasks_at >= TASKS_RESEND_SECONDS):
+            return None
+        event = self.tasks.event(cursor, wall)
+        if not (force or changed or self.tasks_shown or event["items"]):
+            self.tasks_at = now
+            return None
+        self.tasks_sent, self.tasks_at, self.tasks_shown = self.tasks.version, now, bool(event["items"])
+        return event
 
 
 @dataclass
@@ -348,8 +371,7 @@ class Runner:
         def read() -> tuple[bool, list[dict[str, Any]], int]:
             reset, lines = tail.backlog(sub.since)
             # Every subscribe gets the current task snapshot, whatever window the backlog covers.
-            events = map_lines(lines) + [sub.tasks.event(tail.lines)]
-            sub.tasks_sent = sub.tasks.version
+            events = map_lines(lines) + [sub.due_tasks(tail.lines, time.monotonic(), force=True)]
             return reset, events, tail.lines
 
         reset, events, cursor = await asyncio.to_thread(read)
@@ -371,9 +393,9 @@ class Runner:
                 def poll(tail: TranscriptTail = tail, sub: Subscription = sub) -> tuple[str, list[dict[str, Any]], int]:
                     status, lines = tail.poll()
                     events = map_lines(lines)
-                    if status == "reset" or sub.tasks.version != sub.tasks_sent:
-                        events.append(sub.tasks.event(tail.lines))
-                        sub.tasks_sent = sub.tasks.version
+                    if status != "missing" and (snap := sub.due_tasks(tail.lines, time.monotonic(),
+                                                                       force=status == "reset")):
+                        events.append(snap)
                     return status, events, tail.lines
 
                 status, events, cursor = await asyncio.to_thread(poll)

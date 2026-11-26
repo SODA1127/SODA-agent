@@ -17,12 +17,13 @@ const keyOf = (e: CmuxEvent) => `${e.seq}.${e.sub}`
 /**
  * Recent events of one session, in memory only (never written to storage).
  * Ordered by (seq, sub), duplicates ignored, capped by count and bytes.
- * The newest `tasks` snapshot is kept even after the trim drops it, so a viewer served
- * from the buffer still gets the background tasks panel.
+ * `tasks` events are state, not history: they never enter the list (no dedupe, no trim);
+ * the hub keeps the last one in {@link tasks} and hands it to every viewer that joins.
  */
 export class EventBuffer {
   private events: CmuxEvent[] = []
-  private tasks: CmuxEvent | undefined
+  /** The newest background tasks snapshot from the runner. */
+  tasks: CmuxEvent | undefined
   private readonly keys = new Set<string>()
   private bytes = 0
   primed = false
@@ -38,13 +39,13 @@ export class EventBuffer {
   merge(incoming: CmuxEvent[]): CmuxEvent[] {
     const added: CmuxEvent[] = []
     for (const e of incoming) {
+      if (e.kind === 'tasks') continue
       const k = keyOf(e)
       if (this.keys.has(k)) continue
       // Older than what we keep after a trim: not worth re-adding.
       if (this.events.length >= this.maxEvents && order(e, this.events[0]) < 0) continue
       this.keys.add(k)
       added.push(e)
-      if (e.kind === 'tasks' && (!this.tasks || order(this.tasks, e) < 0)) this.tasks = e
       this.bytes += byteLength(JSON.stringify(e))
       const last = this.events[this.events.length - 1]
       if (!last || order(last, e) < 0) this.events.push(e)
@@ -59,10 +60,7 @@ export class EventBuffer {
 
   /** Events with seq greater than `since`. */
   since(since: number): CmuxEvent[] {
-    const out = this.events.filter((e) => e.seq > since)
-    const t = this.tasks
-    if (t && t.seq > since && !this.keys.has(keyOf(t))) out.unshift(t)
-    return out
+    return this.events.filter((e) => e.seq > since)
   }
 
   clear(): void {

@@ -804,7 +804,10 @@ export class MockCmux {
         return
       }
       rec.subs.add(sub)
-      const events = rec.events.filter((e) => e.seq > since)
+      // Like the hub: history after `since`, then the newest tasks snapshot whatever `since` is.
+      const tasks = rec.events.findLast((e) => e.kind === 'tasks')
+      const events = rec.events.filter((e) => e.seq > since && e.kind !== 'tasks')
+      if (tasks) events.push(tasks)
       if (events.length) cb({ type: 'events', events: structuredClone(events) })
     }, this.opts.latency)
     return () => {
