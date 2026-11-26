@@ -28,6 +28,7 @@ URL options (mock mode):
 - `?stepup=1` starts with the mock step-up done; otherwise the code modal opens on the first write. Any 6 digits pass
   once; `000000` is wrong.
 - `?ask=1` raises a mock cmux permission ask; `?remote=off` acts as if the Mac had `remote.disabled`.
+- `?slashbusy=1` makes the first mock slash command answer `busy`.
 - New sprint → "mock 시나리오" picks one of: success, retry, permission ask, cancel, handoff.
 - Settings → "연결 끊김 시뮬레이션" drops all streams for 4 s (disconnect banner + resume with `since`).
 
@@ -111,6 +112,7 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `POST /api/projects {name, description?, initPrompt?}` | write: `git init -b main` under the first root, README, first commit; `initPrompt` starts a session |
 | `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |
 | `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message --json` (16 KiB max) → `{data: {sessionId, messageId, state}}` (`queued`/`delivered`) |
+| `POST /api/cmux/sessions/:id/slash {text}` | write: types `/name args` into the session's prompt (see "Slash commands") → `{data: {sessionId, command, confirmed}}`; 409 `busy` while Claude works |
 | `POST /api/cmux/permissions/:askId {decision}` | write: answer a permission ask (`allow`/`deny`) |
 
 A sent message shows at once as a bubble ("보내는 중" → "전달 대기"/"전달됨", or "전송 실패" with a retry). The runner maps
@@ -184,6 +186,16 @@ The runner does not trust the Worker. It checks every write again (`runner/sodar
   (`POST /api/cmux/sessions/:id/trust|close`, step-up). Trust re-reads that surface, checks it is the dialog for the
   session's own folder, moves from "No, exit" to "Yes, I trust this folder" (one Down), presses one Enter and confirms
   the dialog is gone within 3 s. Only for sessions the runner created; `~/.claude.json` is never edited by the runner.
+- Slash commands: a message goes through `cmux agent message`, which hands it to Claude as a quoted message, so
+  `/compact` would not run. Typing `/` in the composer opens a menu of the session's built-ins, skills and commands
+  (`runner/sodarun/catalog.py`: `~/.claude/{skills,commands}`, `<cwd>/.claude/{skills,commands}`, enabled plugins as
+  `<plugin>:<name>`; frontmatter `description` only, redacted, ≤ 500 entries and 64 KiB, cached per cwd for 60 s,
+  sent as a `catalog` frame on subscribe). A message that starts with a known `/name` goes to `send_slash`: one line,
+  ≤ 2 KiB, no control characters or `\` (cmux would turn `\n` into Enter). The runner checks the name against the
+  catalog, reads `sidebar-state` (only idle/waiting/done; `busy` while running), runs
+  `cmux send --workspace <ws> --surface <stored surface> -- <text>` (no `--force`: cmux refuses over a draft or a
+  dialog), then `send-key enter`, and reads the screen for up to 2 s to see the prompt clear (`confirmed`). An
+  unknown `/word` is sent as a normal message after a confirm.
 - cmux tab: the runner mirrors the cmux sidebar (`workspace list`, `sidebar-state`, `--json list-notifications`) as
   `workspaces{items}` every 5 s (about 0.5 s for 14 workspaces); `GET /api/cmux/workspaces` and the live socket carry it.
 

@@ -187,6 +187,7 @@ export function CmuxChat({
       </div>
       <Composer
         sessionId={sessionId}
+        catalog={state.catalog}
         blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
       />
     </div>

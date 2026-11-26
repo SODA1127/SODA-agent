@@ -20,9 +20,12 @@ import {
   type RepoProject,
   type RepoProjectList,
   type SentCmuxMessage,
+  type SentCmuxSlash,
   type StepUpState,
+  MAX_SLASH_BYTES,
   CONSOLE_SENDER,
 } from '../types'
+import { MOCK_CATALOG, mockSlashReply } from './slash'
 
 type Body =
   | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
@@ -183,6 +186,8 @@ export interface MockCmuxOptions {
   sendFailures?: number
   /** The transcript line shows up before the send result (a race the console must handle). */
   eventFirst?: boolean
+  /** The next this many slash commands answer `busy`. */
+  slashBusy?: number
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
@@ -315,6 +320,7 @@ export class MockCmux {
   private readonly live = new Set<{ cb: (m: CmuxLiveMessage) => void; open: boolean; closed: boolean; onStatus?: StatusCallback }>()
   private replyCursor = 0
   private sendFailures: number
+  private slashBusy: number
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
   private readonly workspaces: MockWorkspace[] = WORKSPACES.map((w) => ({ ...w }))
@@ -324,6 +330,7 @@ export class MockCmux {
     this.runnerOnline = opts.runnerOnline ?? true
     this.remoteDisabled = opts.remoteDisabled ?? false
     this.sendFailures = opts.sendFailures ?? 0
+    this.slashBusy = opts.slashBusy ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
@@ -572,6 +579,29 @@ export class MockCmux {
     return { state, messageId }
   }
 
+  /** Like the runner: a known `/name`, one plain line, and only while the session is not running. */
+  async sendSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    if (!rec) throw new ApiError(404, 'unknown_session', 'unknown_session')
+    if (!rec.session.pidExists) throw new ApiError(409, 'session_ended', 'session_ended')
+    const t = text.replace(/ +$/, '')
+    const m = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(?: .*)?$/.exec(t)
+    if (!m || /[\u0000-\u001f\u007f\\]/.test(t)) throw new ApiError(400, 'bad_input', 'bad_input')
+    if (new TextEncoder().encode(t).byteLength > MAX_SLASH_BYTES) throw new ApiError(400, 'too_large', 'too_large')
+    if (!MOCK_CATALOG.some((e) => e.name === m[1])) throw new ApiError(400, 'unknown_command', 'unknown_command')
+    if (this.slashBusy > 0 || rec.session.status === 'running') {
+      this.slashBusy = Math.max(0, this.slashBusy - 1)
+      throw new ApiError(409, 'busy', 'busy')
+    }
+    this.later(() => {
+      this.push(rec, { body: { kind: 'message', role: 'user', text: t }, gap: 2 })
+      this.later(() => this.push(rec, { body: { kind: 'message', role: 'assistant', text: mockSlashReply(m[1]) } }), 900 / this.opts.speed)
+    }, 500 / this.opts.speed)
+    return { command: m[1], confirmed: true }
+  }
+
   async decide(askId: string, decision: Decision): Promise<void> {
     await this.wait()
     this.guardWrite()
@@ -714,6 +744,7 @@ export class MockCmux {
         cb({ type: 'unavailable', reason: 'unknown_session' })
         return
       }
+      cb({ type: 'catalog', items: structuredClone(MOCK_CATALOG) })
       rec.subs.add(sub)
       const events = rec.events.filter((e) => e.seq > since)
       if (events.length) cb({ type: 'events', events: structuredClone(events) })

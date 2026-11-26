@@ -26,6 +26,7 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  SentCmuxSlash,
 } from './types'
 
 /** Keepalive text; the RunnerHub answers it without waking (WebSocket auto-response). */
@@ -101,6 +102,18 @@ export class HttpApi implements ConsoleApi {
     const state = typeof r.data?.state === 'string' ? r.data.state : undefined
     const messageId = typeof r.data?.messageId === 'string' && r.data.messageId.length <= 128 ? r.data.messageId : undefined
     return { ...(state ? { state } : {}), ...(messageId ? { messageId } : {}) }
+  }
+
+  async sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash> {
+    const r = await this.request<{ data?: { command?: unknown; confirmed?: unknown } }>(
+      'POST',
+      `/api/cmux/sessions/${encodeURIComponent(sessionId)}/slash`,
+      { text },
+    )
+    return {
+      ...(typeof r.data?.command === 'string' ? { command: r.data.command.slice(0, 128) } : {}),
+      ...(typeof r.data?.confirmed === 'boolean' ? { confirmed: r.data.confirmed } : {}),
+    }
   }
 
   async trustCmuxFolder(sessionId: string): Promise<void> {

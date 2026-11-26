@@ -160,12 +160,35 @@ export interface CmuxSessionList {
   remote?: RemoteState
 }
 
+/** One entry of a session's `/` menu: a Claude Code built-in, skill or command (runner/sodarun/catalog.py). */
+export interface SlashEntry {
+  /** Without the leading `/`, e.g. `compact` or `superpowers:brainstorming`. */
+  name: string
+  description: string
+  source: 'builtin' | 'user' | 'project' | 'plugin'
+  /** Opens a picker or dialog in Claude Code when sent without arguments. */
+  interactive?: boolean
+  /** `argument-hint` from the frontmatter. */
+  hint?: string
+}
+
+/** A slash command is one line of at most this many UTF-8 bytes. */
+export const MAX_SLASH_BYTES = 2048
+
+/** Answer to `POST /api/cmux/sessions/:id/slash`. */
+export interface SentCmuxSlash {
+  command?: string
+  /** The runner saw the prompt clear within 2 s. */
+  confirmed?: boolean
+}
+
 /** Frames on `WS /api/cmux/sessions/:id/stream`. */
 export type CmuxStreamMessage =
   | { type: 'runner'; online: boolean }
   | { type: 'events'; events: CmuxEvent[] }
   | { type: 'reset' }
   | { type: 'unavailable'; reason: string }
+  | { type: 'catalog'; items: SlashEntry[] }
 
 // ---- remote control (step-up required for writes) ------------------------------------
 

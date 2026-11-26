@@ -53,6 +53,8 @@ export interface MockApiOptions {
   cmuxSendFailures?: number
   /** The transcript line of a sent message arrives before the send result. */
   cmuxEventFirst?: boolean
+  /** The next this many slash commands answer `busy`. */
+  cmuxSlashBusy?: number
 }
 
 interface Subscriber {
@@ -114,6 +116,7 @@ export class MockApi implements ConsoleApi {
       trust: opts.cmuxTrust,
       sendFailures: opts.cmuxSendFailures,
       eventFirst: opts.cmuxEventFirst,
+      slashBusy: opts.cmuxSlashBusy,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
   }
@@ -268,6 +271,10 @@ export class MockApi implements ConsoleApi {
 
   sendCmuxMessage(sessionId: string, text: string) {
     return this.cmux.sendMessage(sessionId, text)
+  }
+
+  sendCmuxSlash(sessionId: string, text: string) {
+    return this.cmux.sendSlash(sessionId, text)
   }
 
   trustCmuxFolder(sessionId: string) {

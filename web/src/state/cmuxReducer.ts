@@ -1,4 +1,4 @@
-import type { CmuxEvent, CmuxStreamMessage } from '../api/types'
+import type { CmuxEvent, CmuxStreamMessage, SlashEntry } from '../api/types'
 import type { ToolCallView } from './sprintReducer'
 
 export type ChatItem =
@@ -28,6 +28,8 @@ export interface CmuxChatState {
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
+  /** The session's `/` menu (from the runner on subscribe). */
+  catalog?: SlashEntry[]
 }
 
 export function initialCmuxState(): CmuxChatState {
@@ -45,7 +47,9 @@ export function applyCmux(state: CmuxChatState, msg: CmuxStreamMessage): CmuxCha
     case 'unavailable':
       return { ...state, unavailable: msg.reason }
     case 'reset':
-      return { ...initialCmuxState(), runnerOnline: state.runnerOnline }
+      return { ...initialCmuxState(), runnerOnline: state.runnerOnline, catalog: state.catalog }
+    case 'catalog':
+      return { ...state, catalog: msg.items }
     case 'events':
       return applyEvents(state, msg.events)
   }

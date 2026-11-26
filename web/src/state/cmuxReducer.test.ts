@@ -44,7 +44,9 @@ describe('applyCmux', () => {
 
   it('reset clears history but keeps the runner flag', () => {
     let s = applyCmux(fold([m(1, 'a')]), { type: 'runner', online: true })
+    s = applyCmux(s, { type: 'catalog', items: [{ name: 'compact', description: 'c', source: 'builtin' }] })
     s = applyCmux(s, { type: 'reset' })
+    expect(s.catalog?.map((e) => e.name)).toEqual(['compact']) // the menu survives a transcript reset
     expect(s.items).toEqual([])
     expect(s.lastSeq).toBe(0)
     expect(s.runnerOnline).toBe(true)

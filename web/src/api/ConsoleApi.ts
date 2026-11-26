@@ -19,6 +19,7 @@ import type {
   SprintEvent,
   SprintSummary,
   SentCmuxMessage,
+  SentCmuxSlash,
 } from './types'
 
 export type EventCallback = (event: SprintEvent) => void
@@ -47,6 +48,7 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/projects                 createProject
  *   POST /api/cmux/sessions            createCmuxSession
  *   POST /api/cmux/sessions/:id/messages  sendCmuxMessage
+ *   POST /api/cmux/sessions/:id/slash     sendCmuxSlash
  *   POST /api/cmux/sessions/:id/trust     trustCmuxFolder
  *   POST /api/cmux/sessions/:id/close     closeCmuxSession
  *   POST /api/cmux/permissions/:askId  decideCmuxPermission
@@ -85,6 +87,8 @@ export interface ConsoleApi {
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
   /** `state` is cmux's delivery state (`delivered`, `queued` while Claude is busy…) when it reports one. */
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
+  /** Types `/name args` into the session's terminal prompt (only while it is idle; `busy` otherwise). */
+  sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>
   /** Answer Claude Code's folder trust prompt of a console-created session ("Yes, I trust this folder"). */
   trustCmuxFolder(sessionId: string): Promise<void>
   /** Close the cmux workspace of a console-created session. */
@@ -142,6 +146,9 @@ const ERROR_TEXT: Record<string, string> = {
   trust_prompt_changed: '확인 창이 바뀌어 멈췄습니다. Mac에서 직접 확인하세요.',
   trust_still_showing: 'Enter를 보냈지만 확인 창이 그대로입니다. Mac에서 확인하세요.',
   no_surface: '이 세션의 cmux 터미널을 찾지 못했습니다.',
+  busy: '세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.',
+  not_idle: '세션이 입력을 기다리는 상태가 아니에요. 잠시 뒤 다시 보내 주세요.',
+  unknown_command: '이 세션에서 쓸 수 없는 명령이에요.',
 }
 
 /** A short Korean message for an API error. */

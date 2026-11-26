@@ -1,0 +1,170 @@
+import { act, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MockApi } from '../../../api/mock/MockApi'
+import { MOCK_CMUX_IDS } from '../../../api/mock/cmux'
+import { MOCK_CATALOG } from '../../../api/mock/slash'
+import type { SlashEntry } from '../../../api/types'
+import { CmuxScreen } from '../../../screens/CmuxScreen'
+import { forgetSeen, pendingStore } from '../../../state/pendingMessages'
+import { renderWithApp } from '../../../test/render'
+import { filterSlash, menuQuery, parseCommand } from './filter'
+
+const E = (name: string, source: SlashEntry['source'] = 'user'): SlashEntry => ({ name, description: name, source })
+const CAT = [E('clear', 'builtin'), E('compact', 'builtin'), E('context', 'builtin'), E('caveman'), E('superpowers:brainstorming', 'plugin'), E('cloudflare:build-agent', 'plugin')]
+const names = (q: string) => filterSlash(CAT, q).map((e) => e.name)
+
+describe('slash filter', () => {
+  it('opens only while a name is typed at the start', () => {
+    expect(menuQuery('/')).toBe('')
+    expect(menuQuery('/com')).toBe('com')
+    expect(menuQuery('/compact ')).toBeNull()
+    expect(menuQuery('hi /com')).toBeNull()
+    expect(menuQuery(' /com')).toBeNull()
+    expect(menuQuery('/a\nb')).toBeNull()
+  })
+
+  it('ranks prefix, then part prefix, then substring, then fuzzy', () => {
+    expect(names('')).toEqual(CAT.map((e) => e.name))
+    expect(names('c')).toEqual(['clear', 'compact', 'context', 'caveman', 'cloudflare:build-agent'])
+    expect(names('co')).toEqual(['compact', 'context', 'cloudflare:build-agent']) // fuzzy last
+    expect(names('brain')).toEqual(['superpowers:brainstorming'])
+    expect(names('agent')).toEqual(['cloudflare:build-agent'])
+    expect(names('cpt')).toEqual(['compact'])
+    expect(names('ctx')).toEqual(['context'])
+    expect(names('COMP')).toEqual(['compact'])
+    expect(names('zzz')).toEqual([])
+  })
+
+  it('parses a known command and says why it cannot go', () => {
+    expect(parseCommand('/compact', CAT)).toEqual({ entry: CAT[1], args: false })
+    expect(parseCommand('/compact  keep plan ', CAT)).toEqual({ entry: CAT[1], args: true })
+    expect(parseCommand('/compactx', CAT)).toBeUndefined()
+    expect(parseCommand('/compact\nmore', CAT)).toBeUndefined()
+    expect(parseCommand('/compact', undefined)).toBeUndefined()
+    expect(parseCommand('/compact a\\nb', CAT)?.problem).toMatch(/\\/)
+    expect(parseCommand('/compact \u0007', CAT)?.problem).toBeTruthy()
+    expect(parseCommand('/compact ' + 'x'.repeat(2100), CAT)?.problem).toMatch('2 KiB')
+  })
+})
+
+let api: MockApi
+afterEach(() => {
+  api?.dispose()
+  pendingStore.clear()
+  forgetSeen()
+  window.__desktop = false
+  vi.restoreAllMocks()
+})
+
+async function chat(opts: ConstructorParameters<typeof MockApi>[0] = {}) {
+  api = new MockApi({ latency: 0, autoStart: false, speed: 100, stepUpActive: true, ...opts })
+  renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+  const box = await screen.findByRole('textbox', { name: '메시지' })
+  await screen.findAllByTestId('bubble-assistant') // stream open: the catalog came with it
+  return box
+}
+
+const options = () => screen.queryAllByTestId('slash-option')
+
+describe('slash menu in the composer', () => {
+  it('opens on /, filters, and moves with the arrow keys; Enter inserts the name', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '/')
+    expect(options()).toHaveLength(MOCK_CATALOG.length)
+    expect(options()[0]).toHaveAttribute('aria-selected', 'true')
+    expect(box).toHaveAttribute('aria-activedescendant', options()[0].id)
+    await user.type(box, 'co')
+    expect(options().map((o) => o.textContent)).toEqual([
+      expect.stringContaining('/compact'),
+      expect.stringContaining('/cost'),
+      expect.stringContaining('/context'),
+      expect.stringContaining('/frontend:component'), // part prefix
+      expect.stringContaining('/cloudflare:build-agent'), // fuzzy
+    ])
+    expect(options()[0]).toHaveTextContent('내장')
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(options()[2]).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}') // wraps
+    expect(options()[0]).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowUp}{ArrowUp}{Enter}')
+    expect(box).toHaveValue('/frontend:component ')
+    expect(screen.queryByTestId('slash-menu')).toBeNull()
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
+  })
+
+  it('Tab inserts, Esc closes, a tap chooses; source chips show', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '/brain')
+    expect(options()).toHaveLength(1)
+    expect(options()[0]).toHaveTextContent('플러그인')
+    await user.keyboard('{Tab}')
+    expect(box).toHaveValue('/superpowers:brainstorming ')
+    await user.clear(box)
+    await user.type(box, '/deploy')
+    expect(options()[0]).toHaveTextContent('프로젝트')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByTestId('slash-menu')).toBeNull()
+    await user.type(box, '-')
+    expect(screen.getByTestId('slash-menu')).toBeInTheDocument() // reopens on the next change
+    await user.clear(box)
+    await user.type(box, '/hu')
+    expect(options()[0]).toHaveTextContent('사용자')
+    await user.click(options()[0])
+    expect(box).toHaveValue('/humanize-korean ')
+    expect(box).toHaveFocus()
+  })
+
+  it('a known command goes through send_slash, not a message', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    const slash = vi.spyOn(api, 'sendCmuxSlash')
+    const message = vi.spyOn(api, 'sendCmuxMessage')
+    await user.type(box, '/compact keep the plan')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(slash).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/compact keep the plan'))
+    expect(message).not.toHaveBeenCalled()
+    expect(box).toHaveValue('')
+    await waitFor(() => expect(screen.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent'))
+    expect(screen.queryByTestId('bubble-pending')).toBeNull()
+  })
+
+  it('busy shows the message and a retry', async () => {
+    const user = userEvent.setup()
+    const box = await chat({ cmuxSlashBusy: 1 })
+    await user.type(box, '/cost')
+    await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
+    const status = await screen.findByTestId('slash-status')
+    await waitFor(() => expect(status).toHaveAttribute('data-status', 'busy'))
+    expect(status).toHaveTextContent('세션이 작업 중이에요. 끝난 뒤 다시 보내 주세요.')
+    await user.click(screen.getByTestId('slash-retry'))
+    await waitFor(() => expect(screen.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent'))
+  })
+
+  it('an unknown /word is sent as a message only after a confirm', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    const message = vi.spyOn(api, 'sendCmuxMessage')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await user.type(box, '/tmp 폴더 지워도 돼?')
+    expect(screen.queryByTestId('slash-hint')).toBeNull()
+    await user.click(screen.getByTestId('composer-send'))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(message).not.toHaveBeenCalled()
+    expect(box).toHaveValue('/tmp 폴더 지워도 돼?')
+    await user.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(message).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/tmp 폴더 지워도 돼?'))
+  })
+
+  it('a command with a backslash cannot be sent', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await act(async () => {
+      await user.type(box, '/compact a\\b')
+    })
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('\\ 를 쓸 수 없어요')
+    expect(screen.getByTestId('composer-send')).toBeDisabled()
+  })
+})
