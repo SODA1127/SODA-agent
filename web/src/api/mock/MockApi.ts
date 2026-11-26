@@ -47,6 +47,8 @@ export interface MockApiOptions {
   cmuxAsk?: boolean
   /** The mock Mac has `remote.disabled`. */
   remoteDisabled?: boolean
+  /** Add a console-created session that waits for folder trust. */
+  cmuxTrust?: boolean
 }
 
 interface Subscriber {
@@ -105,6 +107,7 @@ export class MockApi implements ConsoleApi {
       stepUpActive: opts.stepUpActive,
       ask: opts.cmuxAsk,
       remoteDisabled: opts.remoteDisabled,
+      trust: opts.cmuxTrust,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
   }
@@ -255,6 +258,14 @@ export class MockApi implements ConsoleApi {
 
   sendCmuxMessage(sessionId: string, text: string) {
     return this.cmux.sendMessage(sessionId, text)
+  }
+
+  trustCmuxFolder(sessionId: string) {
+    return this.cmux.trustFolder(sessionId)
+  }
+
+  closeCmuxSession(sessionId: string) {
+    return this.cmux.closeSession(sessionId)
   }
 
   decideCmuxPermission(askId: string, decision: Decision) {

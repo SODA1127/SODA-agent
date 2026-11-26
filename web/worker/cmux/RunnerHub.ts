@@ -44,6 +44,8 @@ const COMMAND_TIMEOUT_MS: Record<ConsoleCommand['type'], number> = {
   create_session: 60_000,
   create_project: 90_000,
   permission_decision: 15_000,
+  trust_folder: 20_000,
+  close_session: 20_000,
 }
 
 export interface CommandResult {
@@ -66,6 +68,7 @@ export function commandStatus(r: CommandResult): number {
       return 413
     case 'outside_roots':
     case 'remote_disabled':
+    case 'not_runner_session':
       return 403
     case 'unknown_session':
     case 'not_found':
@@ -73,6 +76,12 @@ export function commandStatus(r: CommandResult): number {
     case 'exists':
     case 'session_ended':
     case 'ask_closed':
+    case 'not_trust_pending':
+    case 'trust_prompt_gone':
+    case 'trust_path_mismatch':
+    case 'trust_option_unclear':
+    case 'trust_prompt_changed':
+    case 'trust_still_showing':
       return 409
     case 'runner_offline':
       return 503
@@ -354,7 +363,7 @@ export class RunnerHub {
       this.waiting.set(reqId, { resolve, timer })
     })
     this.toRunner(runner, { ...cmd, reqId })
-    if (cmd.type === 'create_project' || cmd.type === 'create_session') {
+    if (cmd.type === 'create_project' || cmd.type === 'create_session' || cmd.type === 'close_session') {
       void result.then((r) => r.ok && this.toRunnerIfOnline({ type: 'list_projects', reqId: newReqId() }))
     }
     return result

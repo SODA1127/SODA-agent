@@ -369,6 +369,8 @@ describe('RunnerHub remote control', () => {
     expect(await pending).toEqual({ ok: false, error: 'session_ended' })
     expect(commandStatus({ ok: false, error: 'session_ended' })).toBe(409)
     expect(commandStatus({ ok: false, error: 'remote_disabled' })).toBe(403)
+    expect(commandStatus({ ok: false, error: 'not_runner_session' })).toBe(403)
+    expect(commandStatus({ ok: false, error: 'trust_path_mismatch' })).toBe(409)
   })
 
   it('answers runner_offline without a runner, and fails waiting commands when it leaves', async () => {

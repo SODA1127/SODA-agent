@@ -196,3 +196,46 @@ describe('live reducer', () => {
     expect(s).toMatchObject({ asks: [{ askId: 'b' }], runnerOnline: false, remote: { disabled: true } })
   })
 })
+
+describe('folder trust', () => {
+  const trustChat = (opts: ConstructorParameters<typeof MockApi>[0] = {}) => {
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, cmuxTrust: true, ...opts })
+    return renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.trust}`, path: '/cmux/:sessionId' })
+  }
+
+  it('shows the folder and, after the step-up, trusts it and the first prompt runs', async () => {
+    const user = userEvent.setup()
+    trustChat()
+    const card = await screen.findByTestId('trust-card')
+    expect(within(card).getByTestId('trust-path')).toHaveTextContent(`${MOCK_ROOT}/schedule-bot`)
+    expect(card).toHaveTextContent('읽고, 고치고, 실행할 수 있습니다')
+    expect(screen.getByTestId('view-only')).toHaveTextContent('신뢰해야')
+    await user.click(within(card).getByTestId('trust-accept'))
+    await user.type(await screen.findByLabelText('인증 코드'), '135791')
+    await waitFor(() => expect(screen.queryByTestId('trust-card')).toBeNull())
+    expect(await screen.findByTestId('bubble-user')).toHaveTextContent('사용자 시간대로')
+  })
+
+  it('close removes the workspace and goes back to the list', async () => {
+    const user = userEvent.setup()
+    trustChat({ stepUpActive: true })
+    await user.click(await screen.findByTestId('trust-close'))
+    expect(await screen.findByTestId('elsewhere')).toBeInTheDocument()
+    expect((await api.listCmuxSessions()).items.some((s) => s.id === MOCK_CMUX_IDS.trust)).toBe(false)
+  })
+
+  it('only console-created sessions can be trusted or closed', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true, cmuxTrust: true })
+    await expect(api.trustCmuxFolder(MOCK_CMUX_IDS.web)).rejects.toMatchObject({ code: 'not_runner_session' })
+    await expect(api.closeCmuxSession(MOCK_CMUX_IDS.web)).rejects.toMatchObject({ code: 'not_runner_session' })
+    await api.lockStepUp()
+    await expect(api.trustCmuxFolder(MOCK_CMUX_IDS.trust)).rejects.toMatchObject({ code: 'stepup_required' })
+  })
+
+  it('a new project starts behind the trust prompt', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, stepUpActive: true })
+    const p = await api.createProject({ name: 'fresh-app', initPrompt: '뼈대' })
+    const s = (await api.listCmuxSessions()).items.find((x) => x.id === p.session?.sessionId)
+    expect(s?.status).toBe('needs_trust')
+  })
+})

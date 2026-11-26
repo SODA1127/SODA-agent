@@ -40,6 +40,8 @@ export class CompositeApi implements ConsoleApi {
   createProject = (input: CreateProjectInput) => this.cmux.createProject(input)
   createCmuxSession = (input: CreateCmuxSessionInput) => this.cmux.createCmuxSession(input)
   sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
+  trustCmuxFolder = (sessionId: string) => this.cmux.trustCmuxFolder(sessionId)
+  closeCmuxSession = (sessionId: string) => this.cmux.closeCmuxSession(sessionId)
   decideCmuxPermission = (askId: string, decision: Decision) => this.cmux.decideCmuxPermission(askId, decision)
   subscribeCmuxLive = (cb: CmuxLiveCallback, onStatus?: StatusCallback) => this.cmux.subscribeCmuxLive(cb, onStatus)
   getStepUp = () => this.cmux.getStepUp()
@@ -54,7 +56,7 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * Sprint screens: `VITE_API` (default `mock`). cmux screens: `VITE_CMUX_API`
  * (deploy builds default to `http`, dev and e2e builds to `mock`).
  * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
- * `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled).
+ * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled).
  */
 export function createApi(search = typeof window === 'undefined' ? '' : window.location.search): ConsoleApi {
   const params = new URLSearchParams(search)
@@ -70,6 +72,7 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
         stepUpActive: params.get('stepup') === '1',
         cmuxAsk: params.get('ask') === '1',
         remoteDisabled: params.get('remote') === 'off',
+        cmuxTrust: params.get('trust') === '1',
       })
     : undefined
   const http = sprintKind === 'http' || cmuxKind === 'http' ? new HttpApi() : undefined

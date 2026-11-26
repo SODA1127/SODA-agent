@@ -125,6 +125,34 @@ test.describe('remote control (mock)', () => {
   })
 })
 
+test.describe('folder trust (mock)', () => {
+  const TRUST = 'c8a1f3e4-2b7d-4e6a-9c10-5d4e3f2a1b07'
+
+  test('badge in the list, card in the chat, trust after step-up', async ({ page }, info) => {
+    await page.goto('/cmux?trust=1&speed=4')
+    const row = page.getByTestId('cmux-row').filter({ hasText: '알림 시간대 버그 고치기' })
+    await expect(row.getByTestId('alive-badge')).toHaveText('신뢰 확인 필요')
+    await check(page, info)
+    await shot(page, info, '36-trust-badge')
+    await row.click()
+    const card = page.getByTestId('trust-card')
+    await expect(card.getByTestId('trust-path')).toHaveText(`${ROOT}/schedule-bot`)
+    await check(page, info)
+    await shot(page, info, '37-trust-card')
+    await card.getByTestId('trust-accept').click()
+    await page.getByLabel('인증 코드').fill('314159')
+    await expect(card).toBeHidden()
+    await expect(page.getByTestId('bubble-user').first()).toContainText('사용자 시간대로')
+  })
+
+  test('close the waiting session', async ({ page }) => {
+    await page.goto(`/cmux/${TRUST}?trust=1&stepup=1`)
+    await page.getByTestId('trust-close').click()
+    await expect(page).toHaveURL(/\/cmux(\?|$)/)
+    await expect(page.getByTestId('cmux-row').filter({ hasText: '알림 시간대 버그 고치기' })).toHaveCount(0)
+  })
+})
+
 test.describe('dark theme (remote control)', () => {
   test.use({ colorScheme: 'dark' })
   test('permission ask and step-up modal in dark', async ({ page }, info) => {

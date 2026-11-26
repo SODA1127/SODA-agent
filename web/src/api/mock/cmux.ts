@@ -45,6 +45,8 @@ export const MOCK_CMUX_IDS = {
   api: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b03',
   ended: '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b04',
   home: 'a41d9e02-6c2f-4d8e-8b53-1e2f3a4b5c06',
+  /** Seeded with `trust: true`: a console-created session waiting for folder trust. */
+  trust: 'c8a1f3e4-2b7d-4e6a-9c10-5d4e3f2a1b07',
 } as const
 
 const HISTORY: Record<string, Line[]> = {
@@ -133,6 +135,8 @@ export interface MockCmuxOptions {
   remoteDisabled?: boolean
   /** Real ms before an unanswered ask is denied. Default 120 000. */
   askTimeoutMs?: number
+  /** Seed a console-created session that waits for Claude Code's folder trust prompt. */
+  trust?: boolean
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
@@ -179,6 +183,8 @@ export class MockCmux {
   private readonly asks = new Map<string, { ask: CmuxAsk; timer: ReturnType<typeof setTimeout> }>()
   private readonly live = new Set<{ cb: (m: CmuxLiveMessage) => void; open: boolean; closed: boolean; onStatus?: StatusCallback }>()
   private replyCursor = 0
+  /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
+  private readonly created = new Map<string, string>()
 
   constructor(opts: MockCmuxOptions) {
     this.opts = opts
@@ -224,6 +230,17 @@ export class MockCmux {
       for (const line of HISTORY[id]) this.append(rec, line, (t += 20_000))
     }
     if (opts.autoStart ?? true) this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
+    if (opts.trust) {
+      const id = MOCK_CMUX_IDS.trust
+      const cwd = `${MOCK_ROOT}/schedule-bot`
+      this.records.set(id, {
+        session: { id, agent: 'claude', cwd, title: '알림 시간대 버그 고치기', updated: new Date(now - 30_000).toISOString(), pidExists: true, status: 'needs_trust', workspaceRef: 'workspace:31' },
+        events: [],
+        nextSeq: 1,
+        subs: new Set(),
+      })
+      this.created.set(id, '알림이 UTC 기준으로 나가. 사용자 시간대로 보내도록 고쳐 줘.')
+    }
     if (opts.ask) {
       this.raiseAsk(MOCK_CMUX_IDS.live, 'Bash', 'cd web && npm install --save-dev @playwright/test@1.64.1 \\\n  && npx playwright install chromium\n\n# Playwright와 Chromium 설치')
     }
@@ -287,7 +304,7 @@ export class MockCmux {
     const repo = this.repos.find((r) => `${MOCK_ROOT}/${r.name}` === input.projectPath)
     if (!repo) throw new ApiError(403, 'outside_roots', 'outside_roots')
     if (!input.prompt.trim()) throw new ApiError(400, 'bad_input', 'bad_input')
-    return this.startSession(`${MOCK_ROOT}/${repo.name}`, input.prompt, input.name?.trim() || repo.name)
+    return this.startSession(`${MOCK_ROOT}/${repo.name}`, input.prompt, input.name?.trim() || repo.name, false)
   }
 
   async createProject(input: CreateProjectInput): Promise<CreatedProject> {
@@ -298,11 +315,36 @@ export class MockCmux {
     this.repos.unshift({ name: input.name, branch: 'main', dirty: false, lastCommitAgoMin: 0 })
     const path = `${MOCK_ROOT}/${input.name}`
     const out: CreatedProject = { name: input.name, path }
-    if (input.initPrompt?.trim()) out.session = this.startSession(path, input.initPrompt, input.name)
+    // A brand-new folder: Claude Code asks whether to trust it first.
+    if (input.initPrompt?.trim()) out.session = this.startSession(path, input.initPrompt, input.name, true)
     return out
   }
 
-  async sendMessage(sessionId: string, text: string): Promise<void> {
+  async trustFolder(sessionId: string): Promise<void> {
+    await this.wait()
+    this.guardWrite()
+    const rec = this.records.get(sessionId)
+    const prompt = this.created.get(sessionId)
+    if (!rec || prompt === undefined) throw new ApiError(403, 'not_runner_session', 'not_runner_session')
+    if (rec.session.status !== 'needs_trust') throw new ApiError(409, 'not_trust_pending', 'not_trust_pending')
+    rec.session.status = 'starting'
+    this.runFirstTurn(rec, prompt)
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    await this.wait()
+    this.guardWrite()
+    if (!this.created.has(sessionId)) throw new ApiError(403, 'not_runner_session', 'not_runner_session')
+    this.created.delete(sessionId)
+    const rec = this.records.get(sessionId)
+    for (const [askId, a] of this.asks) if (a.ask.sessionId === sessionId) this.closeAsk(askId, 'local')
+    if (rec) {
+      for (const sub of rec.subs) sub.cb({ type: 'unavailable', reason: 'unknown_session' })
+      this.records.delete(sessionId)
+    }
+  }
+
+  async sendMessage(sessionId: string, text: string): Promise<{ state?: string }> {
     await this.wait()
     this.guardWrite()
     const rec = this.records.get(sessionId)
@@ -310,6 +352,8 @@ export class MockCmux {
     if (!rec.session.pidExists) throw new ApiError(409, 'session_ended', 'session_ended')
     if (!text.trim()) throw new ApiError(400, 'bad_input', 'bad_input')
     if (new TextEncoder().encode(text).byteLength > MAX_MESSAGE_BYTES) throw new ApiError(413, 'too_large', 'too_large')
+    // cmux answers "queued" while Claude is busy (it reads the message at its next step).
+    const state = rec.session.status === 'running' ? 'queued' : 'delivered'
     // cmux delivers it through the agent's hooks; the transcript then shows it as a user turn.
     this.later(() => {
       this.push(rec, { body: { kind: 'message', role: 'user', text }, gap: 1 })
@@ -319,6 +363,7 @@ export class MockCmux {
         rec.session.status = 'idle'
       }, 1400 / this.opts.speed)
     }, 300 / this.opts.speed)
+    return { state }
   }
 
   async decide(askId: string, decision: Decision): Promise<void> {
@@ -399,16 +444,32 @@ export class MockCmux {
     if (this.remoteDisabled) throw new ApiError(403, 'remote_disabled', 'remote_disabled')
   }
 
-  private startSession(cwd: string, prompt: string, title: string): CreatedCmuxSession {
+  private startSession(cwd: string, prompt: string, title: string, needsTrust: boolean): CreatedCmuxSession {
     const id = uuid()
     const now = this.opts.now()
     const rec: SessionRecord = {
-      session: { id, agent: 'claude', cwd, title, updated: new Date(now).toISOString(), pidExists: true, status: 'starting' },
+      session: {
+        id,
+        agent: 'claude',
+        cwd,
+        title,
+        updated: new Date(now).toISOString(),
+        pidExists: true,
+        status: needsTrust ? 'needs_trust' : 'starting',
+      },
       events: [],
       nextSeq: 1,
       subs: new Set(),
     }
     this.records.set(id, rec)
+    this.created.set(id, prompt)
+    if (!needsTrust) this.runFirstTurn(rec, prompt)
+    return { sessionId: id, cwd, title, workspaceRef: `workspace:${20 + this.records.size}` }
+  }
+
+  /** The prompt was a launch argument: Claude runs it as soon as it starts (after trust). */
+  private runFirstTurn(rec: SessionRecord, prompt: string): void {
+    const id = rec.session.id
     this.later(() => {
       rec.session.status = 'running'
       this.push(rec, { body: { kind: 'message', role: 'user', text: prompt }, gap: 3 })
@@ -417,7 +478,6 @@ export class MockCmux {
         this.later(() => this.raiseAsk(id, 'Bash', 'npm install\n\n# 의존성 설치'), 1500 / this.opts.speed)
       }, 1200 / this.opts.speed)
     }, 900 / this.opts.speed)
-    return { sessionId: id, cwd, title, workspaceRef: `workspace:${20 + this.records.size}` }
   }
 
   /** Appends one line now and sends it to the session's viewers. */

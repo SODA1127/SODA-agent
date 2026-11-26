@@ -86,8 +86,17 @@ export class HttpApi implements ConsoleApi {
     return (await this.request<{ data: CreatedCmuxSession }>('POST', '/api/cmux/sessions', input)).data
   }
 
-  async sendCmuxMessage(sessionId: string, text: string): Promise<void> {
-    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/messages`, { text })
+  async sendCmuxMessage(sessionId: string, text: string): Promise<{ state?: string }> {
+    const r = await this.request<{ data?: { state?: string } }>('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/messages`, { text })
+    return { state: r.data?.state }
+  }
+
+  async trustCmuxFolder(sessionId: string): Promise<void> {
+    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/trust`, {})
+  }
+
+  async closeCmuxSession(sessionId: string): Promise<void> {
+    await this.request('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/close`, {})
   }
 
   async decideCmuxPermission(askId: string, decision: Decision): Promise<void> {

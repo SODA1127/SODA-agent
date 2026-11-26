@@ -46,7 +46,7 @@ describe('composer block reasons', () => {
     expect(composerBlock({ session: live, runnerOnline: true })).toBeUndefined()
     expect(composerBlock({ session: live, runnerOnline: false })).toContain('오프라인')
     expect(composerBlock({ session: live, remote: { disabled: true } })).toContain('원격 제어가 꺼져')
-    expect(composerBlock({ session: { ...live, status: 'needs_trust' } })).toContain('폴더 신뢰')
+    expect(composerBlock({ session: { ...live, status: 'needs_trust' } })).toContain('신뢰해야')
     expect(composerBlock({ session: { ...live, status: 'starting' } })).toContain('시작하는 중')
     expect(composerBlock({ session: s('b', 't', false, '1') })).toContain('끝나')
     expect(composerBlock({})).toContain('기다리는 중')

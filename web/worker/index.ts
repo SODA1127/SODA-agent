@@ -148,6 +148,7 @@ async function runnerConnect(request: Request, env: Env): Promise<Response> {
 const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
 const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
 const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
+const SESSION_ACTION_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(trust|close)$/
 
 /** Cookie-authed cmux routes. Returns null when the path is not one of them. */
 async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Promise<Response | null> {
@@ -167,6 +168,12 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!SESSION_ID_RE.test(msg[1])) return json({ error: 'bad_session_id' }, 400)
     return writeCommand(request, env, url, nowMs, 'send_message', { sessionId: msg[1] })
+  }
+  const action = SESSION_ACTION_PATH.exec(url.pathname)
+  if (action) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(action[1])) return json({ error: 'bad_session_id' }, 400)
+    return writeCommand(request, env, url, nowMs, action[2] === 'trust' ? 'trust_folder' : 'close_session', { sessionId: action[1] })
   }
   const perm = PERMISSION_PATH.exec(url.pathname)
   if (perm) {

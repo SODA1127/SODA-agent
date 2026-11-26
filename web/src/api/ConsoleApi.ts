@@ -44,6 +44,8 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/projects                 createProject
  *   POST /api/cmux/sessions            createCmuxSession
  *   POST /api/cmux/sessions/:id/messages  sendCmuxMessage
+ *   POST /api/cmux/sessions/:id/trust     trustCmuxFolder
+ *   POST /api/cmux/sessions/:id/close     closeCmuxSession
  *   POST /api/cmux/permissions/:askId  decideCmuxPermission
  *   WS   /api/cmux/live                subscribeCmuxLive  (runner state + open permission asks)
  *   GET/POST /api/stepup               getStepUp / verifyStepUp / lockStepUp
@@ -76,7 +78,12 @@ export interface ConsoleApi {
   listRepoProjects(): Promise<RepoProjectList>
   createProject(input: CreateProjectInput): Promise<CreatedProject>
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
-  sendCmuxMessage(sessionId: string, text: string): Promise<void>
+  /** `state` is cmux's delivery state (`delivered`, `queued` while Claude is busy…) when it reports one. */
+  sendCmuxMessage(sessionId: string, text: string): Promise<{ state?: string }>
+  /** Answer Claude Code's folder trust prompt of a console-created session ("Yes, I trust this folder"). */
+  trustCmuxFolder(sessionId: string): Promise<void>
+  /** Close the cmux workspace of a console-created session. */
+  closeCmuxSession(sessionId: string): Promise<void>
   decideCmuxPermission(askId: string, decision: Decision): Promise<void>
   /** App-wide stream: runner state and open permission asks (all of them again after every connect). */
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void
@@ -122,6 +129,14 @@ const ERROR_TEXT: Record<string, string> = {
   cmux_failed: 'cmux가 명령을 처리하지 못했습니다.',
   git_failed: 'git 초기화에 실패했습니다.',
   forbidden: '다른 출처의 요청이라 거부되었습니다.',
+  not_runner_session: '콘솔에서 만든 세션에만 할 수 있습니다.',
+  not_trust_pending: '이 세션은 폴더 신뢰를 기다리고 있지 않습니다.',
+  trust_prompt_gone: '신뢰 확인 창이 이미 닫혔습니다.',
+  trust_path_mismatch: '확인 창의 폴더가 이 세션의 폴더와 다릅니다. 아무 키도 누르지 않았습니다.',
+  trust_option_unclear: '신뢰 옵션을 확인하지 못해 아무 키도 누르지 않았습니다. Mac에서 직접 확인하세요.',
+  trust_prompt_changed: '확인 창이 바뀌어 멈췄습니다. Mac에서 직접 확인하세요.',
+  trust_still_showing: 'Enter를 보냈지만 확인 창이 그대로입니다. Mac에서 확인하세요.',
+  no_surface: '이 세션의 cmux 터미널을 찾지 못했습니다.',
 }
 
 /** A short Korean message for an API error. */

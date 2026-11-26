@@ -94,6 +94,8 @@ export type ConsoleCommand =
   | { type: 'create_project'; name: string; description?: string; initPrompt?: string }
   | { type: 'create_session'; projectPath: string; prompt: string; name?: string }
   | { type: 'permission_decision'; askId: string; allow: boolean }
+  | { type: 'trust_folder'; sessionId: string }
+  | { type: 'close_session'; sessionId: string }
 
 /** Hub → runner. */
 export type HubToRunner =
@@ -249,6 +251,12 @@ export function parseConsoleCommand(type: ConsoleCommand['type'], body: unknown)
         return { error: 'bad_input' }
       }
       return { type, projectPath, prompt, ...(isStr(name) && name.trim() ? { name: name.trim() } : {}) }
+    }
+    case 'trust_folder':
+    case 'close_session': {
+      const { sessionId } = body
+      if (!isStr(sessionId) || !SESSION_ID_RE.test(sessionId)) return { error: 'bad_session_id' }
+      return { type, sessionId }
     }
     case 'permission_decision': {
       const { askId, allow } = body

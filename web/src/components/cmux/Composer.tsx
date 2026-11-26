@@ -41,9 +41,12 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
     setBusy(true)
     setNote(null)
     try {
-      await guard(() => api.sendCmuxMessage(sessionId, text))
+      const { state } = await guard(() => api.sendCmuxMessage(sessionId, text))
       setText('')
-      setNote({ kind: 'ok', text: '보냈습니다. Claude가 다음 단계에서 읽습니다.' })
+      setNote({
+        kind: 'ok',
+        text: state === 'queued' ? '대기열에 넣었습니다. Claude가 지금 일을 마치면 읽습니다.' : '보냈습니다. Claude가 다음 단계에서 읽습니다.',
+      })
     } catch (e) {
       if (!isStepUpCancelled(e)) setNote({ kind: 'error', text: errorText(e, '메시지를 보내지 못했습니다.') })
     } finally {

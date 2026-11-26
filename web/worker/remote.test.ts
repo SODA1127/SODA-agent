@@ -158,6 +158,8 @@ const WRITES: [string, unknown][] = [
   [`/api/cmux/sessions/${SID}/messages`, { text: 'hello' }],
   ['/api/projects', { name: 'beta', description: 'd' }],
   [`/api/cmux/permissions/${ASK}`, { decision: 'allow' }],
+  [`/api/cmux/sessions/${SID}/trust`, {}],
+  [`/api/cmux/sessions/${SID}/close`, {}],
 ]
 
 describe('write endpoints', () => {
@@ -206,12 +208,14 @@ describe('write endpoints', () => {
     for (const [path, body] of WRITES) expect((await handle(post(path, body, { cookie }), env, NOW + 60_000)).status, path).toBe(200)
     // Sec-Fetch-Site alone is enough when a browser leaves Origin out.
     expect((await handle(post(WRITES[1][0], WRITES[1][1], { cookie, origin: null, fetchSite: 'same-origin' }), env, NOW)).status).toBe(200)
-    expect(env.RUNNER_HUB.commands.slice(0, 4)).toEqual([
+    expect(env.RUNNER_HUB.commands.slice(0, 5)).toEqual([
       { type: 'create_session', projectPath: '/Users/me/Documents/git/alpha', prompt: 'hi' },
       { type: 'send_message', sessionId: SID, text: 'hello' },
       { type: 'create_project', name: 'beta', description: 'd' },
       { type: 'permission_decision', askId: ASK, allow: true },
+      { type: 'trust_folder', sessionId: SID },
     ])
+    expect(env.RUNNER_HUB.commands[5]).toEqual({ type: 'close_session', sessionId: SID })
   })
 
   it('rejects bad bodies before the hub', async () => {
