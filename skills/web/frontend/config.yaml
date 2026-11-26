@@ -9,5 +9,6 @@ output: diff
 # Trusted default; node_modules must already be installed (sandbox: no network).
 verify: ["npm test"]
 backend: lm_studio
-sandbox_writes: ["~/.npm", "~/.cache"]
+# Data-only caches; ~/.npm/_npx and ~/.cache/* hold code that runs later.
+sandbox_writes: ["~/.npm/_cacache", "~/.pnpm-store"]
 mcp_servers: []

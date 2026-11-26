@@ -23,12 +23,14 @@ Reads and process execution stay allowed (``allow default``): tools must
 find interpreters, libraries and caches. A command can still read files
 outside the workspace, but cannot send them anywhere or change them.
 
-Known breakage: anything that writes to ``~`` (``~/.gradle``, ``~/.npm``,
-``~/.cargo``), to a fixed temp path instead of ``$TMPDIR`` (e.g. tools that
-use the Darwin per-user temp dir, like macOS ``mktemp`` without a template),
-or needs a socket, including git commands that write to the
-main repo's ``.git`` (``git add``/``commit`` in a linked worktree). Pass
-``extra_writes`` for such caches. The harness commits outside the sandbox.
+Known breakage: anything that writes to ``~`` outside the skill's
+``sandbox_writes`` caches (e.g. ``~/.gradle/native``,
+``~/.cargo/.package-cache``), to a fixed temp path instead of ``$TMPDIR``
+(e.g. tools that use the Darwin per-user temp dir, like macOS ``mktemp``
+without a template), or needs a socket, including git commands that write
+to the main repo's ``.git`` (``git add``/``commit`` in a linked worktree).
+Skills list data-only caches in ``sandbox_writes`` (see
+core/skill_manifest.py). The harness commits outside the sandbox.
 
 Without ``/usr/bin/sandbox-exec`` (not macOS) commands run unsandboxed and a
 warning is logged once.

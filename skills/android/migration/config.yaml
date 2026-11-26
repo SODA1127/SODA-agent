@@ -10,5 +10,6 @@ output: diff
 # Trusted default (runs under the sandbox: no network, so --offline).
 verify: ["./gradlew test --offline"]
 backend: lm_studio
-sandbox_writes: ["~/.gradle", "~/.konan"]
+# Data-only caches; ~/.gradle itself (init.d, native) and ~/.konan/dependencies hold code.
+sandbox_writes: ["~/.gradle/caches", "~/.gradle/wrapper/dists", "~/.konan/cache"]
 mcp_servers: []

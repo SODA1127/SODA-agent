@@ -66,10 +66,16 @@ def test_sandbox_writes_reach_tools_and_sensors(repo: Path, tmp_path: Path, home
     monkeypatch.setattr(harness_mod, "run_real_sensors", sensors_spy)
     provider = ScriptedProvider([Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
                                  Completion("done", [], "stop")])
-    h = manifest_harness(repo, tmp_path, provider, {"sandbox_writes": ["~/.gradle", "~/.konan"]})
+    (home / ".gradle" / "caches").mkdir(parents=True)
+    h = manifest_harness(repo, tmp_path, provider, {"sandbox_writes": ["~/.gradle/caches", "~/.konan/cache"]})
     assert h.run_sprint("fix").unwrap().state is HarnessState.DONE
-    assert seen["sandbox_writes"] == (home / ".gradle", home / ".konan")
-    assert sensors["extra_writes"] == (home / ".gradle", home / ".konan")
+    want = (home / ".gradle" / "caches", home / ".konan" / "cache")
+    assert seen["sandbox_writes"] == want
+    assert sensors["extra_writes"] == want
+    # an existing cache is a sandbox root; a missing one is skipped
+    paths = seen["sandbox_roots"].paths
+    assert str((home / ".gradle" / "caches").resolve()) in paths
+    assert not any(p.endswith("/.konan/cache") for p in paths)
 
 
 def test_sandbox_roots_are_resolved_once_per_sprint(repo: Path, tmp_path: Path, monkeypatch):

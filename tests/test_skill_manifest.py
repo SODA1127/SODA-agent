@@ -105,15 +105,18 @@ def test_mcp_server_entries_checked():
 
 # ── sandbox_writes ───────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("raw", ["~/.gradle", "~/.konan", "~/.npm", "~/.cache", "~/.cargo", "~/.m2",
-                                 "~/.pnpm-store", "~/.gradle/caches", "~/work/build-cache"])
+ALLOWED_CACHES = ["~/.gradle/caches", "~/.gradle/wrapper/dists", "~/.m2/repository", "~/.cargo/registry",
+                  "~/.cargo/git", "~/.npm/_cacache", "~/.cache/pip", "~/.konan/cache", "~/.pnpm-store"]
+
+
+@pytest.mark.parametrize("raw", [*ALLOWED_CACHES, "~/.gradle/caches/modules-2", "~/.cache/pip/http"])
 def test_sandbox_writes_allowed(home: Path, raw: str):
     p = check_sandbox_write(raw)
     assert p == home / raw[2:]
 
 
 def test_sandbox_writes_absolute_under_home_allowed(home: Path):
-    assert check_sandbox_write(str(home / ".npm")) == home / ".npm"
+    assert check_sandbox_write(str(home / ".npm" / "_cacache")) == home / ".npm" / "_cacache"
 
 
 @pytest.mark.parametrize("raw", [
@@ -121,6 +124,13 @@ def test_sandbox_writes_absolute_under_home_allowed(home: Path):
     "~/.ssh", "~/.ssh/keys", "~/.config", "~/.config/gh", "~/Library", "~/Library/Caches",
     "~/.claude", "~/.zshrc", "~/.bashrc", "~/.gitconfig", "~/.aws", "~/.cache/../.ssh", "~/./.ssh",
     "~/.gradle/../../etc", "",
+    # cache roots that also hold code run later outside the sandbox (I2)
+    "~/.gradle", "~/.gradle/init.d", "~/.gradle/native", "~/.cargo", "~/.cargo/bin", "~/.npm", "~/.npm/_npx",
+    "~/.cache", "~/.cache/pre-commit", "~/.m2", "~/.konan", "~/.konan/dependencies", "~/work/build-cache",
+    "~/bin", "~/.gradle/caches/../init.d",
+    # case and unicode tricks: APFS and Seatbelt ignore case (C2)
+    "~/library/LaunchAgents", "~/LIBRARY/LaunchAgents", "~/.SSH", "~/.Gradle/init.d", "~/.CARGO/bin",
+    "~/.Cache/Pre-Commit", "~/.cargo/regi\u017ftry",  # long s casefolds to "s"
 ])
 def test_sandbox_writes_rejected(home: Path, raw: str):
     with pytest.raises(ValueError):
@@ -130,21 +140,49 @@ def test_sandbox_writes_rejected(home: Path, raw: str):
 def test_sandbox_writes_symlink_out_of_home_rejected(home: Path, tmp_path: Path):
     outside = tmp_path / "outside"
     outside.mkdir()
-    (home / ".gradle").symlink_to(outside)
+    (home / ".gradle").mkdir()
+    (home / ".gradle" / "caches").symlink_to(outside)
     with pytest.raises(ValueError, match="resolves"):
-        check_sandbox_write("~/.gradle")
+        check_sandbox_write("~/.gradle/caches")
 
 
 def test_sandbox_writes_symlink_to_secret_rejected(home: Path):
     (home / ".ssh").mkdir()
-    (home / ".npm").symlink_to(home / ".ssh")
+    (home / ".npm").mkdir()
+    (home / ".npm" / "_cacache").symlink_to(home / ".ssh")
     with pytest.raises(ValueError):
-        check_sandbox_write("~/.npm")
+        check_sandbox_write("~/.npm/_cacache")
+    (home / ".cache").mkdir()
+    (home / ".cache" / "pip").symlink_to(home / ".cargo" / "bin")
+    with pytest.raises(ValueError):
+        check_sandbox_write("~/.cache/pip")
+
+
+def test_sandbox_writes_mixed_case_of_a_cache_is_allowed(home: Path):
+    # the same directory on a case-insensitive volume
+    assert check_sandbox_write("~/.Gradle/Caches") == home / ".Gradle" / "Caches"
+
+
+def test_sandbox_writes_decomposed_unicode_home(tmp_path: Path, monkeypatch):
+    import unicodedata
+
+    composed = tmp_path / "jos\u00e9"
+    composed.mkdir()
+    monkeypatch.setenv("HOME", str(composed))
+    decomposed = str(tmp_path / unicodedata.normalize("NFD", "jos\u00e9"))
+    assert decomposed != str(composed)
+    # the same home, spelled decomposed: still inside home, still checked
+    assert check_sandbox_write(decomposed + "/.gradle/caches")
+    for bad in ("/Library/LaunchAgents", "/library/launchagents", "/.ssh", "/.cargo/bin"):
+        with pytest.raises(ValueError):
+            check_sandbox_write(decomposed + bad)
 
 
 def test_sandbox_writes_in_manifest(home: Path):
-    m = SkillManifest(**base(sandbox_writes=["~/.gradle"]))
-    assert sandbox_write_paths(m.sandbox_writes) == (home / ".gradle",)
+    m = SkillManifest(**base(sandbox_writes=["~/.gradle/caches"]))
+    assert sandbox_write_paths(m.sandbox_writes) == (home / ".gradle" / "caches",)
+    with pytest.raises(ValidationError, match="init.d"):
+        SkillManifest(**base(sandbox_writes=["~/.gradle/init.d"]))
     with pytest.raises(ValidationError, match="ssh"):
         SkillManifest(**base(sandbox_writes=["~/.ssh"]))
 
@@ -169,6 +207,21 @@ def test_resolve_extends_merges(tmp_path: Path):
     assert r.manifest.profile == "read-only" and r.manifest.output_mode == "report"
     assert r.skill_md.index("parent rules") < r.skill_md.index("child rules")
     assert r.chain == ("android", "android/code-review")
+
+
+def test_child_tools_null_inherits_parent_tools(tmp_path: Path):
+    root = tmp_path / "skills"
+    write_skill(root, "p", base(id="p", name="P", tools=["read_file", "rg"]))
+    write_skill(root, "p/null", base(id="p/null", name="N", extends="p", tools=None))
+    write_skill(root, "p/omit", base(id="p/omit", name="O", extends="p"))
+    write_skill(root, "p/wider", base(id="p/wider", name="W", extends="p", tools=["read_file", "shell"]))
+    write_skill(root, "open", base(id="open", name="Open"))
+    write_skill(root, "open/narrow", base(id="open/narrow", name="N", extends="open", tools=["rg"]))
+    index = build_index(root)
+    assert resolve("p/null", index).manifest.tools == ["read_file", "rg"]  # not every tool
+    assert resolve("p/omit", index).manifest.tools == ["read_file", "rg"]
+    assert resolve("p/wider", index).manifest.tools == ["read_file"]
+    assert resolve("open/narrow", index).manifest.tools == ["rg"]
 
 
 def test_child_overrides_scalar(tmp_path: Path):
@@ -259,10 +312,11 @@ def test_real_skills_migrated():
     review = resolve("android/code-review", index).manifest
     assert set(review.tools) == {"read_file", "rg", "tree", "todo"}
     for sid in ("android/code-review", "android/migration"):
-        assert resolve(sid, index).manifest.sandbox_writes == ["~/.gradle", "~/.konan"]
+        assert resolve(sid, index).manifest.sandbox_writes == ["~/.gradle/caches", "~/.gradle/wrapper/dists",
+                                                                    "~/.konan/cache"]
         assert resolve(sid, index).manifest.verify
     for sid in ("web/frontend", "web/backend"):
-        assert resolve(sid, index).manifest.sandbox_writes == ["~/.npm", "~/.cache"]
+        assert resolve(sid, index).manifest.sandbox_writes == ["~/.npm/_cacache", "~/.pnpm-store"]
 
 
 # ── SkillManager ─────────────────────────────────────────────────────────

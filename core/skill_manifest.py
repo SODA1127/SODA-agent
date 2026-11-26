@@ -14,7 +14,7 @@ A skill is a directory under ``skills/`` with ``SKILL.md`` and
     tools: [read_file, rg, tree, todo]   # omitted = every built-in tool
     verify: ["./gradlew test --offline"] # trusted default verify commands
     backend: lm_studio
-    sandbox_writes: ["~/.gradle"]        # extra sandbox write roots (build caches)
+    sandbox_writes: ["~/.gradle/caches"] # extra sandbox write roots (build caches)
     mcp_servers: []                      # Phase 5C
 
 ``extends`` merge (parent first, any depth, cycles are errors):
@@ -22,18 +22,23 @@ A skill is a directory under ``skills/`` with ``SKILL.md`` and
 - SKILL.md: parent text, then the child's.
 - Every field the child sets wins; fields it leaves out come from the parent.
   ``id``, ``name`` and ``extends`` are never inherited.
-- ``tools``: intersection with the parent's (a child cannot add tools).
+- ``tools``: a child that leaves it out or sets ``null`` gets the parent's;
+  a child list is cut to the parent's (a child cannot add tools).
 - ``profile``: a child cannot be wider than its parent.
 
-``sandbox_writes`` must stay inside the user's home and never be the home
-itself, ``~/Library`` or a top-level dotfile/dot-directory other than a
-known build cache (:data:`CACHE_DIRS`). See :func:`check_sandbox_write`.
+``sandbox_writes`` must be one of the data-only build caches in
+:data:`CACHE_DIRS` (or a directory below one). Cache roots that also hold
+code run later outside the sandbox (``~/.gradle/init.d``, ``~/.cargo/bin``,
+``~/.npm/_npx``, ``~/.cache/pre-commit`` …) are refused. Names are compared
+case-insensitively and Unicode-normalized, as APFS and Seatbelt match them.
+See :func:`check_sandbox_write`.
 """
 from __future__ import annotations
 
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -50,9 +55,22 @@ CATEGORIES = ("android", "ios", "web", "devops", "general", "tools")
 BACKENDS = ("lm_studio", "claude", "gemini")
 OUTPUTS = ("diff", "report")
 PROFILE_RANK = {"read-only": 0, "workspace-write": 1, "full": 2}
-# Top-level dot-directories under ~ that build tools use as caches.
-CACHE_DIRS = frozenset({".gradle", ".npm", ".cargo", ".m2", ".cache", ".pnpm-store", ".konan"})
-DENIED_HOME_ENTRIES = frozenset({"Library"})  # plus every top-level dot entry not in CACHE_DIRS
+# Build-cache directories under ~ that hold data only: downloaded archives,
+# content-addressed blobs. Not their parents: ~/.gradle/init.d,
+# ~/.cargo/bin (on PATH), ~/.npm/_npx, ~/.cache/pre-commit and
+# ~/.konan/dependencies (LLVM toolchains) hold code that runs later
+# without the sandbox.
+CACHE_DIRS = (
+    ".gradle/caches",
+    ".gradle/wrapper/dists",
+    ".m2/repository",
+    ".cargo/registry",
+    ".cargo/git",
+    ".npm/_cacache",
+    ".cache/pip",
+    ".konan/cache",
+    ".pnpm-store",
+)
 MAX_EXTENDS_DEPTH = 8
 SKILL_ID = re.compile(r"^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$")
 NOT_INHERITED = ("id", "name", "extends")
@@ -79,28 +97,49 @@ def _home() -> Path:
     return Path(os.path.realpath(os.path.expanduser("~")))
 
 
+def _fold(name: str) -> str:
+    """Compare form of a path component: Unicode NFC, case-folded (APFS and
+    Seatbelt ignore case and normalization)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def _relative_to_home(path: Path, home: Path) -> tuple[str, ...] | None:
+    """``path``'s components below ``home`` (compared folded), or None."""
+    head = [_fold(p) for p in home.parts]
+    parts = path.parts
+    if [_fold(p) for p in parts[:len(head)]] != head:
+        return None
+    return parts[len(head):]
+
+
+def _is_cache_dir(rel: tuple[str, ...]) -> bool:
+    for allowed in CACHE_DIRS:
+        want = allowed.split("/")
+        got = rel[:len(want)]
+        # the cache part must be ASCII: no look-alikes that fold to ASCII
+        if len(got) == len(want) and all(p.isascii() for p in got) and [_fold(p) for p in got] == want:
+            return True
+    return False
+
+
 def _check_under_home(path: Path, home: Path, raw: str, what: str) -> None:
-    try:
-        rel = path.relative_to(home)
-    except ValueError:
-        raise ValueError(f"sandbox_writes {raw!r}: {what} is outside the home directory") from None
-    if not rel.parts:
+    rel = _relative_to_home(path, home)
+    if rel is None:
+        raise ValueError(f"sandbox_writes {raw!r}: {what} is outside the home directory")
+    if not rel:
         raise ValueError(f"sandbox_writes {raw!r}: {what} is the home directory itself")
-    top = rel.parts[0]
-    if top in DENIED_HOME_ENTRIES:
-        raise ValueError(f"sandbox_writes {raw!r}: ~/{top} is never writable")
-    if top.startswith(".") and top not in CACHE_DIRS:
-        raise ValueError(f"sandbox_writes {raw!r}: ~/{top} is a dotfile; only build caches "
-                         f"({', '.join(sorted(CACHE_DIRS))}) are allowed")
+    if not _is_cache_dir(rel):
+        raise ValueError(f"sandbox_writes {raw!r}: {what} is not a data-only build cache; allowed: "
+                         f"{', '.join('~/' + c for c in CACHE_DIRS)} (or a directory below one)")
 
 
 def check_sandbox_write(raw: str) -> Path:
     """The absolute path for one ``sandbox_writes`` entry, or ``ValueError``.
 
     ``~`` and ``~/...`` expand to the home directory (``~user`` is refused).
-    The path must be inside home, not home itself, not ``~/Library`` and not
-    a top-level dot entry other than :data:`CACHE_DIRS`. The check runs on
-    the normalized text and again on the real path (symbolic links).
+    The path must be one of :data:`CACHE_DIRS` under home, or a directory
+    below one, compared case-insensitively and Unicode-normalized. The check
+    runs on the normalized text and again on the real path (symbolic links).
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("sandbox_writes: empty entry")
@@ -114,10 +153,10 @@ def check_sandbox_write(raw: str) -> Path:
     plain_home = Path(os.path.normpath(os.path.expanduser("~")))
     normalized = Path(os.path.normpath(expanded))
     # Text check against home as written (e.g. /Users/x) and as resolved.
-    base = plain_home if normalized.is_relative_to(plain_home) else home
+    base = plain_home if _relative_to_home(normalized, plain_home) is not None else home
     _check_under_home(normalized, base, raw, "path")
     real = Path(os.path.realpath(normalized))
-    if not real.is_relative_to(home):
+    if _relative_to_home(real, home) is None:
         raise ValueError(f"sandbox_writes {raw!r}: path resolves outside the home directory ({real})")
     _check_under_home(real, home, raw, f"path resolves to {real}, which")
     return normalized
@@ -330,7 +369,9 @@ def _merge(parent: ResolvedSkill, child: SkillManifest) -> SkillManifest:
     for name in NOT_INHERITED:
         data[name] = getattr(child, name)
     data["mcp_servers"] = [s.model_dump() if isinstance(s, McpServer) else s for s in data["mcp_servers"]]
-    if child.tools is not None and parent.manifest.tools is not None:
+    if child.tools is None:
+        data["tools"] = parent.manifest.tools  # null or left out: the parent's, never "all"
+    elif parent.manifest.tools is not None:
         data["tools"] = [t for t in child.tools if t in parent.manifest.tools]
     profile = data["profile"]
     if PROFILE_RANK[profile] > PROFILE_RANK[parent.manifest.profile]:
