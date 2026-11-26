@@ -11,6 +11,7 @@ import re
 import unicodedata
 from typing import Any, Iterable
 
+from .redact import redact_secrets
 from .remote import RemoteError
 from .trust import check_surface_ref, check_workspace_ref
 
@@ -23,6 +24,15 @@ _SLASH_RE = re.compile(r"/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(?: (.*))?\Z", re.D
 #: Sidebar ``work=`` values (and Claude Code status words) that mean the prompt takes input.
 READY_WORDS = frozenset({"idle", "waiting", "done", "complete", "completed", "needs input", "needs_input"})
 _PROMPT = re.compile(r"^[\s│|]*[>❯]\s?")
+#: An interactive command (a panel or picker) is given this long to draw before the screen is read.
+INTERACTIVE_WAIT_SECONDS = 1.2
+#: After Esc, the screen is read again after this long.
+KEY_SETTLE_SECONDS = 0.4
+SCREEN_MAX_LINES = 120
+SCREEN_MAX_BYTES = 16 * 1024
+#: Keys the console may send to a session. Esc closes a panel; picking stays at the Mac.
+SESSION_KEYS = frozenset({"escape"})
+_SCREEN_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def _bad_char(ch: str) -> bool:
@@ -86,6 +96,40 @@ def work_state(statuses: Iterable[dict[str, Any]]) -> str:
     if any(w in READY_WORDS for w in words):
         return "ready"
     return "unknown"
+
+
+def screen_argv(cmux: str, workspace: str, surface: str) -> list[str]:
+    """The visible screen of one surface (no ``--scrollback``/``--lines``: just the viewport)."""
+    return [cmux, "read-screen", "--workspace", check_workspace_ref(workspace), "--surface", check_surface_ref(surface)]
+
+
+def clean_screen(text: str) -> str:
+    """A screen for the console: redacted, control characters out, trailing blanks trimmed, the
+    last SCREEN_MAX_LINES lines, at most SCREEN_MAX_BYTES (whole lines from the bottom up)."""
+    lines = [_SCREEN_CONTROL.sub("", ln).rstrip() for ln in redact_secrets(text).splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    while lines and not lines[0]:
+        lines.pop(0)
+    lines = lines[-SCREEN_MAX_LINES:]
+    out: list[str] = []
+    size = 0
+    for ln in reversed(lines):
+        n = len(ln.encode("utf-8")) + 1
+        if size + n > SCREEN_MAX_BYTES:
+            break
+        out.append(ln)
+        size += n
+    return "\n".join(reversed(out))
+
+
+def key_argv(cmux: str, workspace: str, surface: str, key: str) -> list[str]:
+    """One allowed key (SESSION_KEYS) to one named surface. No ``--force``: cmux refuses while a
+    permission question is open, so Esc never answers one."""
+    if key not in SESSION_KEYS:
+        raise RemoteError("bad_key", "only escape may be sent")
+    return [cmux, "send-key", "--workspace", check_workspace_ref(workspace),
+            "--surface", check_surface_ref(surface), "--", key]
 
 
 def prompt_shows(screen: str, text: str) -> bool:

@@ -478,9 +478,79 @@ describe('RunnerHub', () => {
     await hub.webSocketMessage(asWs(runner), transcript([msg(1)], { backlog: true }))
     const late = view()
     expect(late.messages()).toEqual([{ type: 'runner', online: true }, want, { type: 'events', events: [msg(1)] }])
-    // Nobody watching and no buffer: not kept.
+    // Nobody watching: still kept (a later viewer gets it).
     await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID2, items }))
-    expect(view(SID2).messages()).toEqual([{ type: 'runner', online: true }])
+    expect(view(SID2).messages()).toEqual([{ type: 'runner', online: true }, want])
+  })
+
+  it('catalog rate limit and pending history share one socket attachment', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const att = () => (a as unknown as { attachment?: Record<string, unknown> }).attachment ?? {}
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'history', beforeSeq: 50, limit: 10, clientReqId: 'c1' }))
+    const hist = att().hist as { reqId: string }
+    expect(hist.reqId).toMatch(/^[a-f0-9]{24}$/)
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'catalog_request' }))
+    expect(att()).toMatchObject({ hist: { reqId: hist.reqId, clientReqId: 'c1' }, catalogAt: now })
+    // The page still finds its socket, and answering it keeps the catalog timestamp.
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({
+      type: 'transcript', sessionId: SID, events: [], cursor: 0, history: true, reqId: hist.reqId, fromSeq: 40, toSeq: 49, hasMore: true, final: true,
+    }))
+    expect(a.messages().at(-1)).toMatchObject({ type: 'history', clientReqId: 'c1', final: true })
+    expect(att().hist).toBeUndefined()
+    expect(att().catalogAt).toBe(now)
+    // After hibernation (a new hub) the limit still holds: it is on the socket.
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+    const before = runner.messages().filter((m) => m.type === 'catalog').length
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'catalog_request' }))
+    expect(runner.messages().filter((m) => m.type === 'catalog')).toHaveLength(before)
+  })
+
+  it('keeps the catalog in storage: a new hub after hibernation replays it', async () => {
+    const runner = await connectRunner()
+    view()
+    const items = [{ name: 'compact', description: '요약', source: 'builtin' }]
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID, items }))
+    expect(state.stored.get(`catalog:${SID}`)).toEqual(items)
+    // Hibernation: the sockets stay, memory is gone.
+    hub = new RunnerHub(state as unknown as HubState, {}, () => now)
+    const late = view()
+    await vi.waitFor(() => expect(late.messages()).toContainEqual({ type: 'catalog', items }))
+  })
+
+  it('stores at most 20 catalogs, oldest out', async () => {
+    const runner = await connectRunner()
+    const items = [{ name: 'clear', description: 'c', source: 'builtin' }]
+    const ids = Array.from({ length: 22 }, (_, i) => `30e0516d-0000-4000-8000-${String(i).padStart(12, '0')}`)
+    for (const id of ids) await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: id, items }))
+    const keys = [...state.stored.keys()].filter((k) => k.startsWith('catalog:'))
+    expect(keys).toHaveLength(20)
+    expect(keys).not.toContain(`catalog:${ids[0]}`)
+    expect(keys).not.toContain(`catalog:${ids[1]}`)
+    expect(state.stored.get('catalogOrder')).toEqual(ids.slice(2))
+  })
+
+  it('catalog_request: stored menu at once, a fresh one from the runner, once per 10 s per socket', async () => {
+    const runner = await connectRunner()
+    const a = view()
+    const sent = () => runner.messages().filter((m) => m.type === 'catalog')
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'catalog_request' }))
+    expect(sent()).toEqual([{ type: 'catalog', sessionId: SID }])
+    expect(a.messages().filter((m) => m.type === 'catalog')).toEqual([]) // nothing stored yet
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'catalog_request' }))
+    expect(sent()).toHaveLength(1) // rate-limited
+    const items = [{ name: 'compact', description: '요약', source: 'builtin' }]
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'catalog', sessionId: SID, items }))
+    now += 10_000
+    await hub.webSocketMessage(asWs(a), JSON.stringify({ type: 'catalog_request' }))
+    expect(sent()).toHaveLength(2)
+    expect(a.messages().filter((m) => m.type === 'catalog')).toEqual([{ type: 'catalog', items }, { type: 'catalog', items }])
+    // Another socket has its own budget; junk is ignored.
+    const b = view()
+    await hub.webSocketMessage(asWs(b), JSON.stringify({ type: 'catalog_request' }))
+    expect(sent()).toHaveLength(3)
+    await hub.webSocketMessage(asWs(b), '{"type":"catalog_request"')
+    expect(sent()).toHaveLength(3)
   })
 
   it('forwards unavailable to the viewers', async () => {
@@ -552,6 +622,7 @@ describe('RunnerHub remote control', () => {
     expect(commandStatus({ ok: false, error: 'busy' })).toBe(409)
     expect(commandStatus({ ok: false, error: 'not_idle' })).toBe(409)
     expect(commandStatus({ ok: false, error: 'unknown_command' })).toBe(400)
+    expect(commandStatus({ ok: false, error: 'bad_key' })).toBe(400)
   })
 
   it('forwards send_slash and waits for its result', async () => {

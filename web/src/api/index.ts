@@ -42,6 +42,9 @@ export class CompositeApi implements ConsoleApi {
   createCmuxSession = (input: CreateCmuxSessionInput) => this.cmux.createCmuxSession(input)
   sendCmuxMessage = (sessionId: string, text: string) => this.cmux.sendCmuxMessage(sessionId, text)
   sendCmuxSlash = (sessionId: string, text: string) => this.cmux.sendCmuxSlash(sessionId, text)
+  readCmuxScreen = (sessionId: string) => this.cmux.readCmuxScreen(sessionId)
+  sendCmuxKey = (sessionId: string, key: 'escape') => this.cmux.sendCmuxKey(sessionId, key)
+  requestCmuxCatalog = (sessionId: string) => this.cmux.requestCmuxCatalog(sessionId)
   requestCmuxHistory = (sessionId: string, beforeSeq: number, limit: number, clientReqId?: string) =>
     this.cmux.requestCmuxHistory(sessionId, beforeSeq, limit, clientReqId)
   beginAttachment = (sessionId: string, meta: AttachmentBegin) => this.cmux.beginAttachment(sessionId, meta)
@@ -66,6 +69,7 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
  * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled),
  * `?sendfail=1` (the next mock cmux send fails), `?slashbusy=1` (the first mock slash command answers `busy`),
+ * `?nocatalog=1` (mock chat streams send no `/` menu until the console asks for it),
  * `?eventfirst=1` (a sent message's transcript line arrives before the send result),
  * `?histslow=<ms>` (older pages answer late), `?histdrop=<n>` (the next n older-page requests get no answer),
  * `?long=1` (the mock 회의 메모 정리 session has a long transcript, for paging back; `?long=sparse`: few bubbles per 200 lines),
@@ -89,6 +93,7 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
         cmuxSendFailures: Number(params.get('sendfail') ?? '0') || 0,
         cmuxEventFirst: params.get('eventfirst') === '1',
         cmuxSlashBusy: Number(params.get('slashbusy') ?? '0') || 0,
+        cmuxNoCatalog: params.get('nocatalog') === '1',
         cmuxLongHistory: params.get('long') === 'sparse' ? 'sparse' : params.get('long') === '1',
         cmuxHistoryDelayMs: Number(params.get('histslow') ?? '0') || 0,
         cmuxHistoryDrop: Number(params.get('histdrop') ?? '0') || 0,

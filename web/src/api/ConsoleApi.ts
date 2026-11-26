@@ -20,6 +20,7 @@ import type {
   SprintSummary,
   SentCmuxMessage,
   SentCmuxSlash,
+  CmuxScreen,
   AttachmentBegin,
   AttachmentStored,
 } from './types'
@@ -51,6 +52,8 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/cmux/sessions            createCmuxSession
  *   POST /api/cmux/sessions/:id/messages  sendCmuxMessage
  *   POST /api/cmux/sessions/:id/slash     sendCmuxSlash
+ *   POST /api/cmux/sessions/:id/screen    readCmuxScreen
+ *   POST /api/cmux/sessions/:id/key       sendCmuxKey  ({key: 'escape'})
  *   POST /api/cmux/sessions/:id/trust     trustCmuxFolder
  *   POST /api/cmux/sessions/:id/close     closeCmuxSession
  *   POST /api/cmux/permissions/:askId  decideCmuxPermission
@@ -93,9 +96,15 @@ export interface ConsoleApi {
    * on that stream as `{type:'history', …}` frames. False when the stream is not open.
    */
   requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number, clientReqId?: string): boolean
+  /** Asks for the session's `/` menu on its open stream (it arrives as a `catalog` frame). False when no stream is open. */
+  requestCmuxCatalog(sessionId: string): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
   /** Types `/name args` into the session's terminal prompt (only while it is idle; `busy` otherwise). */
   sendCmuxSlash(sessionId: string, text: string): Promise<SentCmuxSlash>
+  /** The session's visible terminal screen (read only, but a step-up action like every cmux write). */
+  readCmuxScreen(sessionId: string): Promise<CmuxScreen>
+  /** One key to the session's terminal: `escape` only (closes a panel). Returns the screen after it. */
+  sendCmuxKey(sessionId: string, key: 'escape'): Promise<CmuxScreen>
   /** Attachment upload: begin → chunks (base64, ≤ 512 KiB raw each, in order) → end, or abort. Writes. */
   beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void>
   sendAttachmentChunk(uploadId: string, index: number, data: string): Promise<void>
@@ -160,6 +169,7 @@ const ERROR_TEXT: Record<string, string> = {
   no_surface: '이 세션의 cmux 터미널을 찾지 못했습니다.',
   not_idle: '세션이 입력을 기다리는 상태가 아니에요. 잠시 뒤 다시 보내 주세요.',
   unknown_command: '이 세션에서 쓸 수 없는 명령이에요.',
+  bad_key: '보낼 수 없는 키예요.',
   bad_type: '이미지(png·jpeg·webp·gif·heic)나 영상(mp4·mov)만 보낼 수 있습니다.',
   sha_mismatch: '파일이 오는 중에 바뀌었습니다. 다시 보내 주세요.',
   size_mismatch: '파일이 다 오지 않았습니다. 다시 보내 주세요.',

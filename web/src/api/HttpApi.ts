@@ -27,6 +27,7 @@ import type {
   SprintSummary,
   SentCmuxMessage,
   SentCmuxSlash,
+  CmuxScreen,
   AttachmentBegin,
   AttachmentStored,
 } from './types'
@@ -84,6 +85,13 @@ export class HttpApi implements ConsoleApi {
     return true
   }
 
+  requestCmuxCatalog(sessionId: string): boolean {
+    const ws = this.streams.get(sessionId)
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    ws.send(JSON.stringify({ type: 'catalog_request' }))
+    return true
+  }
+
   subscribeCmuxLive(cb: CmuxLiveCallback, onStatus?: StatusCallback): () => void {
     return this.openSocket(
       '/api/cmux/live',
@@ -129,7 +137,18 @@ export class HttpApi implements ConsoleApi {
     return {
       ...(typeof r.data?.command === 'string' ? { command: r.data.command.slice(0, 128) } : {}),
       ...(typeof r.data?.confirmed === 'boolean' ? { confirmed: r.data.confirmed } : {}),
+      ...toScreen(r.data),
     }
+  }
+
+  async readCmuxScreen(sessionId: string): Promise<CmuxScreen> {
+    const r = await this.request<{ data?: unknown }>('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/screen`, {})
+    return { screen: '', screenAt: new Date().toISOString(), ...toScreen(r.data) }
+  }
+
+  async sendCmuxKey(sessionId: string, key: 'escape'): Promise<CmuxScreen> {
+    const r = await this.request<{ data?: unknown }>('POST', `/api/cmux/sessions/${encodeURIComponent(sessionId)}/key`, { key })
+    return { screen: '', screenAt: new Date().toISOString(), ...toScreen(r.data) }
   }
 
   async beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void> {
@@ -305,4 +324,12 @@ export function toStored(v: unknown): AttachmentStored {
   const files = Array.isArray(d.files) ? d.files.filter((f): f is string => typeof f === 'string' && ATTACH_PATH_RE.test(f)).slice(0, 8) : []
   const original = typeof d.original === 'string' && ATTACH_PATH_RE.test(d.original) ? d.original : undefined
   return { kind: d.kind === 'video' ? 'video' : 'image', files, ...(original ? { original } : {}) }
+}
+
+/** `screen`/`screenAt` from a runner answer, when present (the runner caps the screen at 16 KiB). */
+function toScreen(data: unknown): Partial<CmuxScreen> {
+  if (!data || typeof data !== 'object') return {}
+  const d = data as { screen?: unknown; screenAt?: unknown }
+  if (typeof d.screen !== 'string') return {}
+  return { screen: d.screen.slice(0, 32_768), ...(typeof d.screenAt === 'string' ? { screenAt: d.screenAt.slice(0, 40) } : {}) }
 }

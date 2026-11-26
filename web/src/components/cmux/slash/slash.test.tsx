@@ -8,7 +8,9 @@ import type { SlashEntry } from '../../../api/types'
 import { CmuxScreen } from '../../../screens/CmuxScreen'
 import { forgetSeen, pendingStore } from '../../../state/pendingMessages'
 import { renderWithApp } from '../../../test/render'
-import { filterSlash, menuQuery, parseCommand } from './filter'
+import { BLOCKED_SLASH, BUILTIN_SLASH } from './builtins'
+import { screenStore } from './screenStore'
+import { filterSlash, menuQuery, normalizeSlash, parseCommand } from './filter'
 
 const E = (name: string, source: SlashEntry['source'] = 'user'): SlashEntry => ({ name, description: name, source })
 const CAT = [E('clear', 'builtin'), E('compact', 'builtin'), E('context', 'builtin'), E('caveman'), E('superpowers:brainstorming', 'plugin'), E('cloudflare:build-agent', 'plugin')]
@@ -22,6 +24,17 @@ describe('slash filter', () => {
     expect(menuQuery('hi /com')).toBeNull()
     expect(menuQuery(' /com')).toBeNull()
     expect(menuQuery('/a\nb')).toBeNull()
+    // `/` then spaces still opens it; so does the fullwidth slash of the Korean iOS keyboard.
+    expect(menuQuery('/ ')).toBe('')
+    expect(menuQuery('/  co')).toBe('co')
+    expect(menuQuery('\uff0f')).toBe('')
+    expect(menuQuery('\uff0fcom')).toBe('com')
+  })
+
+  it('normalizes a leading fullwidth slash only', () => {
+    expect(normalizeSlash('\uff0fcompact a\uff0fb')).toBe('/compact a\uff0fb')
+    expect(normalizeSlash('a\uff0fb')).toBe('a\uff0fb')
+    expect(normalizeSlash('/x')).toBe('/x')
   })
 
   it('ranks prefix, then part prefix, then substring, then fuzzy', () => {
@@ -54,6 +67,7 @@ afterEach(() => {
   pendingStore.clear()
   forgetSeen()
   window.__desktop = false
+  screenStore.clear()
   vi.restoreAllMocks()
 })
 
@@ -80,15 +94,17 @@ describe('slash menu in the composer', () => {
       expect.stringContaining('/compact'),
       expect.stringContaining('/cost'),
       expect.stringContaining('/context'),
+      expect.stringContaining('/config'),
       expect.stringContaining('/frontend:component'), // part prefix
+      expect.stringContaining('/doctor'), // fuzzy
       expect.stringContaining('/cloudflare:build-agent'), // fuzzy
     ])
     expect(options()[0]).toHaveTextContent('내장')
     await user.keyboard('{ArrowDown}{ArrowDown}')
     expect(options()[2]).toHaveAttribute('aria-selected', 'true')
-    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}') // wraps
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}') // wraps
     expect(options()[0]).toHaveAttribute('aria-selected', 'true')
-    await user.keyboard('{ArrowUp}{ArrowUp}{Enter}')
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{Enter}')
     expect(box).toHaveValue('/frontend:component ')
     expect(screen.queryByTestId('slash-menu')).toBeNull()
     expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
@@ -156,6 +172,89 @@ describe('slash menu in the composer', () => {
     expect(box).toHaveValue('/tmp 폴더 지워도 돼?')
     await user.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(message).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, '/tmp 폴더 지워도 돼?'))
+  })
+
+  it('built-ins: /status and friends are there, session-ending ones are not', () => {
+    const names = BUILTIN_SLASH.map((e) => e.name)
+    for (const n of ['status', 'cost', 'context', 'model', 'mcp', 'agents', 'permissions', 'memory', 'config', 'doctor', 'usage', 'hooks', 'ide', 'login']) {
+      expect(names).toContain(n)
+    }
+    for (const n of BLOCKED_SLASH) expect(names).not.toContain(n)
+    expect(BUILTIN_SLASH.find((e) => e.name === 'status')?.interactive).toBe(true)
+    expect(MOCK_CATALOG.some((e) => BLOCKED_SLASH.has(e.name))).toBe(false)
+  })
+
+  it('a fullwidth slash opens the menu and becomes /', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '\uff0fcomp')
+    expect(box).toHaveValue('/comp')
+    expect(options()[0]).toHaveTextContent('/compact')
+  })
+
+  it('without a catalog: built-ins at once, "불러오는 중", one request, then the full list', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, stepUpActive: true, cmuxNoCatalog: true })
+    const ask = vi.spyOn(api, 'requestCmuxCatalog')
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await screen.findAllByTestId('bubble-assistant')
+    await user.type(box, '/')
+    expect(options()).toHaveLength(BUILTIN_SLASH.length)
+    expect(screen.getByTestId('slash-loading')).toHaveTextContent('명령 목록 불러오는 중…')
+    expect(ask).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(options()).toHaveLength(MOCK_CATALOG.length))
+    expect(screen.queryByTestId('slash-loading')).toBeNull()
+    await user.type(box, 'c{Backspace}')
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('a built-in runs as a command even before the catalog arrives', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 100, stepUpActive: true, cmuxNoCatalog: true })
+    vi.spyOn(api, 'requestCmuxCatalog').mockReturnValue(false)
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '/clear')
+    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('slash-hint')).toHaveTextContent('명령으로 실행')
+  })
+
+  it('/status shows the terminal screen card: refresh, Esc, full screen, hide', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    const read = vi.spyOn(api, 'readCmuxScreen')
+    const key = vi.spyOn(api, 'sendCmuxKey')
+    await user.type(box, '/status')
+    await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
+    const card = await screen.findByTestId('screen-card')
+    expect(card).toHaveTextContent('터미널 화면')
+    expect(card).toHaveTextContent('/status')
+    expect(card).toHaveTextContent('선택은 Mac에서 해 주세요')
+    expect(screen.getByTestId('screen-text')).toHaveTextContent('Version:')
+    expect(screen.getByTestId('screen-at').textContent).toMatch(/\d\d:\d\d:\d\d/)
+    expect(screen.queryByTestId('bubble-pending')).toBeNull() // not a chat message
+    await user.click(screen.getByTestId('screen-refresh'))
+    await waitFor(() => expect(read).toHaveBeenCalledWith(MOCK_CMUX_IDS.web))
+    await user.click(screen.getByTestId('screen-expand'))
+    expect(screen.getByTestId('screen-viewer')).toHaveTextContent('Session ID:')
+    await user.keyboard('{Escape}') // closes the viewer only
+    expect(screen.queryByTestId('screen-viewer')).toBeNull()
+    expect(key).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('screen-escape'))
+    await waitFor(() => expect(key).toHaveBeenCalledWith(MOCK_CMUX_IDS.web, 'escape'))
+    await waitFor(() => expect(screen.getByTestId('screen-text')).toHaveTextContent('? for shortcuts'))
+    await user.click(screen.getByRole('button', { name: '카드 닫기' }))
+    expect(screen.queryByTestId('screen-card')).toBeNull()
+  })
+
+  it('a non-interactive command leaves no card', async () => {
+    const user = userEvent.setup()
+    const box = await chat()
+    await user.type(box, '/compact')
+    await user.keyboard('{Escape}{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(screen.getByTestId('slash-status')).toHaveAttribute('data-status', 'sent'))
+    expect(screen.queryByTestId('screen-card')).toBeNull()
   })
 
   it('a command cannot carry attachments', async () => {

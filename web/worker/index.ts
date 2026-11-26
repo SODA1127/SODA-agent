@@ -82,7 +82,9 @@ export function contentSecurityPolicy(origin?: string): string {
     connect += ` ${u.protocol === 'https:' ? 'wss' : 'ws'}://${u.host}`
   }
   return (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    // blob: = object URLs this page made itself (attachment thumbnails, fetched media); never remote.
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+    "media-src 'self' blob:; " +
     `connect-src ${connect}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; ` +
     "form-action 'self'"
   )
@@ -150,6 +152,8 @@ async function runnerConnect(request: Request, env: Env): Promise<Response> {
 const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
 const MESSAGES_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/messages$/
 const SLASH_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/slash$/
+/** Terminal screen of interactive commands: read it again, or press Esc (step-up like every cmux action). */
+const SCREEN_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(screen|key)$/
 const PERMISSION_PATH = /^\/api\/cmux\/permissions\/([^/]+)$/
 const SESSION_ACTION_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/(trust|close)$/
 const ATTACH_BEGIN_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/attachments$/
@@ -184,6 +188,12 @@ async function cmuxApi(request: Request, env: Env, url: URL, nowMs: number): Pro
     if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
     if (!SESSION_ID_RE.test(slash[1])) return json({ error: 'bad_session_id' }, 400)
     return writeCommand(request, env, url, nowMs, 'send_slash', { sessionId: slash[1] })
+  }
+  const scr = SCREEN_PATH.exec(url.pathname)
+  if (scr) {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' })
+    if (!SESSION_ID_RE.test(scr[1])) return json({ error: 'bad_session_id' }, 400)
+    return writeCommand(request, env, url, nowMs, scr[2] === 'screen' ? 'read_screen' : 'send_key', { sessionId: scr[1] })
   }
   // Attachments: begin → chunks (one POST per 512 KiB, each forwarded to the runner at once, never
   // stored) → end, or abort. Every step is a write: same origin + step-up, like messages.
