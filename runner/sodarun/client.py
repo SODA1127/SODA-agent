@@ -24,6 +24,7 @@ from .attachments import Attachments
 from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, apply_cmux_password, load_config
 from .control import RemoteControl, run as run_argv
 from .hookserver import HookServer, PermissionBroker
+from .media import MediaIndex, MediaServer
 from .projects import scan_projects
 from .protocol import (
     MAX_FRAME_BYTES, PING, command_result, hello, parse_hub_message, projects_frame, sessions_frame, status_frame,
@@ -43,6 +44,8 @@ PING_SECONDS = 30.0
 PONG_TIMEOUT_SECONDS = 75.0
 OPEN_TIMEOUT_SECONDS = 20.0
 PROJECTS_POLL_SECONDS = 30.0
+#: Ref maps kept for sessions nobody watches any more (a fetch can still come after unsubscribe).
+MAX_MEDIA_INDEXES = 16
 
 
 def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
@@ -78,6 +81,8 @@ class Runner:
     control: RemoteControl | None = None
     broker: PermissionBroker | None = None
     attachments: Attachments | None = None
+    media: MediaServer | None = None
+    media_indexes: dict[str, MediaIndex] = field(default_factory=dict)
     _projects_wakeup: asyncio.Event | None = None
 
     def __post_init__(self) -> None:
@@ -89,6 +94,10 @@ class Runner:
             roots=lambda: list(self.config.roots), sessions=lambda: list(self.sessions or []),
             disable_file=self.config.disable_file, audit=audit,
             state_file=self.config.state_dir / "uploads.json", run=run_argv,
+        )
+        self.media = MediaServer.with_tools(
+            send=self.send, index_for=self.media_index, session_cwd=self.session_cwd,
+            roots=lambda: list(self.config.roots), disable_file=self.config.disable_file, audit=audit, run=run_argv,
         )
         self.broker = PermissionBroker(
             send=self.send_strict, connected=lambda: self.ws is not None, disable_file=self.config.disable_file,
@@ -215,6 +224,8 @@ class Runner:
         finally:
             self.ws = None
             self.subs.clear()  # the hub subscribes again after the next hello
+            if self.media:
+                self.media.cancel_all()  # nobody can ack chunks now
             if self.broker:
                 self.broker.hub_lost()  # nobody can answer open asks now: deny them
 
@@ -273,6 +284,12 @@ class Runner:
                 await self.run_attach(msg)  # in order, one at a time
             elif msg["type"] in ("attach_begin", "attach_end", "attach_abort"):
                 asyncio.create_task(self.run_attach(msg))
+            elif self.media and msg["type"] == "fetch_media":
+                self.media.start(msg)
+            elif self.media and msg["type"] == "media_ack":
+                self.media.ack(msg["reqId"], msg["index"])
+            elif self.media and msg["type"] == "media_cancel":
+                self.media.cancel(msg["reqId"])
 
     async def run_command(self, msg: dict[str, Any]) -> None:
         assert self.control is not None
@@ -316,6 +333,35 @@ class Runner:
 
     # ---- transcripts -------------------------------------------------------
 
+    def session_cwd(self, session_id: str) -> str | None:
+        """The cwd cmux reports for a known session ("" when it has none), None when unknown."""
+        for it in self.sessions_for_hub():
+            if it.get("id") == session_id:
+                return str(it.get("cwd") or "")
+        return None
+
+    def keep_index(self, session_id: str, index: MediaIndex) -> None:
+        self.media_indexes.pop(session_id, None)
+        self.media_indexes[session_id] = index
+        for sid in list(self.media_indexes):
+            if len(self.media_indexes) <= MAX_MEDIA_INDEXES:
+                break
+            if sid not in self.subs:
+                del self.media_indexes[sid]
+
+    async def media_index(self, session_id: str) -> MediaIndex | None:
+        """The session's ref map; built from the whole transcript when there is none yet."""
+        index = self.media_indexes.get(session_id)
+        if index is not None:
+            return index
+        path = await asyncio.to_thread(find_transcript, session_id, self.projects_dir)
+        if path is None:
+            return None
+        index = MediaIndex(path)
+        await asyncio.to_thread(index.build)
+        self.keep_index(session_id, index)
+        return index
+
     def known(self, session_id: str) -> bool:
         return any(it.get("id") == session_id for it in self.sessions_for_hub())
 
@@ -340,15 +386,19 @@ class Runner:
                 await self.send(unavailable(sub.session_id, reason))
             return
         tail = TranscriptTail(path)
+        index = MediaIndex(path)
 
         def read() -> tuple[bool, list[dict[str, Any]], int]:
             reset, lines = tail.backlog(sub.since)
+            # The backlog is only the last lines; the ref map covers the whole file.
+            index.build()
             return reset, map_lines(lines), tail.lines
 
         reset, events, cursor = await asyncio.to_thread(read)
         if self.subs.get(sub.session_id) is not sub:
             return  # unsubscribed or replaced meanwhile
         sub.tail = tail
+        self.keep_index(sub.session_id, index)
         for frame in transcript_frames(sub.session_id, events, cursor, reset=reset, backlog=True):
             await self.send(frame)
 

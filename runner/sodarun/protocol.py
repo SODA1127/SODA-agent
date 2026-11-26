@@ -36,6 +36,14 @@ Hub → runner::
     {"type": "attach_end", "reqId", "uploadId"}
     {"type": "attach_abort", "reqId", "uploadId"}
     # (attachments.py; ``name`` is the user's file name and is never used or logged)
+    {"type": "fetch_media", "reqId", "sessionId", "ref", "variant"?: "poster"}
+    {"type": "media_ack", "reqId", "index"}
+    {"type": "media_cancel", "reqId"}
+
+Media (media.py; viewing, no reply but the frames below)::
+
+    runner → hub: media_begin{reqId, ref, mime, size} → media_chunk{reqId, index, data} × N
+                  → media_end{reqId, sha256}  |  media_error{reqId, reason}
 
 Write commands are checked again here (remote.py); the runner does not trust the hub.
 """
@@ -46,6 +54,7 @@ import json
 import re
 from typing import Any
 
+from .mediarefs import is_ref
 from .sessions import SESSION_ID_RE
 
 MAX_FRAME_BYTES = 1024 * 1024  # the hub drops anything larger
@@ -171,6 +180,27 @@ def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _parse_media(msg: dict[str, Any]) -> dict[str, Any] | None:
+    t = msg["type"]
+    req = msg.get("reqId")
+    if not isinstance(req, str) or not REQ_ID_RE.match(req):
+        return None
+    out: dict[str, Any] = {"type": t, "reqId": req}
+    if t == "fetch_media":
+        sid, ref, variant = msg.get("sessionId"), msg.get("ref"), msg.get("variant")
+        if not isinstance(sid, str) or not SESSION_ID_RE.match(sid) or not is_ref(ref):
+            return None
+        if variant is not None and variant != "poster":
+            return None
+        out.update(sessionId=sid, ref=ref, **({"variant": variant} if variant else {}))
+    elif t == "media_ack":
+        index = msg.get("index")
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= 10_000:
+            return None
+        out["index"] = index
+    return out
+
+
 def sessions_frame(items: list[Any]) -> str:
     return _dump({"type": "sessions", "items": items})
 
@@ -198,6 +228,8 @@ def parse_hub_message(raw: str | bytes) -> dict[str, Any] | None:
         return {"type": "pong"}
     if t in _COMMAND_FIELDS:
         return _parse_command(msg)
+    if t in ("fetch_media", "media_ack", "media_cancel"):
+        return _parse_media(msg)
     if t in ("subscribe", "unsubscribe"):
         sid = msg.get("sessionId")
         if not isinstance(sid, str) or not SESSION_ID_RE.match(sid):
