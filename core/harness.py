@@ -269,7 +269,9 @@ class Harness:
         ws: Optional[SprintWorkspace] = None
         sprint_tmp: Optional[Path] = None
         passed = False
-        keep = False
+        committed = False
+        keep = False  # set only as the try block's last step: branch fate == reported state
+        handled = False  # False in finally → a BaseException (Ctrl-C, SystemExit) is passing
         stop_reason = "error"
         error: Optional[str] = None
 
@@ -354,9 +356,9 @@ class Harness:
             if passed:
                 result.diff_stat = diff_stat(ws)
                 sha = commit_all(ws, f"soda: {user_goal}"[:200])
-                keep = sha is not None
-                passed = keep
-                if keep:
+                committed = sha is not None
+                passed = committed
+                if committed:
                     result.branch = ws.branch
                     self._log(f"✅ Passed: branch {ws.branch} at {sha[:12]}\n{result.diff_stat}")
 
@@ -374,7 +376,12 @@ class Harness:
                 )
             except OSError as e:
                 logger.warning("journal write failed: %s", e)
+            keep = committed
+            handled = True
         except Exception as e:  # noqa: BLE001 — every failure ends in discard + a done event
+            handled = True
+            keep = passed = False
+            result.branch = None  # discarded in finally
             logger.exception("repo sprint failed")
             error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
             stop_reason = "error"
@@ -391,6 +398,14 @@ class Harness:
                     discard(ws, keep_branch=keep)
                 except Exception as e:  # noqa: BLE001 — do not mask the sprint result
                     logger.error("could not clean up worktree %s: %s", ws.path, e)
+            if not handled:
+                # KeyboardInterrupt / SystemExit: cleaned up above; tell the
+                # subscribers once, then let it propagate.
+                self.state = result.state = HarnessState.FAILED
+                result.branch = None
+                self._log("⏹  Sprint interrupted; worktree discarded")
+                self._emit({"type": "done", "state": HarnessState.FAILED.value, "stopReason": "cancelled",
+                            "branch": None, "attempts": result.attempts})
 
         final = HarnessState.DONE if passed and error is None else HarnessState.FAILED
         if final is HarnessState.FAILED and error is None:

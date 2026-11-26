@@ -372,3 +372,64 @@ def test_generate_in_passes_tmp_dir(repo: Path, monkeypatch):
     GeneratorAgent().generate_in(SimpleNamespace(path=repo), contract(), "", "", "", object(), gate(), None,
                                  tmp_dir=repo / "t")
     assert seen["ctx"].tmp_dir == repo / "t"
+
+
+def _fixing_provider():
+    return ScriptedProvider([
+        Completion("", [edit("c1", "return a - b", "return a + b")], "tool_calls"),
+        Completion("done", [], "stop"),
+    ])
+
+
+def test_error_after_commit_discards_branch(repo: Path, tmp_path: Path):
+    """A non-OSError after the commit (here: the journal) makes the sprint
+    fail, and then the branch must go too: reported state == branch fate."""
+    before = snapshot(repo)
+    h, events = make_harness(repo, tmp_path, _fixing_provider(), max_retries=1)
+
+    def broken_record(**kw):
+        raise RuntimeError("journal exploded")
+
+    h.journal = SimpleNamespace(record=broken_record)
+    res = h.run_sprint("fix add")
+    assert not res.is_ok() and "journal exploded" in res.error
+    assert not [b for b in branches(repo) if b.startswith("soda/")]
+    assert worktrees(repo) == []
+    assert snapshot(repo) == before
+    assert events[-1] == {"type": "done", "state": "failed", "stopReason": "error", "branch": None,
+                          "attempts": 1}
+
+
+def test_journal_oserror_keeps_passed_sprint(repo: Path, tmp_path: Path):
+    h, events = make_harness(repo, tmp_path, _fixing_provider(), max_retries=1)
+
+    def full_disk(**kw):
+        raise OSError("disk full")
+
+    h.journal = SimpleNamespace(record=full_disk)
+    res = h.run_sprint("fix add").unwrap()
+    assert res.state is HarnessState.DONE and res.branch in branches(repo)
+    assert events[-1]["state"] == "done" and events[-1]["branch"] == res.branch
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_base_exception_emits_done_once_and_cleans_up(repo: Path, tmp_path: Path, monkeypatch, exc):
+    before = snapshot(repo)
+    seen_tmp = []
+
+    def interrupted(self, *a, **kw):
+        seen_tmp.append(kw["tmp_dir"])
+        raise exc()
+
+    monkeypatch.setattr(GeneratorAgent, "generate_in", interrupted)
+    h, events = make_harness(repo, tmp_path, ScriptedProvider([]), max_retries=2)
+    with pytest.raises(exc):
+        h.run_sprint("fix add")
+    done = [e for e in events if e["type"] == "done"]
+    assert done == [{"type": "done", "state": "failed", "stopReason": "cancelled", "branch": None,
+                     "attempts": 1}]
+    assert h.state is HarnessState.FAILED
+    assert worktrees(repo) == []
+    assert not [b for b in branches(repo) if b.startswith("soda/")]
+    assert snapshot(repo) == before
+    assert not Path(seen_tmp[0]).exists()
