@@ -2,7 +2,19 @@ import type { CmuxEvent, CmuxStreamMessage } from '../api/types'
 import type { ToolCallView } from './sprintReducer'
 
 export type ChatItem =
-  | { key: string; seq: number; sub: number; kind: 'message'; role: 'user' | 'assistant'; text: string; ts?: string }
+  | {
+      key: string
+      seq: number
+      sub: number
+      kind: 'message'
+      role: 'user' | 'assistant'
+      text: string
+      ts?: string
+      /** Sent with `cmux agent message`: sender name and cmux message id. */
+      via?: 'cmux'
+      from?: string
+      messageId?: string
+    }
   | { key: string; seq: number; sub: number; kind: 'tool'; callId: string }
 
 export interface CmuxChatState {
@@ -11,13 +23,15 @@ export interface CmuxChatState {
   /** Highest seq seen: resume point for `since`. */
   lastSeq: number
   seen: Record<string, true>
+  /** cmux message ids already shown. The same message can repeat in later lines; it shows once. */
+  cmuxIds: Record<string, true>
   /** From the hub: is the Mac runner connected? undefined until the first frame. */
   runnerOnline?: boolean
   unavailable?: string
 }
 
 export function initialCmuxState(): CmuxChatState {
-  return { items: [], tools: {}, lastSeq: 0, seen: {} }
+  return { items: [], tools: {}, lastSeq: 0, seen: {}, cmuxIds: {} }
 }
 
 const keyOf = (e: { seq: number; sub: number }) => `${e.seq}.${e.sub}`
@@ -43,6 +57,7 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
   const seen = { ...state.seen }
   const tools = { ...state.tools }
   const items = [...state.items]
+  let cmuxIds = state.cmuxIds
   let lastSeq = state.lastSeq
   let unordered = false
   for (const e of [...fresh].sort(before)) {
@@ -53,7 +68,13 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     const last = items[items.length - 1]
     let item: ChatItem | undefined
     if (e.kind === 'message') {
-      item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts }
+      if (e.via === 'cmux' && e.messageId) {
+        if (cmuxIds[e.messageId]) continue
+        cmuxIds = { ...cmuxIds, [e.messageId]: true }
+        item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts, via: 'cmux', from: e.from, messageId: e.messageId }
+      } else {
+        item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts }
+      }
     } else if (e.kind === 'tool_call') {
       const prev = tools[e.id]
       tools[e.id] = { callId: e.id, tool: e.name, argsPreview: e.input, status: prev?.status ?? 'in_progress', output: prev?.output, seq: e.seq }
@@ -74,5 +95,5 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     }
   }
   if (unordered) items.sort(before)
-  return { ...state, items, tools, seen, lastSeq, unavailable: undefined }
+  return { ...state, items, tools, seen, cmuxIds, lastSeq, unavailable: undefined }
 }

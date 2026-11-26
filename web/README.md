@@ -110,8 +110,13 @@ tail -f ~/Library/Logs/soda-runner.log   # expect "hook socket …/runner.sock" 
 | `POST /api/stepup {lock:true}` | clears the step-up cookie ("지금 잠금") |
 | `POST /api/projects {name, description?, initPrompt?}` | write: `git init -b main` under the first root, README, first commit; `initPrompt` starts a session |
 | `POST /api/cmux/sessions {projectPath, prompt, name?}` | write: new cmux workspace running Claude Code |
-| `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message` (16 KiB max) |
+| `POST /api/cmux/sessions/:id/messages {text}` | write: `cmux agent message --json` (16 KiB max) → `{data: {sessionId, messageId, state}}` (`queued`/`delivered`) |
 | `POST /api/cmux/permissions/:askId {decision}` | write: answer a permission ask (`allow`/`deny`) |
+
+A sent message shows at once as a bubble ("보내는 중" → "전달 대기"/"전달됨", or "전송 실패" with a retry). The runner maps
+the `[cmux agent message] … --- end of message <id> ---` block in the transcript to a user message with `via: "cmux"`,
+`from` and the same `messageId`, which replaces the bubble. Messages from other agents show with "<from>에서 보냄".
+Pending bubbles live in memory and `sessionStorage` (24 h).
 
 Writes need the session cookie, a valid step-up cookie (else 401 `stepup_required`) and the same origin (`Origin`, or
 `Sec-Fetch-Site: same-origin`; else 403).

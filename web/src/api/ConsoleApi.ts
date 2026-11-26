@@ -18,6 +18,7 @@ import type {
   SprintDetail,
   SprintEvent,
   SprintSummary,
+  SentCmuxMessage,
 } from './types'
 
 export type EventCallback = (event: SprintEvent) => void
@@ -83,7 +84,7 @@ export interface ConsoleApi {
   createProject(input: CreateProjectInput): Promise<CreatedProject>
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
   /** `state` is cmux's delivery state (`delivered`, `queued` while Claude is busy…) when it reports one. */
-  sendCmuxMessage(sessionId: string, text: string): Promise<{ state?: string }>
+  sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
   /** Answer Claude Code's folder trust prompt of a console-created session ("Yes, I trust this folder"). */
   trustCmuxFolder(sessionId: string): Promise<void>
   /** Close the cmux workspace of a console-created session. */

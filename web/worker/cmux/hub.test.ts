@@ -92,6 +92,17 @@ describe('ref-count plans', () => {
 })
 
 describe('protocol', () => {
+  it('keeps the cmux fields of a sent message and drops bad ids', () => {
+    const mid = '0b1c2d3e-1111-4222-8333-444455556666'
+    const ev = (extra: Record<string, unknown>) =>
+      parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 1, events: [{ seq: 1, sub: 0, kind: 'message', role: 'user', text: 't', ...extra }] }))
+    expect(ev({ via: 'cmux', from: 'SODA 콘솔', messageId: mid })).toMatchObject({
+      events: [{ seq: 1, sub: 0, kind: 'message', role: 'user', text: 't', via: 'cmux', from: 'SODA 콘솔', messageId: mid }],
+    })
+    const bad = ev({ via: 'cmux', from: 'x', messageId: '../no spaces' }) as { events: Record<string, unknown>[] }
+    expect(bad.events[0]).toEqual({ seq: 1, sub: 0, kind: 'message', role: 'user', text: 't' })
+  })
+
   it('validates runner messages and drops malformed events', () => {
     expect(parseRunnerMessage('{"type":"hello","version":"0.1.0"}')).toEqual({ type: 'hello', version: '0.1.0' })
     const t = parseRunnerMessage(

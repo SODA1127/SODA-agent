@@ -5,6 +5,7 @@ import { MockApi } from '../api/mock/MockApi'
 import { MOCK_BAD_CODE, MOCK_CMUX_IDS, MOCK_ROOT } from '../api/mock/cmux'
 import { PermissionSheet } from '../components/permission/PermissionSheet'
 import { usePermissions } from '../components/permission/PermissionContext'
+import { pendingStore } from '../state/pendingMessages'
 import { applyLive } from '../state/useCmuxLive'
 import { renderWithApp } from '../test/render'
 import { CmuxScreen } from './CmuxScreen'
@@ -16,6 +17,7 @@ import { SettingsScreen } from './SettingsScreen'
 let api: MockApi
 afterEach(() => {
   api?.dispose()
+  pendingStore.clear()
   window.__desktop = false
 })
 
@@ -40,8 +42,47 @@ describe('composer', () => {
     await user.type(code, '135790') // six digits submit by themselves
     await waitFor(() => expect(screen.queryByTestId('stepup-modal')).toBeNull())
     await waitFor(() => expect(box).toHaveValue(''))
-    expect(screen.getByRole('status')).toHaveTextContent('보냈습니다')
+    // The optimistic bubble turns into the transcript message (same cmux id): no duplicate.
     await waitFor(() => expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('부탁해'))
+    expect(screen.getAllByTestId('cmux-via').at(-1)).toHaveTextContent('콘솔에서 보냄')
+    await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull())
+    expect(screen.getAllByText(/부탁해/)).toHaveLength(1)
+  })
+
+  it('shows the bubble at once: 보내는 중 → 전달됨 → reconciled', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 30, autoStart: false, speed: 1, stepUpActive: true })
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await screen.findAllByTestId('bubble-assistant')
+    await user.type(box, '지금 상태 알려줘')
+    await user.click(screen.getByTestId('composer-send'))
+    const bubble = screen.getByTestId('bubble-pending')
+    expect(bubble).toHaveAttribute('data-status', 'sending')
+    expect(within(bubble).getByTestId('pending-status')).toHaveTextContent('보내는 중')
+    expect(box).toHaveValue('')
+    await waitFor(() => expect(screen.getByTestId('bubble-pending')).toHaveAttribute('data-status', 'delivered'))
+    expect(screen.getByTestId('pending-status')).toHaveTextContent('전달됨')
+    await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull(), { timeout: 3000 })
+    expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('지금 상태 알려줘')
+    expect(screen.getAllByText('지금 상태 알려줘')).toHaveLength(1)
+  })
+
+  it('a failed send shows 전송 실패 and retry sends it again (with step-up)', async () => {
+    const user = userEvent.setup()
+    chat({ cmuxSendFailures: 1 })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await user.type(box, '다시 보낼 메시지')
+    await user.click(screen.getByTestId('composer-send'))
+    await user.type(await screen.findByLabelText('인증 코드'), '135790')
+    await waitFor(() => expect(screen.getByTestId('bubble-pending')).toHaveAttribute('data-status', 'failed'))
+    expect(screen.getByTestId('pending-status')).toHaveTextContent('전송 실패')
+    expect(box).toHaveValue('')
+    await api.lockStepUp() // retry asks for the code again
+    await user.click(screen.getByTestId('pending-retry'))
+    await user.type(await screen.findByLabelText('인증 코드'), '246802')
+    await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull())
+    expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('다시 보낼 메시지')
   })
 
   it('cancelling the code modal keeps the text and shows no error', async () => {

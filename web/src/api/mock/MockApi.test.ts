@@ -247,6 +247,21 @@ describe('MockApi subscribe', () => {
 describe('mock remote control', () => {
   const now = () => Date.now()
 
+  it('a sent message comes back in the transcript with the same cmux id; failures are simulated', async () => {
+    api = new MockApi({ latency: 0, autoStart: false, now, speed: 100, stepUpActive: true, cmuxSendFailures: 1 })
+    const { MOCK_CMUX_IDS } = await import('./cmux')
+    await expect(api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'first')).rejects.toMatchObject({ code: 'cmux_failed' })
+    const events: unknown[] = []
+    const unsub = api.subscribeCmux(MOCK_CMUX_IDS.web, 0, (m) => {
+      if (m.type === 'events') events.push(...m.events)
+    })
+    const { messageId } = await api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'second')
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'message', role: 'user', text: 'second', via: 'cmux', from: 'SODA 콘솔', messageId })),
+    )
+    unsub()
+  })
+
   it('every write needs the step-up; codes work once; lock ends it', async () => {
     api = new MockApi({ latency: 0, autoStart: false, now })
     const { MOCK_CMUX_IDS, MOCK_ROOT } = await import('./cmux')
@@ -260,7 +275,9 @@ describe('mock remote control', () => {
     await expect(api.verifyStepUp('000000')).rejects.toMatchObject({ code: 'invalid_code' })
     expect(await api.verifyStepUp('424242')).toMatchObject({ active: true })
     await expect(api.verifyStepUp('424242')).rejects.toMatchObject({ code: 'code_reused' })
-    await api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'hi')
+    const sent = await api.sendCmuxMessage(MOCK_CMUX_IDS.web, 'hi')
+    expect(sent.messageId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(['queued', 'delivered']).toContain(sent.state)
     await expect(api.sendCmuxMessage(MOCK_CMUX_IDS.ended, 'hi')).rejects.toMatchObject({ code: 'session_ended' })
     await expect(api.createProject({ name: 'briefing-web' })).rejects.toMatchObject({ code: 'exists' })
     await expect(api.createCmuxSession({ projectPath: '/etc', prompt: 'x' })).rejects.toMatchObject({ code: 'outside_roots' })

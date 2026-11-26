@@ -49,6 +49,8 @@ export interface MockApiOptions {
   remoteDisabled?: boolean
   /** Add a console-created session that waits for folder trust. */
   cmuxTrust?: boolean
+  /** The next this many cmux sends fail (`cmux_failed`). */
+  cmuxSendFailures?: number
 }
 
 interface Subscriber {
@@ -108,6 +110,7 @@ export class MockApi implements ConsoleApi {
       ask: opts.cmuxAsk,
       remoteDisabled: opts.remoteDisabled,
       trust: opts.cmuxTrust,
+      sendFailures: opts.cmuxSendFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
   }

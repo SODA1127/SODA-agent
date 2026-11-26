@@ -59,3 +59,24 @@ describe('applyCmux', () => {
     expect(s.unavailable).toBeUndefined()
   })
 })
+
+describe('cmux agent messages', () => {
+  const sent = (seq: number, messageId: string, text = 'hi', from = 'SODA 콘솔'): CmuxEvent => ({
+    seq,
+    sub: 0,
+    kind: 'message',
+    role: 'user',
+    text,
+    via: 'cmux',
+    from,
+    messageId,
+  })
+
+  it('keeps via, from and the id, and shows a repeated message once', () => {
+    const s = fold([sent(3, 'id-1')], [sent(9, 'id-1')], [sent(10, 'id-2', 'x', 'reviewer')])
+    expect(s.items).toHaveLength(2)
+    expect(s.items[0]).toMatchObject({ via: 'cmux', from: 'SODA 콘솔', messageId: 'id-1' })
+    expect(s.cmuxIds).toEqual({ 'id-1': true, 'id-2': true })
+    expect(s.lastSeq).toBe(10)
+  })
+})

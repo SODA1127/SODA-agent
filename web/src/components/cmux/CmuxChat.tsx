@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import type { CmuxSession, CmuxWorkspace, RemoteState } from '../../api/types'
+import { CONSOLE_SENDER, type CmuxSession, type CmuxWorkspace, type RemoteState } from '../../api/types'
 import { clockTime, cx, relativeTime } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
+import { pendingStore, reconcile, STATUS_TEXT, usePendingMessages, type PendingMessage } from '../../state/pendingMessages'
 import { useCmuxStream } from '../../state/useCmuxStream'
-import { ArrowDownIcon, OfflineIcon } from '../icons'
+import { useSendCmux } from '../../state/useSendCmux'
+import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
 import { usePermissions } from '../permission/PermissionContext'
 import { ToolCallCard } from '../ToolCallCard'
 import { EmptyState, ScreenHeader } from '../ui'
@@ -60,6 +62,13 @@ export function CmuxChat({
   listRunnerOnline?: boolean
 }) {
   const { state, status, reconnecting, reconnectNow } = useCmuxStream(sessionId)
+  const pendingAll = usePendingMessages(sessionId)
+  // Bubbles the transcript already shows are hidden at once and dropped from the store after render.
+  const pending = useMemo(() => reconcile(pendingAll, state).open, [pendingAll, state])
+  useEffect(() => {
+    if (pendingAll.length) pendingStore.reconcile(sessionId, state)
+  }, [pendingAll, state, sessionId])
+  const sentCount = useRef(pending.length)
   const scroll = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -78,12 +87,15 @@ export function CmuxChat({
   }, [])
 
   // New items: stay pinned when following, otherwise count them for the jump button.
+  // A message the user just sent always scrolls into view.
   useLayoutEffect(() => {
     const added = state.items.length - shown.current
     shown.current = state.items.length
-    if (following.current) toBottom()
+    const sent = pending.length > sentCount.current
+    sentCount.current = pending.length
+    if (following.current || sent) toBottom()
     else if (added > 0) setUnseen((n) => n + added)
-  }, [state.items, state.tools, toBottom])
+  }, [state.items, state.tools, pending.length, toBottom])
 
   // Content can grow without new items (a failed tool card opens): keep pinned.
   useEffect(() => {
@@ -150,7 +162,7 @@ export function CmuxChat({
             {session?.status === 'needs_trust' ? (
               <TrustCard session={session} back={back ?? '/cmux'} />
             ) : (
-              <ChatBody state={state} open={status === 'open'} />
+              <ChatBody state={state} open={status === 'open'} pending={pending} sessionId={sessionId} />
             )}
           </div>
         </div>
@@ -204,8 +216,18 @@ function SessionSwitcher({ workspace, current }: { workspace: CmuxWorkspace; cur
   )
 }
 
-function ChatBody({ state, open }: { state: CmuxChatState; open: boolean }) {
-  if (state.items.length === 0) {
+function ChatBody({
+  state,
+  open,
+  pending,
+  sessionId,
+}: {
+  state: CmuxChatState
+  open: boolean
+  pending: PendingMessage[]
+  sessionId: string
+}) {
+  if (state.items.length === 0 && pending.length === 0) {
     if (state.unavailable === 'starting') {
       return (
         <div className="flex items-center gap-2 py-6 text-sm text-muted" role="status" data-testid="cmux-starting">
@@ -231,6 +253,9 @@ function ChatBody({ state, open }: { state: CmuxChatState; open: boolean }) {
       {state.items.map((item) => (
         <Item key={item.key} item={item} state={state} />
       ))}
+      {pending.map((p) => (
+        <PendingBubble key={p.localId} p={p} sessionId={sessionId} />
+      ))}
     </div>
   )
 }
@@ -255,7 +280,58 @@ function Item({ item, state }: { item: ChatItem; state: CmuxChatState }) {
       >
         <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{item.text}</p>
       </div>
-      {item.ts && <time className="mt-1 px-1 font-mono text-[11px] text-faint tabular-nums">{clockTime(item.ts)}</time>}
+      {(item.ts || item.via === 'cmux') && (
+        <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-faint">
+          {item.via === 'cmux' && (
+            <span data-testid="cmux-via" className="min-w-0 truncate">
+              {sentBy(item.from)}
+            </span>
+          )}
+          {item.via === 'cmux' && item.ts && <span aria-hidden>·</span>}
+          {item.ts && <time className="font-mono tabular-nums">{clockTime(item.ts)}</time>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Caption for a message sent with `cmux agent message`. */
+export const sentBy = (from?: string) => (!from || from === CONSOLE_SENDER ? '콘솔에서 보냄' : `${from}에서 보냄`)
+
+/** A message sent from this console that the transcript does not show yet. */
+function PendingBubble({ p, sessionId }: { p: PendingMessage; sessionId: string }) {
+  const { retry } = useSendCmux(sessionId)
+  const failed = p.status === 'failed'
+  return (
+    <div className="flex flex-col items-end pl-10" data-testid="bubble-pending" data-status={p.status}>
+      <div
+        className={cx(
+          'max-w-full rounded-2xl rounded-br-md px-3.5 py-2.5',
+          failed ? 'border border-fail/40 bg-fail-soft text-fg' : 'bg-accent text-accent-fg',
+          p.status === 'sending' && 'opacity-70',
+        )}
+      >
+        <p className="text-[15px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{p.text}</p>
+      </div>
+      <div className="mt-1 flex max-w-full items-center gap-1.5 px-1 text-[11px]" role="status" data-testid="pending-status">
+        {p.status === 'sending' && (
+          <span className="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-border-strong border-t-accent" />
+        )}
+        {p.status === 'queued' && <HourglassIcon size={12} className="shrink-0 text-muted" />}
+        {p.status === 'delivered' && <CheckIcon size={12} className="shrink-0 text-ok" />}
+        <span className={cx('shrink-0', failed ? 'font-medium text-fail' : 'text-muted')}>{STATUS_TEXT[p.status]}</span>
+        {failed && p.error && <span className="min-w-0 truncate text-faint">· {p.error}</span>}
+      </div>
+      {failed && (
+        <button
+          type="button"
+          onClick={() => void retry(p.localId)}
+          data-testid="pending-retry"
+          className="-mr-2 inline-flex min-h-11 items-center rounded-md px-3 text-[13px] font-medium text-accent underline underline-offset-2"
+        >
+          다시 보내기
+        </button>
+      )}
     </div>
   )
 }

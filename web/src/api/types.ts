@@ -106,8 +106,29 @@ export type ConnectionStatus = 'connecting' | 'open' | 'closed'
 // ---- cmux session viewer (view-only) ----------------------------------------
 // Wire format: web/worker/cmux/protocol.ts and runner/sodarun/protocol.py.
 
+/** `--from` the runner passes to `cmux agent message` (runner/sodarun/remote.py MESSAGE_FROM). */
+export const CONSOLE_SENDER = 'SODA 콘솔'
+
+/** Answer to `POST /api/cmux/sessions/:id/messages`. */
+export interface SentCmuxMessage {
+  /** cmux delivery state: `queued` (Claude is busy), `delivered`, … */
+  state?: string
+  /** cmux message id; the transcript event of the message carries the same id. */
+  messageId?: string
+}
+
 export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
-  | { kind: 'message'; role: 'user' | 'assistant'; text: string }
+  | {
+      kind: 'message'
+      role: 'user' | 'assistant'
+      text: string
+      /** Sent with `cmux agent message` (from this console or another agent). */
+      via?: 'cmux'
+      /** cmux sender name, e.g. `SODA 콘솔`. */
+      from?: string
+      /** cmux message id: matches the id the send command returned. */
+      messageId?: string
+    }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
 )

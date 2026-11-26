@@ -70,8 +70,10 @@ describe('CmuxScreen', () => {
   it('opens a chat with bubbles, tool cards and the message composer', async () => {
     api = new MockApi({ latency: 0, autoStart: false })
     renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
-    expect(await screen.findByTestId('bubble-user')).toHaveTextContent('다크 모드')
+    expect((await screen.findAllByTestId('bubble-user'))[0]).toHaveTextContent('다크 모드')
     expect(screen.getAllByTestId('bubble-assistant').length).toBeGreaterThan(2)
+    // A message another agent sent with cmux carries its sender.
+    expect(screen.getByTestId('cmux-via')).toHaveTextContent('design-review에서 보냄')
     const cards = screen.getAllByTestId('tool-call')
     expect(cards.some((c) => c.getAttribute('data-status') === 'failed')).toBe(true)
     expect(await screen.findByTestId('composer')).toBeInTheDocument()

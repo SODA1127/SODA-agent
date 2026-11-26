@@ -8,9 +8,11 @@ export const TARGET_FRAME_BYTES = 256 * 1024
 export const PING = '{"type":"ping"}'
 export const PONG = '{"type":"pong"}'
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/
+/** cmux agent message id (a UUID today). */
+export const MESSAGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
 export type CmuxEvent = { seq: number; sub: number; ts?: string } & (
-  | { kind: 'message'; role: 'user' | 'assistant'; text: string }
+  | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
 )
@@ -162,7 +164,12 @@ function toEvent(v: unknown): CmuxEvent | null {
   if (!isObj(v) || !isSeq(v.seq) || !isSeq(v.sub)) return null
   const base = { seq: v.seq, sub: v.sub, ...(isStr(v.ts) ? { ts: v.ts } : {}) }
   if (v.kind === 'message' && (v.role === 'user' || v.role === 'assistant') && isStr(v.text)) {
-    return { ...base, kind: 'message', role: v.role, text: v.text }
+    // `cmux agent message` text: who sent it and its cmux id (the console matches its sent bubble by id).
+    const cmux =
+      v.via === 'cmux' && isStr(v.messageId) && MESSAGE_ID_RE.test(v.messageId)
+        ? { via: 'cmux' as const, messageId: v.messageId, from: isStr(v.from) ? v.from.slice(0, 256) : '' }
+        : {}
+    return { ...base, kind: 'message', role: v.role, text: v.text, ...cmux }
   }
   if (v.kind === 'tool_call' && isStr(v.id) && isStr(v.name) && isStr(v.input)) {
     return { ...base, kind: 'tool_call', id: v.id, name: v.name, input: v.input }

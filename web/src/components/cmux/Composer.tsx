@@ -1,10 +1,8 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { useApi } from '../../api/ApiContext'
-import { errorText } from '../../api/ConsoleApi'
 import { MAX_MESSAGE_BYTES } from '../../api/types'
 import { useIsDesktop } from '../../hooks/useMediaQuery'
 import { cx } from '../../lib/format'
-import { isStepUpCancelled, useStepUp } from '../../state/StepUpContext'
+import { useSendCmux } from '../../state/useSendCmux'
 import { EyeIcon, SendIcon } from '../icons'
 
 /** Lines the textarea grows to before it scrolls. */
@@ -14,19 +12,17 @@ const enc = new TextEncoder()
 /**
  * Message box under a cmux chat. The text goes to the Mac runner, which hands it to the
  * session with `cmux agent message` (through the agent's hooks, not typed into the terminal).
- * Enter adds a line; Cmd/Ctrl+Enter or the button sends.
+ * Enter adds a line; Cmd/Ctrl+Enter or the button sends. The sent text shows at once as a
+ * bubble in the chat with its delivery state (see useSendCmux).
  */
 export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: string }) {
-  const api = useApi()
-  const { guard } = useStepUp()
+  const { send: sendMessage } = useSendCmux(sessionId)
   const isDesktop = useIsDesktop()
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const bytes = enc.encode(text).byteLength
   const tooLong = bytes > MAX_MESSAGE_BYTES
-  const canSend = !blocked && !busy && text.trim().length > 0 && !tooLong
+  const canSend = !blocked && text.trim().length > 0 && !tooLong
 
   // Grow with the content up to MAX_ROWS_PX, then scroll inside.
   useLayoutEffect(() => {
@@ -38,21 +34,11 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
 
   const send = async () => {
     if (!canSend) return
-    setBusy(true)
-    setNote(null)
-    try {
-      const { state } = await guard(() => api.sendCmuxMessage(sessionId, text))
-      setText('')
-      setNote({
-        kind: 'ok',
-        text: state === 'queued' ? '대기열에 넣었습니다. Claude가 지금 일을 마치면 읽습니다.' : '보냈습니다. Claude가 다음 단계에서 읽습니다.',
-      })
-    } catch (e) {
-      if (!isStepUpCancelled(e)) setNote({ kind: 'error', text: errorText(e, '메시지를 보내지 못했습니다.') })
-    } finally {
-      setBusy(false)
-      area.current?.focus()
-    }
+    const body = text
+    setText('')
+    area.current?.focus()
+    // Step-up cancelled: nothing was sent, so the text comes back (unless something new was typed).
+    if ((await sendMessage(body)) === 'cancelled') setText((cur) => cur || body)
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -91,10 +77,7 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
             ref={area}
             rows={1}
             value={text}
-            onChange={(e) => {
-              setText(e.target.value)
-              if (note?.kind === 'ok') setNote(null)
-            }}
+            onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder="Claude에게 메시지"
             enterKeyHint="enter"
@@ -108,17 +91,11 @@ export function Composer({ sessionId, blocked }: { sessionId: string; blocked?: 
             data-testid="composer-send"
             className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg transition-opacity disabled:opacity-40"
           >
-            {busy ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent-fg/40 border-t-accent-fg" /> : <SendIcon size={20} />}
+            <SendIcon size={20} />
           </button>
         </div>
         <div className="flex min-h-5 items-center gap-2 px-1 pt-1 text-[12px]">
-          {note ? (
-            <span role={note.kind === 'error' ? 'alert' : 'status'} className={cx('min-w-0 truncate', note.kind === 'error' ? 'text-fail' : 'text-ok')}>
-              {note.text}
-            </span>
-          ) : (
-            isDesktop && <span className="text-faint">⌘/Ctrl + Enter로 보내기 · Enter는 줄바꿈</span>
-          )}
+          {isDesktop && <span className="text-faint">⌘/Ctrl + Enter로 보내기 · Enter는 줄바꿈</span>}
           {bytes > MAX_MESSAGE_BYTES * 0.8 && (
             <span className={cx('ml-auto shrink-0 font-mono tabular-nums', tooLong ? 'text-fail' : 'text-faint')}>
               {(bytes / 1024).toFixed(1)} / 16 KiB

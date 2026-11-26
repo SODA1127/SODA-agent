@@ -19,11 +19,13 @@ import {
   type Decision,
   type RepoProject,
   type RepoProjectList,
+  type SentCmuxMessage,
   type StepUpState,
+  CONSOLE_SENDER,
 } from '../types'
 
 type Body =
-  | { kind: 'message'; role: 'user' | 'assistant'; text: string }
+  | { kind: 'message'; role: 'user' | 'assistant'; text: string; via?: 'cmux'; from?: string; messageId?: string }
   | { kind: 'tool_call'; id: string; name: string; input: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
 
@@ -38,6 +40,11 @@ const u = (text: string, gap = 2): Line => ({ body: { kind: 'message', role: 'us
 const a = (text: string, delay = 1400): Line => ({ body: { kind: 'message', role: 'assistant', text }, delay })
 const call = (id: string, name: string, input: string, delay = 900): Line => ({ body: { kind: 'tool_call', id, name, input }, delay })
 const res = (id: string, text: string, ok = true, delay = 1100): Line => ({ body: { kind: 'tool_result', id, ok, text }, delay })
+/** A `cmux agent message` from another agent or the console, as the runner maps it. */
+const cm = (text: string, from: string, messageId: string): Line => ({
+  body: { kind: 'message', role: 'user', text, via: 'cmux', from, messageId },
+  gap: 3,
+})
 
 const HARNESS_TITLE = 'soda-agent 하네스 (block/buzz 참고)'
 
@@ -76,6 +83,7 @@ const HISTORY: Record<string, Line[]> = {
     res('toolu_w04', 'The file src/components/Card.tsx has been updated.'),
     call('toolu_w05', 'Bash', 'npm run build'),
     res('toolu_w05', 'vite v7.3.7 building for production...\n✓ 212 modules transformed.\n✓ built in 1.84s'),
+    cm('카드 테두리 색은 디자인 토큰 #272a30으로 맞춰 주세요.', 'design-review', '5d0c1e2f-7a8b-4c9d-8e0f-1a2b3c4d5e60'),
     a('고쳤습니다. 다크 모드 테두리 대비를 올리고, 타입 오류도 함께 정리했습니다.'),
   ],
   [MOCK_CMUX_IDS.api]: [
@@ -139,9 +147,21 @@ export interface MockCmuxOptions {
   askTimeoutMs?: number
   /** Seed a console-created session that waits for Claude Code's folder trust prompt. */
   trust?: boolean
+  /** The next this many sends fail with `cmux_failed` (to show "전송 실패" and retry). */
+  sendFailures?: number
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
+
+/** A random UUID (crypto.randomUUID needs a secure context; the e2e preview is plain http). */
+function mockUuid(): string {
+  const b = new Uint8Array(16)
+  crypto.getRandomValues(b)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
 const MOCK_HOME = '/Users/me'
 
 /** Synthetic cmux sidebar rows (made-up content) for the workspaces mirror. */
@@ -260,6 +280,7 @@ export class MockCmux {
   private readonly asks = new Map<string, { ask: CmuxAsk; timer: ReturnType<typeof setTimeout> }>()
   private readonly live = new Set<{ cb: (m: CmuxLiveMessage) => void; open: boolean; closed: boolean; onStatus?: StatusCallback }>()
   private replyCursor = 0
+  private sendFailures: number
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
   private readonly workspaces: MockWorkspace[] = WORKSPACES.map((w) => ({ ...w }))
@@ -268,6 +289,7 @@ export class MockCmux {
     this.opts = opts
     this.runnerOnline = opts.runnerOnline ?? true
     this.remoteDisabled = opts.remoteDisabled ?? false
+    this.sendFailures = opts.sendFailures ?? 0
     if (opts.stepUpActive) this.stepUpUntil = opts.now() + STEPUP_MS
     const now = opts.now()
     // [id, cwd, minutes ago, alive, status, workspace title, workspace ref]
@@ -481,7 +503,7 @@ export class MockCmux {
     }
   }
 
-  async sendMessage(sessionId: string, text: string): Promise<{ state?: string }> {
+  async sendMessage(sessionId: string, text: string): Promise<SentCmuxMessage> {
     await this.wait()
     this.guardWrite()
     const rec = this.records.get(sessionId)
@@ -489,18 +511,26 @@ export class MockCmux {
     if (!rec.session.pidExists) throw new ApiError(409, 'session_ended', 'session_ended')
     if (!text.trim()) throw new ApiError(400, 'bad_input', 'bad_input')
     if (new TextEncoder().encode(text).byteLength > MAX_MESSAGE_BYTES) throw new ApiError(413, 'too_large', 'too_large')
-    // cmux answers "queued" while Claude is busy (it reads the message at its next step).
+    if (this.sendFailures > 0) {
+      this.sendFailures -= 1
+      throw new ApiError(502, 'cmux_failed', 'cmux_failed')
+    }
+    // cmux answers "queued" while Claude is busy: it reads the message at its next step, later.
     const state = rec.session.status === 'running' ? 'queued' : 'delivered'
-    // cmux delivers it through the agent's hooks; the transcript then shows it as a user turn.
-    this.later(() => {
-      this.push(rec, { body: { kind: 'message', role: 'user', text }, gap: 1 })
-      rec.session.status = 'running'
-      this.later(() => {
-        this.push(rec, { body: { kind: 'message', role: 'assistant', text: REMOTE_REPLIES[this.replyCursor++ % REMOTE_REPLIES.length] } })
-        rec.session.status = 'idle'
-      }, 1400 / this.opts.speed)
-    }, 300 / this.opts.speed)
-    return { state }
+    const messageId = mockUuid()
+    // cmux delivers it through the agent's hooks; the transcript then shows it as a cmux user turn.
+    this.later(
+      () => {
+        this.push(rec, { body: { kind: 'message', role: 'user', text, via: 'cmux', from: CONSOLE_SENDER, messageId }, gap: 3 })
+        rec.session.status = 'running'
+        this.later(() => {
+          this.push(rec, { body: { kind: 'message', role: 'assistant', text: REMOTE_REPLIES[this.replyCursor++ % REMOTE_REPLIES.length] } })
+          rec.session.status = 'idle'
+        }, 1400 / this.opts.speed)
+      },
+      (state === 'queued' ? 2400 : 600) / this.opts.speed,
+    )
+    return { state, messageId }
   }
 
   async decide(askId: string, decision: Decision): Promise<void> {

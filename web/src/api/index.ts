@@ -57,7 +57,8 @@ const kindOf = (v: string | null | undefined): Kind | undefined => (v === 'mock'
  * Sprint screens: `VITE_API` (default `mock`). cmux screens: `VITE_CMUX_API`
  * (deploy builds default to `http`, dev and e2e builds to `mock`).
  * URL overrides: `?mock=1` (everything mock), `?cmux=mock|http`, `?speed=4`, `?runner=offline` (mock runner),
- * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled).
+ * `?trust=1` (a mock session waiting for folder trust), `?stepup=1` (mock step-up already done), `?ask=1` (mock cmux permission ask on load), `?remote=off` (mock remote.disabled),
+ * `?sendfail=1` (the next mock cmux send fails).
  */
 export function createApi(search = typeof window === 'undefined' ? '' : window.location.search): ConsoleApi {
   const params = new URLSearchParams(search)
@@ -74,6 +75,7 @@ export function createApi(search = typeof window === 'undefined' ? '' : window.l
         cmuxAsk: params.get('ask') === '1',
         remoteDisabled: params.get('remote') === 'off',
         cmuxTrust: params.get('trust') === '1',
+        cmuxSendFailures: Number(params.get('sendfail') ?? '0') || 0,
       })
     : undefined
   const http = sprintKind === 'http' || cmuxKind === 'http' ? new HttpApi() : undefined
