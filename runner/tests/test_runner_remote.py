@@ -309,6 +309,7 @@ def test_send_message(tmp_path, root):
     assert ok and data == {"sessionId": SID}  # fake output is not JSON: no state
     (call,) = fake.calls
     assert call["stdin"] == NASTY.encode() and NASTY not in call["argv"]
+    assert "--json" in call["argv"]
     assert run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID[:-1] + "2", "text": "x"}))[2] == "session_ended"
     assert run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID[:-1] + "9", "text": "x"}))[2] == "unknown_session"
     assert run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID, "text": "x" * 17000}))[2] == "too_large"
@@ -389,4 +390,17 @@ def test_scan_projects_on_real_repos(root):
     assert item["dirty"] is False  # untracked files do not count
     assert item["sessions"] == [SID]
 
+
+def test_send_message_returns_cmux_id_and_state_and_audits_only_the_id(tmp_path, root):
+    mid = "0b1c2d3e-1111-4222-8333-444455556666"
+    sessions = [{"id": SID, "surface": "ECC81115-D2A2-4299-92B9-0389ADC5FF08", "pidExists": True}]
+    out = json.dumps({"id": mid, "state": "queued", "body": "비밀 본문 text"})
+    ctl, _, cfg = make_control(tmp_path, root, sessions, results={"agent": (0, out, "")})
+    ok, data, _ = run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID, "text": "비밀 본문 text"}))
+    assert ok and data == {"sessionId": SID, "messageId": mid, "state": "queued"}
+    audit = cfg.audit_log.read_text()
+    assert mid in audit and "비밀" not in audit and "text" not in audit.replace('"', " ").split()
+    failed = json.dumps({"id": mid, "state": "failed"})
+    ctl, _, _ = make_control(tmp_path, root, sessions, results={"agent": (0, failed, "")})
+    assert run(ctl.execute({"type": "send_message", "reqId": "r" * 8, "sessionId": SID, "text": "x"}))[2] == "cmux_failed"
 

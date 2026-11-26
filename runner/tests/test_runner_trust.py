@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from sodarun.control import parse_message_state
+from sodarun.control import parse_message_result
 from sodarun.remote import RemoteError
 from sodarun.trust import (
     close_workspace_argv, list_surfaces_argv, parse_single_terminal_surface, parse_trust_screen, path_matches,
@@ -105,9 +105,25 @@ def test_single_terminal_surface():
             parse_single_terminal_surface(json.dumps(bad))
 
 
-def test_message_state():
-    assert parse_message_state('{"state": "queued", "body": "x"}') == "queued"
-    assert parse_message_state("OK") == ""
+def test_message_result_from_cmux_json():
+    mid = "6cfcbbe0-dced-4e3a-9ab3-486f5d77e20e"
+    # Shape of `cmux agent message --json`: the stored message plus recipient fields.
+    out = json.dumps({"id": mid, "state": "queued", "body": "secret text", "sender_name": "SODA 콘솔",
+                      "recipient_workspace_title": "w", "recipient_surface_ref": "surface:4", "recipient_has_agent": True})
+    assert parse_message_result(out) == {"messageId": mid, "state": "queued"}
+    assert parse_message_result(json.dumps({"message": {"id": "msg-1", "state": "delivered"}})) == {
+        "messageId": "msg-1", "state": "delivered"}
+    # Odd values are dropped, not passed on.
+    assert parse_message_result(json.dumps({"id": "../x y", "state": "weird"})) == {}
+    assert parse_message_result(json.dumps({"id": 5, "state": ["queued"]})) == {}
+    assert parse_message_result("[1, 2]") == {}
+
+
+def test_message_result_fallback_without_json():
+    mid = "f6225366-48d0-4b5c-b62f-489041191c1b"
+    assert parse_message_result(f"Queued message {mid} for w (surface:4).\n") == {"messageId": mid}
+    assert parse_message_result("OK") == {}
+    assert parse_message_result("") == {}
 
 
 # ---- trust_folder / close_session -----------------------------------------------------------

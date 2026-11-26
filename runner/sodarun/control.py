@@ -215,7 +215,7 @@ class RemoteControl:
             log.exception("command %s failed", t)
             self.audit.write(t, str(target), "error", detail=type(e).__name__)
             return False, None, "runner_error"
-        self.audit.write(t, str(target), "ok", detail=_summary(msg))
+        self.audit.write(t, str(target), "ok", detail=_summary(msg, data))
         return True, data, None
 
     # ---- commands ----------------------------------------------------------------
@@ -232,10 +232,10 @@ class RemoteControl:
         if code != 0:
             log.warning("cmux agent message exited %s: %s", code, err.strip()[:200])
             raise RemoteError("cmux_failed", "cmux could not deliver the message")
-        state = parse_message_state(out)
-        if state == "failed":
+        result = parse_message_result(out)
+        if result.get("state") == "failed":
             raise RemoteError("cmux_failed", "cmux could not deliver the message")
-        return {"sessionId": session_id, **({"state": state} if state else {})}
+        return {"sessionId": session_id, **result}
 
     # ---- folder trust ------------------------------------------------------------
 
@@ -366,22 +366,46 @@ class RemoteControl:
         return {"sessionId": session_id, "cwd": str(cwd), "title": title, **({"workspaceRef": ref} if ref else {})}
 
 
-def parse_message_state(text: str) -> str:
-    """``state`` from ``cmux agent message --json`` (delivered, queued, failed…), or ""."""
+_MESSAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_MESSAGE_STATES = ("queued", "delivered", "read", "failed")
+
+
+def parse_message_result(text: str) -> dict[str, str]:
+    """``{messageId, state}`` from ``cmux agent message --json`` (the stored message), as far as known.
+
+    The JSON also holds the body; only the id and state are kept. When the output is not JSON
+    (an older cmux, a changed format), the first UUID in the plain "Queued message <id> …" line
+    is used and the state is left out.
+    """
     try:
         v = json.loads(text)
     except ValueError:
-        return ""
-    st = v.get("state") if isinstance(v, dict) else None
-    return st[:32] if isinstance(st, str) else ""
+        v = None
+    out: dict[str, str] = {}
+    if isinstance(v, dict):
+        msg = v.get("message") if isinstance(v.get("message"), dict) else v
+        mid = msg.get("id") if isinstance(msg.get("id"), str) else msg.get("message_id")
+        if isinstance(mid, str) and _MESSAGE_ID.match(mid):
+            out["messageId"] = mid
+        st = msg.get("state")
+        if isinstance(st, str) and st in _MESSAGE_STATES:
+            out["state"] = st
+        return out
+    m = _UUID.search(text or "")
+    if m:
+        out["messageId"] = m.group(0)
+    return out
 
 
-def _summary(msg: dict[str, Any]) -> str:
+def _summary(msg: dict[str, Any], data: dict[str, Any] | None = None) -> str:
+    """Audit detail. Never the message text: its size and cmux message id only."""
     t = msg["type"]
     if t in ("trust_folder", "close_session"):
         return t
     if t == "send_message":
-        return f"{len(str(msg.get('text', '')).encode())} bytes"
+        mid = (data or {}).get("messageId")
+        return f"{len(str(msg.get('text', '')).encode())} bytes" + (f" id={mid}" if mid else "")
     if t == "create_project":
         return f"initPrompt={'yes' if msg.get('initPrompt') else 'no'}"
     return f"name={msg.get('name') or ''} prompt={len(str(msg.get('prompt', '')).encode())} bytes"
