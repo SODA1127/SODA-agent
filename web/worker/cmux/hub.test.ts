@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBuffer } from './buffer'
 import { bufferCovers, parseSince, planJoin, planLeave, planResubscribe, runnerOnline } from './hubLogic'
-import { eventFrames, MAX_FRAME_BYTES, parseRunnerMessage, type CmuxEvent } from './protocol'
+import { eventFrames, MAX_FRAME_BYTES, parseConsoleCommand, parseRunnerMessage, STREAM_ID_RE, type CmuxEvent } from './protocol'
 import { commandStatus, RunnerHub, type HubState } from './RunnerHub'
 
 const SID = '30e0516d-0000-4000-8000-000000000001'
@@ -105,6 +105,34 @@ describe('ref-count plans', () => {
 })
 
 describe('protocol', () => {
+  it('subagent sub-session ids: only `<session>.agent.<hex>`, and only for reading', () => {
+    const SUB = `${SID}.agent.a0123456789abcdef`
+    expect(STREAM_ID_RE.test(SID)).toBe(true)
+    expect(STREAM_ID_RE.test(SUB)).toBe(true)
+    for (const bad of [`${SID}.agent.`, `${SID}.agent.XYZ0123456`, `${SID}.agent.../x`, `${SID}:agent:a0123456789abcdef`, `${SID}.agent.a01234567/x`, `${SID}.agent.abc`, `../${SID}`]) {
+      expect(STREAM_ID_RE.test(bad), bad).toBe(false)
+    }
+    const t = parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SUB, cursor: 1, events: [msg(1)] }))
+    expect(t).toMatchObject({ type: 'transcript', sessionId: SUB })
+    expect(parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: `${SID}.agent.../x`, cursor: 1, events: [] }))).toBeNull()
+    expect(parseRunnerMessage(JSON.stringify({ type: 'unavailable', sessionId: SUB, reason: 'no_transcript' }))).toMatchObject({ sessionId: SUB })
+    expect(parseRunnerMessage(JSON.stringify({ type: 'catalog', sessionId: SUB, items: [] }))).toBeNull() // no `/` menu
+    // Writes never take a sub-session id.
+    expect(parseConsoleCommand('send_message', { sessionId: SUB, text: 'hi' })).toEqual({ error: 'bad_session_id' })
+    expect(parseConsoleCommand('close_session', { sessionId: SUB })).toEqual({ error: 'bad_session_id' })
+  })
+
+  it('keeps a valid agentId on Agent results and tasks, drops a bad one', () => {
+    const parse = (ev: Record<string, unknown>) =>
+      (parseRunnerMessage(JSON.stringify({ type: 'transcript', sessionId: SID, cursor: 1, events: [ev] })) as { events: Record<string, unknown>[] }).events[0]
+    const res = { seq: 1, sub: 0, kind: 'tool_result', id: 'toolu_1', ok: true, text: 'r' }
+    expect(parse({ ...res, agentId: 'a0123456789abcdef' })).toMatchObject({ agentId: 'a0123456789abcdef' })
+    expect(parse({ ...res, agentId: '../etc' })).not.toHaveProperty('agentId')
+    const snap = (agentId: string) => parse({ seq: 1, sub: 1000, kind: 'tasks', items: [{ ...TASK, agentId }] }).items as Record<string, unknown>[]
+    expect(snap('a0123456789abcdef')[0].agentId).toBe('a0123456789abcdef')
+    expect(snap('A B')[0]).not.toHaveProperty('agentId')
+  })
+
   it('keeps the cmux fields of a sent message and drops bad ids', () => {
     const mid = '0b1c2d3e-1111-4222-8333-444455556666'
     const ev = (extra: Record<string, unknown>) =>
@@ -528,6 +556,19 @@ describe('RunnerHub', () => {
     expect(keys).not.toContain(`catalog:${ids[0]}`)
     expect(keys).not.toContain(`catalog:${ids[1]}`)
     expect(state.stored.get('catalogOrder')).toEqual(ids.slice(2))
+  })
+
+  it('a sub-session stream: rejected when malformed, no `/` menu requests to the runner', async () => {
+    const runner = await connectRunner()
+    const bad = await hub.fetch(new Request(`https://hub/stream?session=${SID}.agent.../x`, { headers: { upgrade: 'websocket' } }))
+    expect(bad.status).toBe(400)
+    const SUB = `${SID}.agent.a0123456789abcdef`
+    const v = view(SUB)
+    expect(runner.messages().at(-1)).toEqual({ type: 'subscribe', sessionId: SUB })
+    await hub.webSocketMessage(asWs(v), JSON.stringify({ type: 'catalog_request' }))
+    expect(runner.messages().at(-1)).toEqual({ type: 'subscribe', sessionId: SUB })
+    await hub.webSocketMessage(asWs(runner), JSON.stringify({ type: 'transcript', sessionId: SUB, events: [msg(1)], cursor: 1, backlog: true }))
+    expect(v.messages().at(-1)).toEqual({ type: 'events', events: [msg(1)] })
   })
 
   it('catalog_request: stored menu at once, a fresh one from the runner, once per 10 s per socket', async () => {
