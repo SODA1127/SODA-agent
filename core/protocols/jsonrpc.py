@@ -11,7 +11,13 @@ strings, so a frame never contains a raw newline.
   or late ids are dropped), passes notifications on;
 - one writer thread fed by a queue: the only code that writes to the output
   stream, so frames never interleave;
-- an inbound frame cap (default 4 MiB): a longer line closes the connection.
+- an inbound frame cap (default 4 MiB): a longer line closes the connection;
+- an outbound queue cap (:data:`MAX_OUTBOUND_FRAMES`): when the other side
+  stops reading and the queue fills, the connection is closed;
+- a frame that the parser cannot handle (bad JSON, or nesting so deep that
+  ``json.loads`` raises ``RecursionError``) gets a ``-32700`` parse error
+  with id ``null`` and the connection stays open. Any other reader error
+  closes the connection; ``on_close`` always runs.
 
 Request handlers run on the reader thread. A handler that takes long (a
 prompt turn) returns :data:`DEFER` and answers later with
@@ -32,6 +38,7 @@ from typing import Any, BinaryIO
 logger = logging.getLogger(__name__)
 
 MAX_FRAME_BYTES = 4 * 1024 * 1024
+MAX_OUTBOUND_FRAMES = 1000
 CANCEL_POLL_S = 0.05
 
 PARSE_ERROR = -32700
@@ -81,6 +88,11 @@ class _Defer:
 
 DEFER: Any = _Defer()
 """Returned by a request handler that will answer later with ``Peer.respond``."""
+
+
+def _valid_id(value: Any) -> bool:
+    """A string or integer id. ``bool`` is refused (``True == 1`` in Python)."""
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
 def encode(msg: dict) -> bytes:
@@ -147,7 +159,7 @@ class Peer:
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
         self._pending: dict[Any, _Slot] = {}
-        self._out: queue.Queue[bytes | None] = queue.Queue()
+        self._out: queue.Queue[bytes | None] = queue.Queue(maxsize=MAX_OUTBOUND_FRAMES)
         self._reader = threading.Thread(target=self._read_loop, name=f"{name}-reader", daemon=True)
         self._writer = threading.Thread(target=self._write_loop, name=f"{name}-writer", daemon=True)
         self._closed_event = threading.Event()
@@ -182,7 +194,18 @@ class Peer:
         for slot in pending.values():
             slot.error = ConnectionClosed(reason)
             slot.event.set()
-        self._out.put(None)
+        try:
+            self._out.put_nowait(None)
+        except queue.Full:  # the other side stopped reading: drop what is queued
+            while True:
+                try:
+                    self._out.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                self._out.put_nowait(None)
+            except queue.Full:
+                pass
         self._closed_event.set()
         logger.debug("[%s] connection closed: %s", self.name, reason)
         if self.on_close is not None:
@@ -201,7 +224,13 @@ class Peer:
         except (TypeError, ValueError) as e:
             logger.error("[%s] could not encode %s: %s", self.name, msg.get("method") or "response", e)
             return False
-        self._out.put(data)
+        try:
+            self._out.put_nowait(data)
+        except queue.Full:
+            logger.error("[%s] outbound queue full (%d frames): closing the connection",
+                         self.name, MAX_OUTBOUND_FRAMES)
+            self._shutdown(f"outbound queue full ({MAX_OUTBOUND_FRAMES} frames)")
+            return False
         return True
 
     def respond(self, req_id: Any, result: Any) -> bool:
@@ -281,25 +310,38 @@ class Peer:
                 pass
 
     def _read_loop(self) -> None:
+        reason = "reader stopped"
+        try:
+            reason = self._read_frames()
+        except BaseException as e:  # noqa: BLE001 — never die silently
+            logger.exception("[%s] reader failed", self.name)
+            reason = f"reader failed: {type(e).__name__}: {e}"
+        finally:
+            self._shutdown(reason)
+
+    def _read_frames(self) -> str:
+        """Read until EOF or a fatal error; returns the close reason."""
         while True:
             try:
                 frame = read_frame(self.rfile, self.max_frame_bytes)
             except FrameTooLarge as e:
                 logger.error("[%s] %s: closing the connection", self.name, e)
-                self._shutdown(str(e))
-                return
+                return str(e)
             except (OSError, ValueError) as e:
-                self._shutdown(f"read failed: {e}")
-                return
+                return f"read failed: {e}"
             if frame is None:
-                self._shutdown("eof")
-                return
+                return "eof"
             if not frame.strip():
                 continue
             try:
                 msg = json.loads(frame)
-            except (ValueError, UnicodeDecodeError) as e:
-                self.respond_error(None, JsonRpcError(PARSE_ERROR, f"parse error: {e}"))
+            except (ValueError, UnicodeDecodeError, RecursionError) as e:
+                # RecursionError: nesting deeper than the parser's stack
+                detail = "nesting too deep" if isinstance(e, RecursionError) else str(e)[:200]
+                self.respond_error(None, JsonRpcError(PARSE_ERROR, f"parse error: {detail}"))
+                continue
+            except Exception as e:  # noqa: BLE001 — any parser failure is a parse error
+                self.respond_error(None, JsonRpcError(PARSE_ERROR, f"parse error: {type(e).__name__}"))
                 continue
             try:
                 self._dispatch(msg)
@@ -316,8 +358,7 @@ class Peer:
                 self._notification(method, msg.get("params"))
                 return
             req_id = msg["id"]
-            valid_id = req_id is None or (isinstance(req_id, (str, int)) and not isinstance(req_id, bool))
-            if not valid_id:
+            if not (req_id is None or _valid_id(req_id)):
                 self.respond_error(None, JsonRpcError(INVALID_REQUEST, "id must be a string or a number"))
                 return
             self._request(Incoming(req_id, method, msg.get("params")))
@@ -325,7 +366,7 @@ class Peer:
         if "id" in msg and ("result" in msg or "error" in msg):
             self._response(msg)
             return
-        self.respond_error(msg.get("id") if isinstance(msg.get("id"), (str, int)) else None,
+        self.respond_error(msg.get("id") if _valid_id(msg.get("id")) else None,
                            JsonRpcError(INVALID_REQUEST, "not a request, notification or response"))
 
     def _request(self, req: Incoming) -> None:
@@ -355,7 +396,8 @@ class Peer:
     def _response(self, msg: dict) -> None:
         req_id = msg["id"]
         with self._lock:
-            slot = self._pending.pop(req_id, None) if isinstance(req_id, (str, int)) else None
+            # bool is an int in Python: id true must not match pending id 1
+            slot = self._pending.pop(req_id, None) if _valid_id(req_id) else None
         if slot is None:
             logger.debug("[%s] dropping answer for unknown or late id %r", self.name, req_id)
             return

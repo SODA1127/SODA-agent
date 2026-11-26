@@ -232,3 +232,109 @@ def test_peer_close_fails_pending_requests():
         assert isinstance(out.get("err"), ConnectionClosed)
     finally:
         _close(a, b)
+
+
+# ── C3: a frame that breaks the parser must not kill the reader ──────────
+
+def _readline(f, timeout: float = 3.0) -> bytes:
+    import select
+
+    ready, _, _ = select.select([f], [], [], timeout)
+    assert ready, "no answer: the reader thread is dead"
+    return f.readline()
+
+
+def test_deep_nesting_is_a_parse_error_and_the_reader_lives():
+    ab, ba = Pipe(), Pipe()
+    closed = []
+    b = Peer(ab.r, ba.w, on_request=lambda req: {"ok": 1}, name="b", on_close=closed.append)
+    b.start()
+    try:
+        ab.w.write(b"[" * 200_000 + b"\n")
+        msg = json.loads(_readline(ba.r))
+        assert msg["error"]["code"] == PARSE_ERROR and msg["id"] is None
+        ab.w.write(b'{"jsonrpc":"2.0","id":5,"method":"ping"}\n')
+        assert json.loads(_readline(ba.r)) == {"jsonrpc": "2.0", "id": 5, "result": {"ok": 1}}
+        ab.w.close()
+        assert b.wait_closed(2) and closed == ["eof"]
+    finally:
+        b.close()
+
+
+class _BrokenStream:
+    def readline(self, size: int = -1) -> bytes:
+        raise RuntimeError("boom")
+
+
+def test_unexpected_reader_error_still_closes():
+    closed = threading.Event()
+    out = Pipe()
+    b = Peer(_BrokenStream(), out.w, name="b", on_close=lambda reason: closed.set())
+    b.start()
+    assert closed.wait(2)
+    assert b.closed and "boom" in b.close_reason
+
+
+def test_bool_id_does_not_match_a_pending_request():
+    ab, ba = Pipe(), Pipe()
+    a = Peer(ba.r, ab.w, name="a")
+    a.start()
+    try:
+        out = {}
+
+        def call():
+            try:
+                out["result"] = a.request("x", timeout=1)
+            except RequestTimeout as e:
+                out["err"] = e
+
+        t = threading.Thread(target=call)
+        t.start()
+        json.loads(ab.r.readline())  # the request, id 1
+        ba.w.write(b'{"jsonrpc":"2.0","id":true,"result":"forged"}\n')
+        t.join(3)
+        assert "result" not in out and isinstance(out.get("err"), RequestTimeout)
+    finally:
+        a.close()
+
+
+class _StuckWriter:
+    """A sink whose write blocks until released: the other side stopped reading."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+
+    def write(self, data: bytes) -> int:
+        self.release.wait(10)
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_outbound_queue_is_capped():
+    from core.protocols.jsonrpc import MAX_OUTBOUND_FRAMES
+
+    assert MAX_OUTBOUND_FRAMES == 1000
+    src = Pipe()
+    sink = _StuckWriter()
+    closed = threading.Event()
+    p = Peer(src.r, sink, name="p", on_close=lambda reason: closed.set())
+    p.start()
+    try:
+        sent = 0
+        for _ in range(MAX_OUTBOUND_FRAMES + 50):
+            if not p.notify("n", {"x": 1}):
+                break
+            sent += 1
+        assert closed.wait(2)
+        assert p.closed and "queue" in p.close_reason
+        assert sent <= MAX_OUTBOUND_FRAMES + 1
+        assert not p.notify("n")
+    finally:
+        sink.release.set()
+        src.w.close()
+        p.close()

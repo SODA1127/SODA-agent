@@ -100,7 +100,7 @@ soda-agent/
 - 상한: 서버 16, 도구 128, 설명 1 KiB, 스키마 4 KiB, 프레임 4 MiB. 타임아웃·연결 끊김 → dead 표시, 다음 호출 때 지수 backoff로 재시작(최대 3회).
 
 ### soda-acp / soda-mcp (`core/protocols/`, `bin/`)
-- 둘 다 stdio JSON-RPC 2.0, 한 줄에 프레임 하나. **stdout에는 프로토콜 프레임만** — 쓰는 곳은 writer 스레드 하나, 로그는 stderr, `sys.stdout`은 stderr로 돌려 둔다. 들어오는 프레임 4 MiB 초과 → 연결 종료(exit 1).
+- 둘 다 stdio JSON-RPC 2.0, 한 줄에 프레임 하나. **stdout에는 프로토콜 프레임만** — 쓰는 곳은 writer 스레드 하나, 로그는 stderr, `sys.stdout`은 stderr로 돌려 둔다. 들어오는 프레임 4 MiB 초과 → 연결 종료(exit 1). 파서가 못 읽는 프레임(잘못된 JSON, `RecursionError`가 나는 깊은 중첩) → `-32700`(id null) 응답 후 계속 동작. 그 밖의 reader 오류 → 연결 종료(`on_close`는 항상 호출). 보낼 큐가 1000 프레임으로 차면(상대가 안 읽음) 연결 종료. bool id는 id로 보지 않는다.
 - MCP·ACP 부분집합은 손으로 구현했다(`jsonrpc.py`). `mcp` SDK 2.x는 1.x와 API가 다르고 프로세스 생성을 직접 쥐어서 그룹 kill·env 화이트리스트를 못 건다. SDK는 상호운용 테스트에만 쓴다(없으면 skip).
 - soda-mcp: cwd = 실행 디렉토리, `SODA_PROFILE`(기본 workspace-write), 무인(ASK=DENY), sandbox 기본 켬(`SODA_SANDBOX=0`은 full에서만). read-only면 read-only 도구만 목록에 낸다.
 - soda-acp: `initialize`, `session/new{cwd, mcpServers}`(cwd는 존재하는 절대경로 디렉토리), `session/prompt`, `session/cancel`(알림) → `session/update`(`agent_message_chunk`, `tool_call`, `tool_call_update`), ASK → `session/request_permission`(allow_once/reject_once, 120초 무응답·취소·오류 = DENY). stopReason: `end_turn | max_turn_requests | max_tokens | cancelled`, 루프 오류는 JSON-RPC 오류. 세션 = 그 cwd에서 도는 ToolLoopAgent(worktree·planner·judge 없음, 대화는 세션 안에서 이어짐), 세션당 prompt 1개. 보내는 페이로드는 `redact_args` + 길이 절단.

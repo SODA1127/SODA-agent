@@ -181,3 +181,17 @@ def test_official_sdk_client_interop(ws):
         is_error = out.isError  # mcp 1.x
     assert is_error is False
     assert "hi there" in out.content[0].text
+
+
+def test_deep_nesting_answers_parse_error_and_stays_alive(ws):
+    """Chosen behaviour: -32700 with id null, and the server keeps serving."""
+    c = _client(ws)
+    try:
+        _init(c)
+        c.send_raw(b"[" * 200_000 + b"\n")
+        msg = c.recv(timeout=10)
+        assert msg["error"]["code"] == -32700 and msg["id"] is None
+        assert c.request("ping", {}, timeout=10)["result"] == {}
+        assert c.close() == 0
+    finally:
+        c.close()
