@@ -522,3 +522,23 @@ def test_seal_tool_pairs_fills_gaps_in_place():
     assert_paired(sealed)
     assert [m.tool_call_id for m in sealed if m.role == "tool"] == ["a", "b", "c"]
     assert sealed[4] == Message("tool", INTERRUPTED_TEXT, tool_call_id="b", ok=False)
+
+
+def test_run_with_history_continues_a_conversation(tmp_path: Path):
+    """ACP sessions pass the previous turns; the new task comes after them."""
+    history = [Message("user", "first"), Message("assistant", "answer one")]
+    provider = ScriptedProvider([Completion("answer two", [], "stop")])
+    agent = ToolLoopAgent(provider, default_registry(), ToolContext(cwd=tmp_path))
+    res = agent.run("second", "sys", history=history)
+    sent = provider.calls[0]
+    assert [(m.role, m.text) for m in sent] == [("system", "sys"), ("user", "first"),
+                                               ("assistant", "answer one"), ("user", "second")]
+    assert [(m.role, m.text) for m in res.transcript][-2:] == [("user", "second"), ("assistant", "answer two")]
+
+
+def test_run_with_history_seals_unpaired_calls(tmp_path: Path):
+    history = [Message("user", "u"), Message("assistant", "", [ToolCall("x1", "echo", {})])]
+    provider = ScriptedProvider([Completion("ok", [], "stop")])
+    ToolLoopAgent(provider, default_registry(), ToolContext(cwd=tmp_path)).run("next", "sys", history=history)
+    roles = [m.role for m in provider.calls[0]]
+    assert roles == ["system", "user", "assistant", "tool", "user"]

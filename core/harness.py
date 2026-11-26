@@ -19,7 +19,7 @@ from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
 from core.feedback import FeedbackLoop
 from core.journal import Journal
-from core.agents.events import AgentEvent
+from core.agents.events import EVENT_TEXT_MAX_CHARS, AgentEvent, compact as _compact  # noqa: F401
 from core.agents.tool_loop import LoopResult
 from core.sensors import RealSensorReport, resolve_verify_commands, run_real_sensors
 from core.tools.permission import PermissionGate, redact_args, redact_secrets
@@ -31,8 +31,6 @@ logger = logging.getLogger(__name__)
 # 프로젝트 루트: SkillManager와 동일한 기준(core/ 의 상위 디렉토리)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# Harness events go to the web console / ACP: keep each one small.
-EVENT_TEXT_MAX_CHARS = 2000
 RETRY_SUMMARY_MAX_CHARS = 2000
 
 HarnessEvent = dict
@@ -46,22 +44,6 @@ HarnessEvent = dict
   data redacted and cut
 - ``{"type": "done", "state": done|failed, "stopReason", "branch", "attempts"}`` — always last
 """
-
-
-def _compact(value: Any, max_chars: int = EVENT_TEXT_MAX_CHARS) -> Any:
-    """JSON-safe copy with long strings cut in the middle."""
-    if isinstance(value, str):
-        if len(value) <= max_chars:
-            return value
-        half = max_chars // 2
-        return f"{value[:half]}\n[...{len(value) - max_chars} chars cut...]\n{value[-half:]}"
-    if isinstance(value, dict):
-        return {str(k): _compact(v, max_chars) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_compact(v, max_chars) for v in value]
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return _compact(str(value), max_chars)
 
 
 def effective_profile(config_profile: str, skill_profile: Any) -> str:

@@ -162,8 +162,13 @@ class ToolLoopAgent(BaseAgent):
 
     # ── public ───────────────────────────────────────────────────────────
 
-    def run(self, task: str, system_prompt: str) -> LoopResult:
-        state = RunState(task, system_prompt, [Message("system", system_prompt), Message("user", task)])
+    def run(self, task: str, system_prompt: str, *, history: list[Message] | None = None) -> LoopResult:
+        """``history``: earlier turns (no system message) placed between the
+        system prompt and ``task``, e.g. an ACP session's previous prompts.
+        Unpaired tool calls in it are sealed first."""
+        earlier = seal_tool_pairs([m for m in history or [] if m.role != "system"])
+        state = RunState(task, system_prompt,
+                         [Message("system", system_prompt), *earlier, Message("user", task)])
         try:
             stop, final_text, error = self._loop(state)
         except Exception as e:  # noqa: BLE001 — a bug here must not leave calls unpaired

@@ -29,6 +29,7 @@ soda-agent/
 │   ├── journal.py         ← 작업 일지
 │   ├── knowledge.py       ← KnowledgeRepository
 │   ├── workflow/          ← YAML 워크플로: expr.py(if·템플릿, eval 없음), schema.py, executor.py
+│   ├── protocols/         ← stdio 프로토콜: jsonrpc.py(프레임·Peer), mcp_server.py(soda-mcp), mcp_client.py(스킬 mcp_servers), acp_server.py(soda-acp)
 │   ├── skill_manifest.py  ← 스킬 config.yaml 스키마 (SkillManifest), extends 병합, 검증
 │   └── skill_manager.py   ← SkillManager + Skill (id = skills/ 아래 경로)
 ├── skills/                ← 도메인별 스킬 (SKILL.md + config.yaml)
@@ -38,6 +39,7 @@ soda-agent/
 │   ├── devops/
 │   ├── general/
 │   └── tools/
+├── bin/                   ← soda-mcp, soda-acp 실행 파일 (python3 -I)
 ├── workflows/             ← 워크플로 정의 (<id>.yaml). `cli.py workflow list|run <id>`
 ├── jobs/                  ← cron 잡 스크립트 (openclaw cron이 직접 호출; workflows/에 같은 잡이 있다)
 ├── tools/                 ← 실행 가능한 독립 스크립트
@@ -94,6 +96,13 @@ soda-agent/
 - 원격 도구는 read-only가 아니다: `read-only` → 서버를 띄우지 않음, `workspace-write` → ASK(무인이면 DENY), `full` → ALLOW. 스킬 `tools:` 목록은 내장 도구에만 적용된다.
 - MCP 서버는 sandbox 밖에서 돈다(사람이 설정한 명령). env는 `PATH HOME TERM LANG LC_ALL TMPDIR` + spec의 `env`만. API 키는 넘어가지 않는다.
 - 상한: 서버 16, 도구 128, 설명 1 KiB, 스키마 4 KiB, 프레임 4 MiB. 타임아웃·연결 끊김 → dead 표시, 다음 호출 때 지수 backoff로 재시작(최대 3회).
+
+### soda-acp / soda-mcp (`core/protocols/`, `bin/`)
+- 둘 다 stdio JSON-RPC 2.0, 한 줄에 프레임 하나. **stdout에는 프로토콜 프레임만** — 쓰는 곳은 writer 스레드 하나, 로그는 stderr, `sys.stdout`은 stderr로 돌려 둔다. 들어오는 프레임 4 MiB 초과 → 연결 종료(exit 1).
+- MCP·ACP 부분집합은 손으로 구현했다(`jsonrpc.py`). `mcp` SDK 2.x는 1.x와 API가 다르고 프로세스 생성을 직접 쥐어서 그룹 kill·env 화이트리스트를 못 건다. SDK는 상호운용 테스트에만 쓴다(없으면 skip).
+- soda-mcp: cwd = 실행 디렉토리, `SODA_PROFILE`(기본 workspace-write), 무인(ASK=DENY), sandbox 기본 켬(`SODA_SANDBOX=0`은 full에서만). read-only면 read-only 도구만 목록에 낸다.
+- soda-acp: `initialize`, `session/new{cwd, mcpServers}`(cwd는 존재하는 절대경로 디렉토리), `session/prompt`, `session/cancel`(알림) → `session/update`(`agent_message_chunk`, `tool_call`, `tool_call_update`), ASK → `session/request_permission`(allow_once/reject_once, 120초 무응답·취소·오류 = DENY). stopReason: `end_turn | max_turn_requests | max_tokens | cancelled`, 루프 오류는 JSON-RPC 오류. 세션 = 그 cwd에서 도는 ToolLoopAgent(worktree·planner·judge 없음, 대화는 세션 안에서 이어짐), 세션당 prompt 1개. 보내는 페이로드는 `redact_args` + 길이 절단.
+- 테스트 훅: `SODA_TEST_MODE=1` + `SODA_SCRIPTED_PROVIDER=<json>` → ScriptedProvider. `SODA_ACP_PERMISSION_TIMEOUT`로 대기 시간 조정.
 
 ### 출력 모드 (스킬 `output:`)
 - `diff` (쓰기 프로필 기본): 빈 diff면 실패, 통과하면 브랜치에 커밋.

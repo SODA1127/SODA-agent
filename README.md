@@ -73,6 +73,33 @@ Skills are isolated directories containing:
    (no network, writes only in the worktree and a per-sprint temp dir; `--no-sandbox` only with
    `--profile full`) → worktree isolation.
 
+6. **Editors and other agents (MCP / ACP)** — `core/protocols/`, stdio, logs on stderr:
+   - **soda-acp** — the tool loop as an [ACP](https://agentclientprotocol.com) agent. Zed
+     (`settings.json`):
+     ```json
+     "agent_servers": {
+       "SODA": {
+         "command": "/path/to/SODA-agent/bin/soda-acp",
+         "args": [],
+         "env": { "SODA_BACKEND": "lm_studio", "SODA_PROFILE": "workspace-write" }
+       }
+     }
+     ```
+     A session works directly in the project directory (no worktree, no planner/judge)
+     with the sandbox on. Tool calls that need approval show up as Zed permission
+     prompts (no answer in 120 s = deny).
+   - **soda-mcp** — the built-in tools (`shell`, `read_file`, `str_replace`, `rg`,
+     `tree`, `todo`) as an MCP server for the directory it starts in. Claude Code:
+     ```bash
+     claude mcp add soda -e SODA_PROFILE=workspace-write -- /path/to/SODA-agent/bin/soda-mcp
+     ```
+     Unattended: anything the gate would ask about is denied.
+   - Same as `python cli.py acp` / `python cli.py mcp`. Settings: `SODA_PROFILE`,
+     `SODA_SANDBOX=0` (only with `full`), `SODA_BACKEND`/`SODA_MODEL` (acp),
+     `SODA_AUDIT_LOG`, `SODA_LOG_LEVEL`.
+   - Skills can list `mcp_servers:`; repo sprints start them in the worktree and offer
+     their tools as `<server>__<tool>`.
+
 ## 🧪 Running Tests
 
 ```bash

@@ -37,6 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Protocol servers (stdio; see core/protocols/)
     subparsers.add_parser("mcp", help="Serve the built-in tools as an MCP server on stdio (same as bin/soda-mcp)")
+    subparsers.add_parser("acp", help="Run the tool loop as an ACP agent on stdio (same as bin/soda-acp)")
 
     # Run command
     run_parser = subparsers.add_parser("run", help="Run a task with a specific skill")
@@ -173,6 +174,10 @@ def main():
         if args.command == "mcp":
             from core.protocols.mcp_server import main as mcp_main
             sys.exit(mcp_main())
+
+        if args.command == "acp":
+            from core.protocols.acp_server import main as acp_main
+            sys.exit(acp_main())
 
         if args.command == "workflow":
             code = workflow_command(args)
