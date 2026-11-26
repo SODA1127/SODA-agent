@@ -30,7 +30,7 @@
 
 규칙:
 - shell은 `start_new_session=True`. 타임아웃·예외 시 `os.killpg(SIGKILL)`.
-- 자식 env는 화이트리스트(`PATH`, `HOME`, `LANG`, `TMPDIR`)만.
+- 자식 env는 화이트리스트(`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`)만.
 - 파일 도구는 작업 디렉토리 밖 접근 차단(심볼릭 링크 포함).
 - 도구는 예외를 던지지 않는다. 항상 `ToolResult(ok, text)`.
 
