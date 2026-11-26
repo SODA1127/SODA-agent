@@ -86,6 +86,11 @@ export interface ConsoleApi {
   createProject(input: CreateProjectInput): Promise<CreatedProject>
   createCmuxSession(input: CreateCmuxSessionInput): Promise<CreatedCmuxSession>
   /** `state` is cmux's delivery state (`delivered`, `queued` while Claude is busy…) when it reports one. */
+  /**
+   * Asks the open stream of `sessionId` for the lines before `beforeSeq` (≤ 200). The answer comes
+   * on that stream as `{type:'history', …}` frames. False when the stream is not open.
+   */
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean
   sendCmuxMessage(sessionId: string, text: string): Promise<SentCmuxMessage>
   /** Attachment upload: begin → chunks (base64, ≤ 512 KiB raw each, in order) → end, or abort. Writes. */
   beginAttachment(sessionId: string, meta: AttachmentBegin): Promise<void>

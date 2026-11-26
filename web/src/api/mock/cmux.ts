@@ -188,11 +188,27 @@ export interface MockCmuxOptions {
   sendFailures?: number
   /** The transcript line shows up before the send result (a race the console must handle). */
   eventFirst?: boolean
+  /** The home session gets a long transcript (about 1 300 lines) for paging back through history. */
+  longHistory?: boolean | 'sparse'
   /** The next this many uploads fail at their second chunk (or at the end) with `runner_error`. */
   attachFailures?: number
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
+const MOCK_BACKLOG_LINES = 200
+
+/** A long session for history paging: numbered turns with tool lines in between (most lines map to no bubble). */
+function longHistory(sparse = false): Line[] {
+  const out: Line[] = []
+  for (let i = 1; i <= 160; i++) {
+    // sparse: like a tool-heavy session, most of the last 200 lines map to no bubble.
+    out.push({ body: { kind: 'message', role: 'user', text: `${i}번째 요청: 회의 메모 ${i}장을 정리해 줘.` }, gap: sparse ? 60 : 3 })
+    out.push({ body: { kind: 'tool_call', id: `toolu_h${i}`, name: 'Read', input: `notes/meeting-${i}.md` }, gap: 1 })
+    out.push({ body: { kind: 'tool_result', id: `toolu_h${i}`, ok: true, text: `# 회의 ${i}\n- 결정 사항 ${i}` } })
+    out.push({ body: { kind: 'message', role: 'assistant', text: `${i}번 회의 메모를 정리했습니다. 결정 사항 1건, 할 일 2건입니다.` }, gap: 1 })
+  }
+  return out
+}
 
 /** A random UUID (crypto.randomUUID needs a secure context; the e2e preview is plain http). */
 function mockUuid(): string {
@@ -370,8 +386,9 @@ export class MockCmux {
         subs: new Set(),
       }
       this.records.set(id, rec)
-      let t = now - minsAgo * 60_000 - HISTORY[id].length * 20_000
-      for (const line of HISTORY[id]) this.append(rec, line, (t += 20_000))
+      const lines = id === MOCK_CMUX_IDS.home && opts.longHistory ? longHistory(opts.longHistory === 'sparse') : HISTORY[id]
+      let t = now - minsAgo * 60_000 - lines.length * 20_000
+      for (const line of lines) this.append(rec, line, (t += 20_000))
     }
     const seedWs: Record<string, string> = {
       [MOCK_CMUX_IDS.live]: MOCK_WS_IDS.harness,
@@ -777,13 +794,30 @@ export class MockCmux {
         return
       }
       rec.subs.add(sub)
-      const events = rec.events.filter((e) => e.seq > since)
+      // Like the runner: no `since` → the last 200 lines only; older ones come with history().
+      const from = since > 0 ? since : Math.max(0, rec.nextSeq - MOCK_BACKLOG_LINES)
+      const events = rec.events.filter((e) => e.seq > from)
       if (events.length) cb({ type: 'events', events: structuredClone(events) })
     }, this.opts.latency)
     return () => {
       sub.closed = true
       rec?.subs.delete(sub)
     }
+  }
+
+  /** An older page for one open stream (the runner's `history`): lines before `beforeSeq`. */
+  history(id: string, beforeSeq: number, limit: number, cb: (m: CmuxStreamMessage) => void): void {
+    const rec = this.records.get(id)
+    this.later(() => {
+      if (!rec) {
+        cb({ type: 'history', events: [], fromSeq: 1, toSeq: 0, hasMore: false, final: true, error: 'no_transcript' })
+        return
+      }
+      const last = Math.min(beforeSeq - 1, rec.nextSeq)
+      const first = Math.max(1, last - Math.min(limit, 200) + 1)
+      const events = rec.events.filter((e) => e.seq >= first && e.seq <= last)
+      cb({ type: 'history', events: structuredClone(events), fromSeq: first, toSeq: last, hasMore: first > 1, final: true })
+    }, Math.max(this.opts.latency, 350 / this.opts.speed))
   }
 
   /** Drops every open cmux stream for `ms`. */

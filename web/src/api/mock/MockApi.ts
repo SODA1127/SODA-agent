@@ -54,6 +54,8 @@ export interface MockApiOptions {
   cmuxSendFailures?: number
   /** The transcript line of a sent message arrives before the send result. */
   cmuxEventFirst?: boolean
+  /** The home cmux session gets a long transcript (history paging). */
+  cmuxLongHistory?: boolean | 'sparse'
   /** The next this many attachment uploads fail half way (`runner_error`). */
   cmuxAttachFailures?: number
 }
@@ -117,6 +119,7 @@ export class MockApi implements ConsoleApi {
       trust: opts.cmuxTrust,
       sendFailures: opts.cmuxSendFailures,
       eventFirst: opts.cmuxEventFirst,
+      longHistory: opts.cmuxLongHistory,
       attachFailures: opts.cmuxAttachFailures,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
@@ -254,8 +257,23 @@ export class MockApi implements ConsoleApi {
     return this.cmux.listWorkspaces()
   }
 
+  /** Open mock chat streams (history answers go to the newest one of a session). */
+  private readonly cmuxStreams = new Map<string, CmuxCallback>()
+
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
-    return this.cmux.subscribe(sessionId, since, cb, onStatus)
+    this.cmuxStreams.set(sessionId, cb)
+    const stop = this.cmux.subscribe(sessionId, since, cb, onStatus)
+    return () => {
+      if (this.cmuxStreams.get(sessionId) === cb) this.cmuxStreams.delete(sessionId)
+      stop()
+    }
+  }
+
+  requestCmuxHistory(sessionId: string, beforeSeq: number, limit: number): boolean {
+    const cb = this.cmuxStreams.get(sessionId)
+    if (!cb) return false
+    this.cmux.history(sessionId, beforeSeq, limit, (m) => this.cmuxStreams.get(sessionId) === cb && cb(m))
+    return true
   }
 
   listRepoProjects() {
