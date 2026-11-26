@@ -2,3 +2,5 @@
 # This example hash is for the password: soda-local-dev
 CONSOLE_PASSWORD_HASH='{"alg":"PBKDF2-SHA256","iter":100000,"salt":"AwoRGB8mLTQ7QklQV15lbA==","hash":"4ZbvH6HyNTumS1K8smkxktIGmgIjIFwqdeZwBFYCCkE="}'
 SESSION_SECRET=local-dev-only-session-secret-change-me-0123456789
+# soda-runner bearer token (>= 32 chars). Local runner.json: {"url":"ws://localhost:8787/runner/connect","token":"<same>"}
+RUNNER_TOKEN=local-dev-only-runner-token-change-me-0123456789

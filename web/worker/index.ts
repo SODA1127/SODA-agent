@@ -5,8 +5,12 @@ import {
   sessionCookie,
   signSession,
   verifyPassword,
+  timingSafeEqual,
   verifySession,
 } from './auth'
+import { SESSION_ID_RE } from './cmux/protocol'
+
+export { RunnerHub } from './cmux/RunnerHub'
 
 export interface Env {
   /** Static assets from ./dist (wrangler `assets.binding`). */
@@ -17,7 +21,13 @@ export interface Env {
   CONSOLE_PASSWORD_HASH: string
   /** Secret. HMAC key for the session cookie. Rotate it to log out every session. */
   SESSION_SECRET: string
+  /** Durable Object namespace of RunnerHub (one instance named "default"). */
+  RUNNER_HUB: DurableObjectNamespace
+  /** Secret. Bearer token of the Mac soda-runner (>= 32 chars). Separate from the login. */
+  RUNNER_TOKEN: string
 }
+
+export const MIN_RUNNER_TOKEN_CHARS = 32
 
 const MAX_LOGIN_BODY = 4096
 
@@ -26,19 +36,33 @@ function isPublicAsset(pathname: string): boolean {
   return pathname.startsWith('/assets/') || pathname === '/favicon.svg' || pathname === '/robots.txt'
 }
 
+/**
+ * `connect-src` names this host's WebSocket origin explicitly: `'self'` alone does not
+ * cover ws/wss in older Safari. `ws://` only when the site itself is plain http (local dev).
+ */
+export function contentSecurityPolicy(origin?: string): string {
+  let connect = "'self'"
+  if (origin) {
+    const u = new URL(origin)
+    connect += ` ${u.protocol === 'https:' ? 'wss' : 'ws'}://${u.host}`
+  }
+  return (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    `connect-src ${connect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`
+  )
+}
+
 const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
-  'content-security-policy':
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
-    "connect-src 'self' wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 }
 
-function withHeaders(res: Response, extra: Record<string, string> = {}): Response {
+function withHeaders(res: Response, extra: Record<string, string> = {}, origin?: string): Response {
   const out = new Response(res.body, res)
-  for (const [k, v] of Object.entries({ ...SECURITY_HEADERS, ...extra })) out.headers.set(k, v)
+  const headers = { ...SECURITY_HEADERS, 'content-security-policy': contentSecurityPolicy(origin), ...extra }
+  for (const [k, v] of Object.entries(headers)) out.headers.set(k, v)
   return out
 }
 
@@ -49,6 +73,62 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
       headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
     }),
   )
+}
+
+const enc = new TextEncoder()
+
+async function sha256(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)))
+}
+
+/** `Authorization: Bearer <RUNNER_TOKEN>`, compared in constant time (hashes hide the length). */
+export async function verifyRunnerToken(header: string | null, secret: string | undefined): Promise<boolean> {
+  if (!secret || secret.length < MIN_RUNNER_TOKEN_CHARS || !header) return false
+  const m = /^Bearer ([\x21-\x7e]{1,512})$/.exec(header)
+  if (!m) return false
+  return timingSafeEqual(await sha256(m[1]), await sha256(secret))
+}
+
+function isWebSocketUpgrade(request: Request): boolean {
+  return request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+}
+
+function hub(env: Env): DurableObjectStub {
+  return env.RUNNER_HUB.get(env.RUNNER_HUB.idFromName('default'))
+}
+
+/** `GET /runner/connect`: the Mac runner's WebSocket. Token checked before the upgrade. */
+async function runnerConnect(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+  if (!(await verifyRunnerToken(request.headers.get('authorization'), env.RUNNER_TOKEN))) {
+    return json({ error: 'unauthorized' }, 401)
+  }
+  if (!isWebSocketUpgrade(request)) return json({ error: 'upgrade_required' }, 426, { upgrade: 'websocket' })
+  return hub(env).fetch(new Request('https://hub/runner', request))
+}
+
+const STREAM_PATH = /^\/api\/cmux\/sessions\/([^/]+)\/stream$/
+
+/** Cookie-authed cmux routes. Returns null when the path is not one of them. */
+async function cmuxApi(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (url.pathname === '/api/cmux/sessions') {
+    if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+    const res = await hub(env).fetch('https://hub/sessions')
+    return withHeaders(res, { 'cache-control': 'no-store' })
+  }
+  const m = STREAM_PATH.exec(url.pathname)
+  if (!m) return null
+  if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+  // Browsers always send Origin on WebSocket upgrades; a missing one is not a browser on this site.
+  if (request.headers.get('origin') !== url.origin) return json({ error: 'forbidden' }, 403)
+  if (!isWebSocketUpgrade(request)) return json({ error: 'upgrade_required' }, 426, { upgrade: 'websocket' })
+  // Ids are [A-Za-z0-9-]; anything percent-encoded is not one.
+  const id = m[1]
+  if (!SESSION_ID_RE.test(id)) return json({ error: 'bad_session_id' }, 400)
+  const target = new URL('https://hub/stream')
+  target.searchParams.set('session', id)
+  target.searchParams.set('since', url.searchParams.get('since') ?? '0')
+  return hub(env).fetch(new Request(target, request))
 }
 
 /** Blocks cross-site POSTs even if a browser ignores SameSite. Requests without Origin (curl) pass. */
@@ -125,21 +205,25 @@ async function api(request: Request, env: Env, url: URL, nowMs: number): Promise
   }
 
   if (!(await isAuthenticated(request, env, nowMs))) return json({ error: 'unauthorized' }, 401)
-  // The console runs on MockApi for now. Sprint routes arrive with the Durable Object backend.
+  const cmux = await cmuxApi(request, env, url)
+  if (cmux) return cmux
+  // Sprint routes arrive with the SprintHub backend; the console mocks them for now.
   return json({ error: 'not_found' }, 404)
 }
 
 export async function handle(request: Request, env: Env, nowMs = Date.now()): Promise<Response> {
   const url = new URL(request.url)
+  // Outside the cookie gate, but behind its own token.
+  if (url.pathname === '/runner/connect') return runnerConnect(request, env)
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return api(request, env, url, nowMs)
 
   if (isPublicAsset(url.pathname) || (await isAuthenticated(request, env, nowMs))) {
     // SPA fallback for unknown paths comes from `not_found_handling`.
-    return withHeaders(await env.ASSETS.fetch(request))
+    return withHeaders(await env.ASSETS.fetch(request), {}, url.origin)
   }
   // Signed out: every page gets the app shell, which routes to /login.
   const shell = await env.ASSETS.fetch(new Request(new URL('/', url), { headers: request.headers }))
-  return withHeaders(shell, { 'cache-control': 'no-store' })
+  return withHeaders(shell, { 'cache-control': 'no-store' }, url.origin)
 }
 
 export default {

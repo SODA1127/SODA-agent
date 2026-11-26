@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { signSession } from './auth'
-import { handle, type Env } from './index'
+import { contentSecurityPolicy, handle, verifyRunnerToken, type Env } from './index'
 
 const SECRET = 'test-secret-test-secret-test-secret-0123'
 const NOW = Date.UTC(2026, 10, 26, 12, 0, 0)
@@ -32,7 +32,38 @@ function fakeAssets() {
   }
 }
 
-let env: Env & { LOGIN_LIMITER: ReturnType<typeof fakeLimiter>; ASSETS: ReturnType<typeof fakeAssets> }
+const RUNNER_TOKEN = 'runner-token-runner-token-runner-token-0123'
+
+/** Durable Object namespace whose single stub records what reached it. */
+function fakeHub() {
+  const seen: { url: string; method: string; headers: Headers }[] = []
+  const stub = {
+    fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = input instanceof Request ? input : new Request(String(input), init)
+      seen.push({ url: r.url, method: r.method, headers: r.headers })
+      const path = new URL(r.url).pathname
+      if (path === '/sessions') {
+        return new Response(JSON.stringify({ runnerOnline: true, lastSeen: null, items: [] }), {
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      // Node cannot build a 101 response; a 200 marker stands in for the upgrade.
+      return new Response(`hub${path}`, { status: 200 })
+    }),
+  }
+  return {
+    seen,
+    stub,
+    idFromName: vi.fn((name: string) => ({ name })),
+    get: vi.fn(() => stub),
+  }
+}
+
+let env: Env & {
+  LOGIN_LIMITER: ReturnType<typeof fakeLimiter>
+  ASSETS: ReturnType<typeof fakeAssets>
+  RUNNER_HUB: ReturnType<typeof fakeHub>
+}
 
 beforeEach(() => {
   env = {
@@ -40,6 +71,8 @@ beforeEach(() => {
     LOGIN_LIMITER: fakeLimiter(),
     CONSOLE_PASSWORD_HASH: HASH,
     SESSION_SECRET: SECRET,
+    RUNNER_HUB: fakeHub(),
+    RUNNER_TOKEN,
   } as unknown as typeof env
 })
 
@@ -188,5 +221,113 @@ describe('gate', () => {
     expect(res.headers.get('x-frame-options')).toBe('DENY')
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+})
+
+const SID = '30e0516d-0000-4000-8000-000000000001'
+const WS_HEADERS = { upgrade: 'websocket', connection: 'Upgrade' }
+
+describe('GET /runner/connect (runner token, no cookie)', () => {
+  const runnerReq = (auth?: string, headers: Record<string, string> = WS_HEADERS, method = 'GET') =>
+    req('/runner/connect', { method, headers: { ...headers, ...(auth ? { authorization: auth } : {}) } })
+
+  it('forwards the upgrade to the "default" hub with the right token', async () => {
+    const res = await handle(runnerReq(`Bearer ${RUNNER_TOKEN}`), env, NOW)
+    expect(await res.text()).toBe('hub/runner')
+    expect(env.RUNNER_HUB.idFromName).toHaveBeenCalledWith('default')
+    expect(env.RUNNER_HUB.seen[0].headers.get('upgrade')).toBe('websocket')
+  })
+
+  it('answers 401 before any upgrade for a missing, wrong or malformed token', async () => {
+    for (const auth of [undefined, 'Bearer nope', `Bearer ${RUNNER_TOKEN}x`, `bearer ${RUNNER_TOKEN}`, RUNNER_TOKEN, `Basic ${RUNNER_TOKEN}`]) {
+      const res = await handle(runnerReq(auth), env, NOW)
+      expect(res.status, String(auth)).toBe(401)
+    }
+    expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+  })
+
+  it('a session cookie is not a runner token', async () => {
+    const res = await handle(req('/runner/connect', { headers: WS_HEADERS, cookie: await validCookie() }), env, NOW)
+    expect(res.status).toBe(401)
+  })
+
+  it('refuses everything while RUNNER_TOKEN is unset or too short', async () => {
+    for (const secret of ['', 'short']) {
+      env.RUNNER_TOKEN = secret
+      expect((await handle(runnerReq(`Bearer ${secret}`), env, NOW)).status).toBe(401)
+    }
+  })
+
+  it('needs GET and a websocket upgrade', async () => {
+    expect((await handle(runnerReq(`Bearer ${RUNNER_TOKEN}`, {}), env, NOW)).status).toBe(426)
+    expect((await handle(runnerReq(`Bearer ${RUNNER_TOKEN}`, WS_HEADERS, 'POST'), env, NOW)).status).toBe(405)
+    expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+  })
+
+  it('verifyRunnerToken compares exactly', async () => {
+    expect(await verifyRunnerToken(`Bearer ${RUNNER_TOKEN}`, RUNNER_TOKEN)).toBe(true)
+    expect(await verifyRunnerToken(`Bearer ${RUNNER_TOKEN.slice(0, -1)}`, RUNNER_TOKEN)).toBe(false)
+    expect(await verifyRunnerToken(null, RUNNER_TOKEN)).toBe(false)
+    expect(await verifyRunnerToken(`Bearer ${RUNNER_TOKEN} extra`, RUNNER_TOKEN)).toBe(false)
+  })
+})
+
+describe('cmux console routes (cookie)', () => {
+  const stream = (path: string, init: { cookie?: string; origin?: string | null; headers?: Record<string, string> } = {}) =>
+    req(path, {
+      cookie: init.cookie,
+      headers: { ...(init.headers ?? WS_HEADERS), ...(init.origin === null ? {} : { origin: init.origin ?? ORIGIN }) },
+    })
+
+  it('GET /api/cmux/sessions needs a session and returns the hub snapshot', async () => {
+    expect((await handle(req('/api/cmux/sessions'), env, NOW)).status).toBe(401)
+    expect((await handle(req('/api/cmux/sessions', { headers: { authorization: `Bearer ${RUNNER_TOKEN}` } }), env, NOW)).status).toBe(401)
+    const res = await handle(req('/api/cmux/sessions', { cookie: await validCookie() }), env, NOW)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ runnerOnline: true, lastSeen: null, items: [] })
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('x-frame-options')).toBe('DENY')
+  })
+
+  it('opens a stream for a signed-in, same-origin websocket and passes id and since', async () => {
+    const res = await handle(stream(`/api/cmux/sessions/${SID}/stream?since=42`, { cookie: await validCookie() }), env, NOW)
+    expect(await res.text()).toBe('hub/stream')
+    const u = new URL(env.RUNNER_HUB.seen[0].url)
+    expect(u.searchParams.get('session')).toBe(SID)
+    expect(u.searchParams.get('since')).toBe('42')
+  })
+
+  it('rejects the stream without a cookie, cross-origin, without Origin, or without upgrade', async () => {
+    const cookie = await validCookie()
+    const path = `/api/cmux/sessions/${SID}/stream`
+    expect((await handle(stream(path), env, NOW)).status).toBe(401)
+    expect((await handle(stream(path, { cookie, origin: 'https://evil.example' }), env, NOW)).status).toBe(403)
+    expect((await handle(stream(path, { cookie, origin: null }), env, NOW)).status).toBe(403)
+    expect((await handle(stream(path, { cookie, headers: {} }), env, NOW)).status).toBe(426)
+    expect(env.RUNNER_HUB.stub.fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed session ids', async () => {
+    const cookie = await validCookie()
+    for (const id of ['short', '..%2F..%2Fetc', 'a'.repeat(80), '%00abcdefgh', '%E0%A4%Aabcdefgh']) {
+      const res = await handle(stream(`/api/cmux/sessions/${id}/stream`, { cookie }), env, NOW)
+      expect(res.status, id).toBe(400)
+    }
+  })
+
+  it('the runner path is not reachable under /api with a cookie', async () => {
+    const res = await handle(req('/api/runner/connect', { cookie: await validCookie(), headers: WS_HEADERS }), env, NOW)
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('CSP', () => {
+  it('connect-src names the same-origin websocket', async () => {
+    const res = await handle(req('/'), env, NOW)
+    expect(res.headers.get('content-security-policy')).toContain(
+      "connect-src 'self' wss://soda-console.example.workers.dev;",
+    )
+    expect(contentSecurityPolicy('http://localhost:8787')).toContain("connect-src 'self' ws://localhost:8787;")
+    expect(contentSecurityPolicy()).toContain("connect-src 'self';")
   })
 })
