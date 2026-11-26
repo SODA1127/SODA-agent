@@ -37,10 +37,17 @@ export function SlashMenu({ slash }: { slash: SlashController }) {
     <div className="absolute inset-x-0 bottom-full z-30" data-testid="slash-menu">
       <div className="mx-auto max-w-3xl px-3 pb-2 lg:px-8">
         <div className="overflow-hidden rounded-xl border border-border-strong bg-surface shadow-lg shadow-black/15">
-          {isDesktop && (
+          {(isDesktop || slash.loading) && (
             <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-[11.5px] text-faint">
-              <span>명령과 스킬 {items.length}개</span>
-              <span>↑↓ 이동 · Enter/Tab 넣기 · Esc 닫기</span>
+              {slash.loading ? (
+                <span className="flex items-center gap-1.5" role="status" data-testid="slash-loading">
+                  <span className="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-border-strong border-t-accent" />
+                  명령 목록 불러오는 중…
+                </span>
+              ) : (
+                <span>명령과 스킬 {items.length}개</span>
+              )}
+              {isDesktop && <span>↑↓ 이동 · Enter/Tab 넣기 · Esc 닫기</span>}
             </div>
           )}
           <ul

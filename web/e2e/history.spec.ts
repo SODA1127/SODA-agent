@@ -66,3 +66,33 @@ test('a short tail is filled to about two screens with older pages', async ({ pa
   // Filled to two screens, or it used both extra pages trying.
   expect(content >= 2 * view || users === 9).toBe(true)
 })
+
+test('a slow older page keeps the spinner, then lands', async ({ page }) => {
+  await page.goto(`/cmux/${CMUX_HOME}?long=1&histslow=2500`)
+  await expect(page.getByTestId('bubble-user').last()).toContainText('160번째 요청')
+  const before = await page.getByTestId('bubble-user').count()
+  await page.getByTestId('cmux-scroll').evaluate((el) => (el.scrollTop = 0))
+  await expect(page.getByTestId('history-loading')).toBeVisible()
+  await page.waitForTimeout(1500)
+  await expect(page.getByTestId('history-loading')).toBeVisible()
+  await expect(page.getByTestId('history-loading')).toHaveCount(0, { timeout: 10_000 })
+  expect(await page.getByTestId('bubble-user').count()).toBeGreaterThan(before)
+})
+
+test('a lost older page stops spinning after 15 s and the retry works', async ({ page }, info) => {
+  await page.goto(`/cmux/${CMUX_HOME}?long=1&histdrop=1`)
+  await expect(page.getByTestId('bubble-user').last()).toContainText('160번째 요청')
+  const before = await page.getByTestId('bubble-user').count()
+  await page.getByTestId('cmux-scroll').evaluate((el) => (el.scrollTop = 0))
+  await expect(page.getByTestId('history-loading')).toBeVisible()
+  const retry = page.getByTestId('history-more')
+  await expect(retry).toHaveText('불러오지 못했어요 · 다시 시도', { timeout: 17_000 })
+  await expect(page.getByTestId('history-loading')).toHaveCount(0)
+  // Scrolling at the top does not retry by itself after a failure; the tap does.
+  await page.getByTestId('cmux-scroll').evaluate((el) => (el.scrollTop = 1))
+  await page.waitForTimeout(300)
+  await expect(retry).toHaveText('불러오지 못했어요 · 다시 시도')
+  await shot(page, info, '54-history-failed')
+  await retry.click()
+  await expect.poll(() => page.getByTestId('bubble-user').count()).toBeGreaterThan(before)
+})

@@ -7,12 +7,20 @@ export const SOURCE_LABEL: Record<SlashEntry['source'], string> = {
   plugin: '플러그인',
 }
 
+/** The Korean iOS keyboard can type a fullwidth slash. */
+export const FULLWIDTH_SLASH = '\uff0f'
+
+/** `／…` → `/…` (only the first character; the rest is the user's). */
+export function normalizeSlash(text: string): string {
+  return text.startsWith(FULLWIDTH_SLASH) ? '/' + text.slice(1) : text
+}
+
 /**
- * The name being typed while the menu should be open: the text is `/` plus a name with no
- * space or line break yet. `null` otherwise (no menu).
+ * The name being typed while the menu should be open: `/` (or `／`), optional spaces, then a
+ * name with no space or line break yet. `null` otherwise (no menu).
  */
 export function menuQuery(text: string): string | null {
-  const m = /^\/([^\s/]*)$/.exec(text)
+  const m = /^[/\uff0f][ \t]*([^\s/\uff0f]*)$/.exec(text)
   return m ? m[1] : null
 }
 

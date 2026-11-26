@@ -19,7 +19,7 @@ export interface CmuxStream {
 
 export const HISTORY_PAGE_LINES = 200
 /** A page that never fully arrives (the hub slept, the runner left) is given up after this. */
-export const HISTORY_TIMEOUT_MS = 20_000
+export const HISTORY_TIMEOUT_MS = 15_000
 const CACHED_SESSIONS = 6
 
 /**
@@ -69,10 +69,12 @@ export function useCmuxStream(sessionId: string): CmuxStream {
     if (s.historyLoading || s.hasMore === false) return false
     const before = historyBefore(s)
     if (before <= 1) return false
-    if (!api.requestCmuxHistory(sessionId, before, HISTORY_PAGE_LINES)) return false
-    dispatch({ type: 'history_request' })
+    const clientReqId = `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+    if (!api.requestCmuxHistory(sessionId, before, HISTORY_PAGE_LINES, clientReqId)) return false
+    dispatch({ type: 'history_request', clientReqId })
+    // No final frame in time (a lost reply): stop the spinner and offer a retry. Never spin forever.
     clearTimeout(historyTimer.current)
-    historyTimer.current = setTimeout(() => dispatch({ type: 'history_failed', error: 'timeout' }), HISTORY_TIMEOUT_MS)
+    historyTimer.current = setTimeout(() => dispatch({ type: 'history_failed', error: 'timeout', clientReqId }), HISTORY_TIMEOUT_MS)
     return true
   }, [api, sessionId])
 
@@ -97,6 +99,7 @@ export function useCmuxStream(sessionId: string): CmuxStream {
           if (s === 'open') {
             fails = 0
             setFailures(0)
+            dispatch({ type: 'history_reset' }) // a page asked on an old socket will not come
           }
           if (s === 'closed') {
             ended = true
