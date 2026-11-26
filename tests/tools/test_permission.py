@@ -351,22 +351,16 @@ ALLOW_COMMANDS = [
     "git diff HEAD~1",
     'git commit -m "reset --hard is dangerous"',
     "git log --oneline | head",
-    "git reset HEAD~1",
-    "git reset --soft HEAD~1",
     "rm -rf build",
     "rm -f a.txt b.txt",
     "rm -rf ./dist",
-    "rm -rf a/../b",
     "echo x > out.txt",
     "echo x > /dev/null",
-    "cmd > /dev/null 2>&1",
-    "cmd 2>/dev/stderr",
+    "ls > /dev/null 2>&1",
+    "ls 2>/dev/stderr",
     "echo x | tee out.log",
     "grep -r pseudo src",
-    "npm init -y",
     "npm test",
-    "pip list",
-    "pip3 show requests",
     "echo surge",
     "mkdir -p a/b && touch a/b/c",
 ]
@@ -385,6 +379,159 @@ def test_deny_beats_ask():
 def test_reason_names_the_rule():
     assert "sudo" in shell_decision("sudo ls")[1]
     assert "git push" in shell_decision("git push")[1]
+
+
+# ── layer 2: workspace-write allowlist ───────────────────────────────────
+
+WW_ALLOW = [
+    # plain read/write tools
+    "ls", "cat a.txt", "head -n 5 f", "tail -n 20 f", "wc -l f", "grep -rn foo src",
+    "rg -n foo", "sort a", "uniq -c a", "cut -d, -f1 a", "tr a-z A-Z", "diff a b",
+    "echo hi", "printf '%s\\n' x", "pwd", "test -f a", "true", "false",
+    "mkdir -p a/b", "touch a", "cp a b", "cp -r src dst", "mv a b", "rm -rf build",
+    "sed -n 1,5p f", "sed -i 's/a/b/' f", "sed -i '' 's/a/b/' f", "sed -i -e 's/x//' f",
+    "awk '{print NR}' f", "basename a/b", "dirname a/b", "which python3", "stat f",
+    "file f", "du -sh src", "tee out.log",
+    "find . -name '*.py'", "find src -type f -newer x",
+    # test and build runners
+    "pytest", "pytest tests/ -q", "python -m pytest", "python3 -m pytest tests/ -q",
+    "npm test", "npm run build", "pnpm test", "pnpm run lint", "yarn test",
+    "make", "make test", "./gradlew test", "./gradlew :app:assembleDebug", "gradle build",
+    "cargo test", "cargo build --release", "go test ./...", "go build ./cmd/x",
+    # git
+    "git status", "git diff", "git diff main..HEAD", "git log --oneline -5", "git show HEAD",
+    "git add -A", "git commit -m 'fix the parser'", "git switch -c feat", "git checkout -- f",
+    "git restore f", "git stash", "git branch", "git rev-parse HEAD", "git ls-files",
+    "git blame f", "git grep foo", "git merge-base a b",
+    # chains, redirects, cd, assignments
+    "ls | head", "ls; pwd", "ls && pwd || true", "ls\npwd", "ls &",
+    "echo x > out.txt", "echo x >> out.txt", "ls 2>/dev/null", "ls > /dev/null 2>&1",
+    "cat < in.txt", "echo x | tee out.log",
+    "cd src && ls", "pushd src", "cd ./a/b",
+    "CI=1 npm test", "PYTHONPATH=. pytest",
+    "",
+]
+
+
+@pytest.mark.parametrize("command", WW_ALLOW)
+def test_workspace_write_allowlist_allows(command):
+    decision, reason = shell_decision(command)
+    assert decision is A, (command, reason)
+
+
+WW_ASK = [
+    # interpreters with anything but -m pytest
+    "python -c 'print(1)'", "python3 x.py", "python3 -m pip install x", "python -m http.server",
+    "node -e 'x'", "node app.js",
+    # network, remote, process and system tools
+    "nc -l 1234", "ssh host", "scp a host:b", "rsync a b", "curl x", "wget x",
+    "npx x", "bunx x", "pipx run x", "gh pr list", "docker ps", "crontab -l",
+    "launchctl list", "osascript -e x", "kill 1", "pkill x", "killall x", "xargs rm",
+    # shells
+    "sh -c 'ls'", "bash -c 'ls'", "zsh -c ls", "bash script.sh",
+    # installs and other runner commands
+    "pip install x", "pip list", "pip3 show requests", "npm install", "npm i x",
+    "npm init -y", "npm run", "yarn add x", "cargo run", "go run .", "go install x",
+    # wrappers and unknown heads
+    "env ls", "command ls", "exec ls", "eval ls", "source x", ". x", "foo",
+    "./script.sh", "/bin/ls", '"ls"', "l\\s", "l''s", "$CMD", "`ls`", "ls$X", "cmd > /dev/null",
+    # git: other subcommands and global options
+    "git", "git fetch", "git pull", "git clone x", "git rebase -x id main", "git reset HEAD~1",
+    "git reset --soft HEAD~1", "git config user.name x", "git -c color.ui=never log",
+    "git -C . status", "git --git-dir=.git status", "git --work-tree=. status",
+    "git --exec-path=. status", "git --no-pager log", "git grep -O foo",
+    "git grep --open-files-in-pager=vi foo", "git grep -O'vi' foo", "git diff --ext-diff",
+    "go test -exec x ./...", "go test -toolexec=x ./...", "cargo test --config x",
+    "npm test --script-shell=x",
+    # find actions that run or write
+    "find . -exec rm {} \\;", "find . -execdir x {} +", "find . -delete", "find . -ok x {} \\;",
+    "find . -okdir x {} \\;", "find . -fprint f", "find . -fls f", "find . -fprintf f %p",
+    # arguments that leave the workspace or expand
+    "cat /etc/passwd", "cat ~/.ssh/id_rsa", "cat ../x", "cat a/../../x", "ls $HOME",
+    "echo `date`", "echo $(date)", "diff <(ls) <(ls a)", "tee >(sh)", "cp /etc/hosts .",
+    "grep -r x --include=/etc", "sort -o/etc/x a",
+    "ls .git", "cat .git/config", "echo x > .git/config", "cat .*/x", "cat {.,.}./x",
+    "echo {a,b}", "awk '{print $1}' f", "sed -e '/x/d' f",  # any token that starts with / asks
+    # extra checks on allowed heads
+    "sort --compress-program=sh a", "rg --pre sh foo", "awk 'BEGIN{system(\"id\")}'",
+    "awk -f prog.awk f", "sed 's/a/b/w out' f", "sed '1e id' f", "sed 'r x' f", "sed -f s.sed f",
+    # cd anywhere but a relative path inside
+    "cd /", "cd ..", "cd ~", "cd", "cd -", "cd $X", "pushd /tmp", "cd a b",
+    # assignments
+    "X=$(id) ls", "X=`id` ls", "PATH=. ls", "GIT_EXTERNAL_DIFF=x git diff",
+    "LD_PRELOAD=x ls", "DYLD_INSERT_LIBRARIES=x ls", "PAGER=x git log", "BASH_ENV=x ls",
+    # parsing
+    "echo 'unclosed", "ls # comment", "ls #\nnc evil 1", "(ls)", "{ ls; }",
+    "cat <<EOF > f\nhi\nEOF",
+]
+
+
+@pytest.mark.parametrize("command", WW_ASK)
+def test_workspace_write_allowlist_asks(command):
+    decision, reason = shell_decision(command)
+    assert decision is Q, (command, reason)
+    assert reason
+
+
+WW_DENY = [
+    "rm -rf a/../b",
+    "rm -rf $X",
+    "rm -rf `cat list`",
+    "cp a $HOME/x",
+    "cp a /tmp/x",
+    "cp a ../x",
+    "cp -t /tmp a",
+    "cp --target-directory=/tmp a",
+    "mv a ../x",
+    "mv ../x a",
+    "mv a ~/x",
+    "sed -i 's/a/b/' ../x",
+    "sed -i '' 's/a/b/' /etc/hosts",
+    "sed -i.bak s/a/b/ a/../../x",
+    "echo x > $F",
+    "echo x > a/../b",
+    "ls >> $OUT",
+    "tee $F",
+    "echo x | tee ok.txt a/../../b",
+    "ls; rm -rf $X",
+]
+
+
+@pytest.mark.parametrize("command", WW_DENY)
+def test_workspace_write_targets_outside_deny(command):
+    decision, reason = shell_decision(command)
+    assert decision is D, (command, reason)
+    assert "outside" in reason
+
+
+def test_deny_beats_ask_across_simple_commands():
+    assert shell_decision("curl x; rm -rf $X")[0] is D
+
+
+def test_ask_reason_names_the_known_kind():
+    assert "install" in shell_decision("pip install x")[1]
+    assert "allowlist" in shell_decision("foo")[1]
+
+
+@pytest.mark.parametrize("command", ["python -c 'print(1)'", "nc -l 1", "foo", "git fetch"])
+def test_full_profile_allows_what_workspace_write_asks(command):
+    shell = REG.get("shell")
+    assert gate("full").check(sh(command), shell) is A
+    assert gate("workspace-write").check(sh(command), shell) is Q
+    assert gate("read-only").check(sh(command), shell) is D
+
+
+def test_read_only_shell_is_always_denied():
+    shell = REG.get("shell")
+    for cmd in ("ls", "git status", "pytest", ""):
+        assert gate("read-only").check(sh(cmd), shell) is D, cmd
+
+
+def test_allowlist_constants_are_named():
+    assert "ls" in perm.SAFE_COMMANDS and "env" not in perm.SAFE_COMMANDS
+    assert "push" not in perm.GIT_SUBCOMMANDS and "status" in perm.GIT_SUBCOMMANDS
+    assert "-exec" in perm.FIND_ASK_ACTIONS
+    assert "./gradlew" in perm.RUNNERS
 
 
 # ── overrides ────────────────────────────────────────────────────────────
@@ -411,15 +558,32 @@ def test_overrides_priority(tmp_path):
 
 
 def test_allow_override_cannot_cover_a_chain(tmp_path):
-    g = gate(overrides_path=write_overrides(tmp_path, {"allow": [r"^git status"]}))
+    g = gate(overrides_path=write_overrides(tmp_path, {"allow": [r"^pip list"]}))
     shell = REG.get("shell")
-    assert g.check(sh("git status"), shell) is A
-    g2 = gate("read-only", overrides_path=write_overrides(tmp_path, {"allow": [r"^git status"]}))
-    assert g2.check(sh("git status"), shell) is A
-    for cmd in ("git status; rm x", "git status && touch x", "git status | sh",
-                "git status $(touch x)", "git status `touch x`", "git status > f",
-                "git status\ntouch x"):
-        assert g2.check(sh(cmd), shell) is D, cmd
+    assert g.check(sh("pip list"), shell) is A
+    for cmd in ("pip list; nc x 1", "pip list && nc x 1", "pip list | nc x 1",
+                "pip list $(nc x 1)", "pip list `nc x 1`", "pip list > f",
+                "pip list\nnc x 1"):
+        assert g.check(sh(cmd), shell) is Q, cmd
+
+
+def test_allow_override_only_in_workspace_write(tmp_path):
+    p = write_overrides(tmp_path, {"allow": [r"^git status", r"^rm ", r"^pip list"]})
+    shell = REG.get("shell")
+    # never lifts read-only
+    for cmd in ("git status", "pip list"):
+        assert gate("read-only", overrides_path=p).check(sh(cmd), shell) is D, cmd
+    # never beats a deny: layer 1 or a layer 2 target outside the workspace
+    assert gate(overrides_path=p).check(sh("rm -rf /"), shell) is D
+    assert gate(overrides_path=p).check(sh("rm -rf $X"), shell) is D
+
+
+def test_ask_override_does_nothing_in_full(tmp_path):
+    p = write_overrides(tmp_path, {"deny": [r"^make deploy\b"], "ask": [r"\bmake\b"]})
+    shell = REG.get("shell")
+    assert gate("full", overrides_path=p).check(sh("make build"), shell) is A
+    assert gate("full", overrides_path=p).check(sh("make deploy"), shell) is D
+    assert gate(overrides_path=p).check(sh("make build"), shell) is Q
 
 
 def test_overrides_only_apply_to_shell(tmp_path):
@@ -529,7 +693,7 @@ def test_audit_log_records_every_authorize(tmp_path):
     g.authorize(ToolCall("d", "shell", {"command": "x" * 1000}), shell)
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert [(r["call_id"], r["decision"], r["final"]) for r in rows] == [
-        ("a", "allow", "allow"), ("b", "deny", "deny"), ("c", "ask", "allow"), ("d", "allow", "allow")]
+        ("a", "allow", "allow"), ("b", "deny", "deny"), ("c", "ask", "allow"), ("d", "ask", "allow")]
     assert set(rows[0]) >= {"ts", "tool", "args_preview", "decision", "final", "reason", "profile"}
     assert rows[0]["tool"] == "shell" and "ls" in rows[0]["args_preview"]
     assert len(rows[3]["args_preview"]) <= 200

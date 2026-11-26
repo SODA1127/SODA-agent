@@ -66,6 +66,7 @@
 - 프로필: `read-only`, `workspace-write`(기본), `full`.
 - shell 항상 거부: `sudo`, `rm -rf /`, `rm -rf ~`, `curl … | sh`, `git push`, `git reset --hard`, 작업 디렉토리 밖 리다이렉트.
 - shell ASK: 패키지 설치, `curl`/`wget`.
+- 보안 리뷰 후(2026-11-26): `workspace-write` shell은 allowlist 우선. 1층 거부 목록(모든 프로필) 다음 2층에서 `shlex`로 단순 명령을 나눠, 허용 목록(`SAFE_COMMANDS`, `RUNNERS`, git 하위 명령 일부)만 ALLOW, 작업 디렉토리 밖 쓰기는 DENY, 나머지는 ASK. `full`은 거부 목록 외 ALLOW. `allow` 덮어쓰기는 `workspace-write`에서만, `ask`는 `full`에서 효과 없음. 가드레일이지 샌드박스가 아니다 (테스트 러너는 작업 디렉토리 코드를 실행). OS 격리(`sandbox-exec`)는 이후 과제.
 - 덮어쓰기: `config/permissions.yaml`.
 - ASK 처리: 대화형 CLI는 y/n, 무인(cron/workflow)은 DENY, ACP는 `session/request_permission`.
 - 거부 시 `ToolResult(ok=False, "permission denied: …")`, 루프 계속.

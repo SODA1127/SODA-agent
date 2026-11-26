@@ -10,19 +10,31 @@ tool                   read-only  workspace-write  full
 =====================  =========  ===============  =====
 ``read_only`` tools    ALLOW      ALLOW            ALLOW
 ``str_replace``        DENY       ALLOW            ALLOW
-``shell``              DENY       shell rules      shell rules (ASK → ALLOW)
+``shell``              DENY       allowlist-first  deny list, else ALLOW
 other writing tools    DENY       ASK              ALLOW
 =====================  =========  ===============  =====
 
-Shell rules, in order (first match wins):
+Shell rules, in order:
 
-1. built-in deny patterns (:data:`DENY_RULES`, plus ``rm`` outside the
-   workspace) → DENY in every profile, even ``full``. No override lifts them.
-2. override ``deny`` → DENY, override ``ask`` → ASK, override ``allow`` → ALLOW.
-   ``allow`` applies only to a simple command (no ``; & | ` $( < >`` or
-   newline), so ``^git status`` cannot approve ``git status; rm x``.
-3. profile default: read-only → DENY; workspace-write → built-in ask patterns
-   (:data:`ASK_RULES`) → ASK, else ALLOW; full → ALLOW.
+1. Layer 1, deny list (:data:`DENY_RULES`, plus ``rm`` and ``tee`` files
+   outside the workspace) → DENY in every profile. No override lifts it.
+2. read-only → DENY. Overrides do not change this.
+3. Override ``deny`` → DENY (every profile).
+4. full → ALLOW. ``ask`` and ``allow`` overrides do nothing in full.
+5. workspace-write, layer 2 (:func:`allowlist_decision`): the command is
+   parsed with ``shlex`` and split into simple commands. A simple command is
+   ALLOW only if its head is on the allowlist (:data:`SAFE_COMMANDS`,
+   :data:`RUNNERS`, git with a :data:`GIT_SUBCOMMANDS` subcommand, ``cd`` to a
+   relative path) and every argument passes the checks. A write target of
+   ``rm``/``cp``/``mv``/``tee``/``sed -i`` or of a redirect outside the
+   workspace (``$``, backticks and ``..`` count as outside) → DENY. Anything
+   else → ASK: unknown heads, interpreters, network tools, a head that is not
+   a plain name, absolute/home/``..`` paths, ``$`` and backticks, subshells,
+   process substitution, bad quoting.
+6. workspace-write overrides: a layer 2 DENY stays DENY; then ``ask`` → ASK;
+   then ``allow`` → ALLOW, only for a compound-free command (no
+   ``; & | ` $( < >`` or newline), so ``^pip list`` cannot approve
+   ``pip list; nc x``.
 
 ASK: ``interactive=True`` calls ``asker(call, reason) -> bool`` (default
 :func:`console_asker`, y/n on the terminal). Unattended runs (cron, workflow)
@@ -30,29 +42,34 @@ turn ASK into DENY. The ACP server (Phase 5C) passes its own asker that sends
 ``session/request_permission``.
 
 This is a guardrail, not a sandbox. The shell tool has no path guard, so these
-regexes are the only control on what a command does. Each pattern is searched
-in the whole command text (so ``bash -c '...'``, ``;``/``&&``/``||`` chains,
-``$(...)`` and backticks are covered), after whitespace is collapsed, and
-again after quotes, backslashes and ``$IFS`` are removed (so ``s''udo``,
-``su\\do``, ``sudo${IFS}ls`` and ``rm  -rf  /`` are caught). It cannot catch:
+checks are the only control on what a command does. Layer 1 regexes search the
+whole command text (so ``bash -c '...'``, chains, ``$(...)`` and backticks are
+covered), after whitespace is collapsed and again after quotes, backslashes
+and ``$IFS`` are removed. Layer 2 sees what the shell would parse, but not what
+the command then does. Neither layer can catch:
 
-- commands built at run time: ``a=su; ${a}do``, ``$(echo c3Vkbw== | base64 -d)``
-  (base64 decode and ``eval`` are ASK), ANSI-C quotes like ``$'\\x73udo'``;
-- code in a script or interpreter: ``bash script.sh``, ``python -c``,
-  ``node -e``, ``make``, ``npm run`` (the script can do anything);
-- cwd changes: ``cd / && rm -rf usr``; relative paths are taken as inside
-  the workspace;
-- writes outside the workspace by ``cp``, ``mv``, ``ln``, ``sed -i``,
-  ``touch``, ``mkdir`` and the like (only ``rm``, ``>`` and every ``tee``
-  file are checked);
+- code that an allowed runner executes: ``pytest`` runs ``conftest.py``,
+  ``make`` runs the Makefile, ``npm test``/``npm run`` run package.json
+  scripts, ``./gradlew`` runs build scripts, ``cargo build`` runs ``build.rs``.
+  The agent can write those files with ``str_replace``, so in workspace-write
+  this is a path to any command. Git does the same through hooks and a
+  crafted repository (``core.fsmonitor`` in a nested or bare repository the
+  agent wrote);
+- what a path resolves to: symbolic links that point outside the workspace,
+  and ``cd`` into such a link. Paths are checked as text only;
+- commands built at run time in ``full``: ``a=su; ${a}do``,
+  ``$(echo c3Vkbw== | base64 -d)``, ANSI-C quotes like ``$'\\x73udo'``
+  (workspace-write asks for any ``$``);
 - aliases and functions. Git aliases are covered only where they are set:
-  ``git -c alias.*``, ``git config alias.*`` (and ``push``/``send-pack`` as
-  any word after ``git`` is DENY, so ``git commit -m push`` is DENY too);
+  ``git -c alias.*``, ``git config alias.*``. ``push``/``send-pack`` as any
+  word after ``git`` is DENY, so ``git commit -m push`` is DENY too;
+- reads inside the workspace: ``cat .env`` is ALLOW;
 - a process that leaves the process group with ``setsid`` (see shell.py).
 
-It also has false positives: a pattern inside a quoted string is still a
-match (``echo "sudo"`` is DENY). That is the safe side for a guardrail.
-Real isolation (container, seatbelt) is later work.
+False positives are on the safe side: a deny pattern inside a quoted string is
+still a match (``echo "sudo"`` is DENY), and workspace-write asks for
+``awk '{print $1}'`` or ``echo http://x``. OS isolation (``sandbox-exec`` on
+macOS, a container) is future work; only that closes the gaps above.
 """
 from __future__ import annotations
 
@@ -60,6 +77,7 @@ import json
 import logging
 import posixpath
 import re
+import shlex
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -84,6 +102,61 @@ SHELL_TOOL = "shell"
 WORKSPACE_WRITE_TOOLS = frozenset({"str_replace"})  # path-guarded by the tool itself
 ARGS_PREVIEW_CHARS = 200
 OVERRIDE_KEYS = ("deny", "ask", "allow")
+
+# ── workspace-write shell allowlist (layer 2) ────────────────────────────
+# A simple command is ALLOW only if its head is listed here and its arguments
+# pass the checks in :func:`allowlist_decision`. Anything else is ASK.
+
+SAFE_COMMANDS = frozenset({
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "sort", "uniq", "cut", "tr",
+    "diff", "echo", "printf", "pwd", "test", "true", "false", "mkdir", "touch",
+    "cp", "mv", "rm", "tee", "sed", "awk", "basename", "dirname", "which", "stat",
+    "file", "du", "find",
+})
+# find actions that run a command, delete or write a file
+FIND_ASK_ACTIONS = frozenset({
+    "-exec", "-execdir", "-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+})
+# other arguments of allowed heads that run a command or write a file
+HEAD_ARG_ASK: dict[str, re.Pattern[str]] = {head: re.compile(rx) for head, rx in {
+    "sort": r"^--compress-program\b",
+    "rg": r"^--pre(?:=|$)",
+    "awk": r"^-f|system|getline|[|<>]",
+    "sed": r"^-f|^--file\b|(?:^|[;{}\n\d/])\s*[wWrRe](?:\s|$)",
+    "git": r"^(?:-O|--open-files-in-pager\b|--ext-diff\b|--upload-pack\b|--receive-pack\b|--exec\b)",
+    "go": r"^--?(?:exec|toolexec)\b",
+    "cargo": r"^--config\b",
+    "npm": r"^--script-shell\b",
+    "pnpm": r"^--script-shell\b",
+    "yarn": r"^--script-shell\b",
+}.items()}
+# git is ALLOW only with one of these subcommands as its first argument
+GIT_SUBCOMMANDS = frozenset({
+    "status", "diff", "log", "show", "add", "commit", "switch", "checkout", "restore",
+    "stash", "branch", "rev-parse", "ls-files", "blame", "grep", "merge-base",
+})
+# test and build runners: head → allowed argument prefixes ("*" = any one word,
+# an empty prefix = any arguments). They run workspace code, see the docstring.
+RUNNERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "pytest": ((),),
+    "python": (("-m", "pytest"),),
+    "python3": (("-m", "pytest"),),
+    "npm": (("test",), ("run", "*")),
+    "pnpm": (("test",), ("run", "*")),
+    "yarn": (("test",),),
+    "make": ((),),
+    "./gradlew": ((),),
+    "gradle": ((),),
+    "cargo": (("test",), ("build",)),
+    "go": (("test",), ("build",)),
+}
+CD_COMMANDS = frozenset({"cd", "pushd"})
+# leading VAR=val assignments with these names change what a command runs
+UNSAFE_ENV_NAME = re.compile(
+    r"^(?:GIT_\w*|LD_\w*|DYLD_\w*|PATH|PAGER|EDITOR|VISUAL|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|"
+    r"PS4|IFS|PROMPT_COMMAND|NODE_OPTIONS|PYTHONSTARTUP|PYTHONHOME|PERL5OPT|RUBYOPT)$")
+# redirect targets that are never files in the workspace but are fine
+SAFE_REDIRECT_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 
 
 class Decision(Enum):
@@ -230,15 +303,312 @@ def builtin_deny(command: str) -> str | None:
     return _first_match(DENY_RULES, forms)
 
 
-def shell_decision(command: str) -> tuple[Decision, str]:
-    """Built-in rules only (workspace-write, no overrides)."""
+# ── layer 2: workspace-write allowlist ───────────────────────────────────
+
+_PUNCT = "();<>|&\n"
+_SEPARATOR_CHARS = frozenset(";&|\n")
+_OUTPUT_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", ">&", "<>"})
+_INPUT_REDIRECTS = frozenset({"<", "<<", "<<<", "<&"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PATH_PARTS = re.compile(r"[/=:,]")
+_ATTACHED_PATH = re.compile(r"(?:[=:,]|^-[A-Za-z]+)[/~]")
+_BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_GLOB = re.compile(r"[*?\[]")
+
+Verdict = tuple[Decision, str]
+_OK: Verdict = (Decision.ALLOW, "")
+
+
+@dataclass(frozen=True)
+class _Token:
+    text: str    # after quote removal: what the command receives
+    raw: str     # as written, blanks around it removed
+    op: bool     # an unquoted operator: ; & | < > ( ) or newline
+    glued: bool  # no blank between this token and the next one
+
+
+class _RecordingStream:
+    """Gives shlex one character at a time and remembers how far it read."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+
+    def read(self, n: int = 1) -> str:
+        chunk = self.text[self.pos:self.pos + n]
+        self.pos += len(chunk)
+        return chunk
+
+    def readline(self) -> str:
+        end = self.text.find("\n", self.pos)
+        end = len(self.text) if end < 0 else end + 1
+        chunk, self.pos = self.text[self.pos:end], end
+        return chunk
+
+
+def _tokenize(command: str) -> list[_Token]:
+    """shlex (posix, punctuation_chars) tokens with their raw text.
+
+    Newline is an operator, not a blank, and ``#`` is not a comment (a token
+    that starts with ``#`` is ASK). Raises ``ValueError`` on bad quoting.
+    """
+    stream = _RecordingStream(command)
+    lex = shlex.shlex(stream, posix=True, punctuation_chars=_PUNCT)  # type: ignore[arg-type]
+    lex.whitespace_split = True
+    lex.whitespace = " \t\r"
+    lex.commenters = ""
+    tokens: list[_Token] = []
+    start = 0
+    while True:
+        text = lex.get_token()
+        if text is None:  # posix end of input
+            break
+        end = stream.pos - len(lex._pushback_chars)  # chars shlex read ahead belong to the next token
+        full = command[start:end]
+        start = end
+        raw = full.strip(" \t\r")
+        op = bool(text) and raw == text and all(ch in _PUNCT for ch in text)
+        tokens.append(_Token(text, raw, op, glued=not full[-1:].isspace()))
+    return tokens
+
+
+def _arg_problem(tok: _Token) -> str | None:
+    """Why an argument or redirect target needs approval, or None."""
+    text, raw = tok.text, tok.raw
+    if any(ch in s for ch in "$`" for s in (text, raw)):
+        return "an expansion ($ or `)"
+    if raw.startswith("#"):
+        return "a comment"
+    if text.startswith("/") and text != "/dev/null":
+        return "an absolute path"
+    if text.startswith("~"):
+        return "a home directory path"
+    if _ATTACHED_PATH.search(text):
+        return "an absolute or home path inside an option"
+    parts = _PATH_PARTS.split(text)
+    if ".." in parts:
+        return "a parent directory (..)"
+    if ".git" in parts:
+        return "the .git directory"
+    if any(p.startswith(".") and _GLOB.search(p) for p in parts):
+        return "a glob that can match .."
+    if _BRACE.search(text):
+        return "brace expansion"
+    return None
+
+
+def _target_outside(tok: _Token) -> bool:
+    """A write target outside the workspace. ``$``, backticks and ``..`` count as outside."""
+    text = tok.text
+    if any(ch in s for ch in "$`" for s in (text, tok.raw)):
+        return True
+    return _outside_target(text) or ".." in _PATH_PARTS.split(text)
+
+
+def _positional(args: list[_Token]) -> list[_Token]:
+    out: list[_Token] = []
+    only_paths = False
+    for a in args:
+        if a.text == "--" and not only_paths:
+            only_paths = True
+        elif only_paths or not a.text.startswith("-") or a.text == "-":
+            out.append(a)
+    return out
+
+
+def _option_values(args: list[_Token], short: str, long: str) -> list[_Token]:
+    """Values of ``-t X``, ``-tX``, ``--long=X`` and ``--long X``."""
+    out: list[_Token] = []
+    for i, a in enumerate(args):
+        t = a.text
+        if t in (short, long) and i + 1 < len(args):
+            out.append(args[i + 1])
+        elif t.startswith(long + "="):
+            out.append(_Token(t.split("=", 1)[1], a.raw, False, a.glued))
+        elif t.startswith(short) and len(t) > len(short) and not t.startswith("--"):
+            out.append(_Token(t[len(short):], a.raw, False, a.glued))
+    return out
+
+
+def _sed_files(args: list[_Token]) -> list[_Token]:
+    """Files ``sed -i`` edits; [] without ``-i``. The script is left out."""
+    in_place = any(a.text.startswith("--in-place") or (
+        a.text.startswith("-") and not a.text.startswith("--") and ("i" in a.text or "I" in a.text))
+        for a in args)
+    if not in_place:
+        return []
+    has_script_option = False
+    rest: list[_Token] = []
+    skip = False
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        t = a.text
+        if t in ("-e", "--expression", "-f", "--file"):
+            has_script_option, skip = True, True
+        elif t.startswith(("--expression=", "--file=")):
+            has_script_option = True
+        elif t in ("-i", "-I") and i + 1 < len(args) and args[i + 1].text == "":
+            skip = True  # BSD sed: -i '' (no backup suffix)
+        else:
+            rest.append(a)
+    files = _positional(rest)
+    return files if has_script_option else files[1:]
+
+
+def _write_targets(head: str, args: list[_Token]) -> list[_Token]:
+    if head in ("rm", "tee"):
+        return _positional(args)
+    if head == "mv":
+        return _positional(args) + _option_values(args, "-t", "--target-directory")
+    if head == "cp":
+        return _positional(args)[-1:] + _option_values(args, "-t", "--target-directory")
+    if head == "sed":
+        return _sed_files(args)
+    return []
+
+
+def _runner_ok(head: str, args: list[str]) -> bool:
+    for prefix in RUNNERS[head]:
+        if len(args) >= len(prefix) and all(
+                p == a if p != "*" else not a.startswith("-") for p, a in zip(prefix, args)):
+            return True
+    return False
+
+
+def _head_problem(head: str, args: list[_Token]) -> str | None:
+    """Why this head with these arguments is not on the allowlist, or None."""
+    words = [a.text for a in args]
+    if head in CD_COMMANDS:
+        if len(args) != 1 or words[0] == "-" or _arg_problem(args[0]) or _outside_target(words[0]):
+            return f"{head} outside a relative path in the workspace"
+        return None
+    if head == "git":
+        if not words or words[0] not in GIT_SUBCOMMANDS:
+            sub = words[0] if words else "(none)"
+            return f"git {sub} is not on the workspace-write allowlist"
+    elif head == "find":
+        bad = next((w for w in words if w in FIND_ASK_ACTIONS), None)
+        if bad:
+            return f"find {bad} runs a command or writes"
+    elif head in RUNNERS:
+        if not _runner_ok(head, words):
+            return f"{head} {' '.join(words[:2])} is not on the workspace-write allowlist".replace("  ", " ")
+    elif head not in SAFE_COMMANDS:
+        return f"{head} is not on the workspace-write allowlist"
+    rx = HEAD_ARG_ASK.get(head)
+    if rx:
+        bad = next((w for w in words if rx.search(w)), None)
+        if bad is not None:
+            return f"{head} argument {bad[:40]!r} can run a command or write a file"
+    return None
+
+
+def _check_simple(tokens: list[_Token]) -> Verdict:
+    """One simple command (no ; && || | & or newline in it)."""
+    words: list[_Token] = []
+    writes: list[_Token] = []
+    others: list[_Token] = []  # input redirect targets, here-doc words
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not tok.op:
+            words.append(tok)
+            i += 1
+            continue
+        if tok.text not in _OUTPUT_REDIRECTS | _INPUT_REDIRECTS:
+            return Decision.ASK, f"shell: {tok.text!r} (subshell or process substitution) needs approval"
+        if i + 1 >= len(tokens) or tokens[i + 1].op:
+            return Decision.ASK, f"shell: redirect {tok.text!r} without a target needs approval"
+        target = tokens[i + 1]
+        prev = words[-1] if words else None
+        if prev is not None and prev.glued and prev.text.isdigit() and prev.raw == prev.text:
+            words.pop()  # the fd number of `2>`
+        if tok.text in (">&", "<&") and (target.text.isdigit() or target.text == "-"):
+            pass  # fd duplication, no file
+        elif tok.text in _OUTPUT_REDIRECTS:
+            writes.append(target)
+        else:
+            others.append(target)
+        i += 2
+
+    for t in writes:
+        if t.text not in SAFE_REDIRECT_TARGETS and _target_outside(t):
+            return Decision.DENY, f"shell: redirect to {t.text[:60]!r} outside the workspace is never allowed"
+
+    while words and _ASSIGNMENT.match(words[0].text) and _ASSIGNMENT.match(words[0].raw):
+        name, value = words[0].text.split("=", 1)
+        if any(ch in words[0].raw for ch in "$`"):
+            return Decision.ASK, f"shell: {name}= with an expansion needs approval"
+        if UNSAFE_ENV_NAME.match(name):
+            return Decision.ASK, f"shell: setting {name} needs approval"
+        problem = _arg_problem(_Token(value, value, False, False))
+        if problem:
+            return Decision.ASK, f"shell: {name}= has {problem}; needs approval"
+        words = words[1:]
+
+    if words:
+        head_tok, args = words[0], words[1:]
+        head = head_tok.text
+        plain = head_tok.raw == head and not any(ch in head for ch in "/$`")
+        if not plain and head_tok.raw != "./gradlew":
+            return Decision.ASK, f"shell: command {head_tok.raw[:60]!r} is not a plain name; needs approval"
+        for t in _write_targets(head, args):
+            if _target_outside(t):
+                return Decision.DENY, f"shell: {head} target {t.text[:60]!r} outside the workspace is never allowed"
+        problem = _head_problem(head, args)
+        if problem:
+            return Decision.ASK, f"shell: {problem}; needs approval"
+    else:
+        args = []
+
+    for t in [*args, *writes, *others]:
+        if t.text in SAFE_REDIRECT_TARGETS and t in writes:
+            continue
+        problem = _arg_problem(t)
+        if problem:
+            return Decision.ASK, f"shell: argument {t.text[:60]!r} is {problem}; needs approval"
+    return _OK
+
+
+def allowlist_decision(command: str) -> Verdict:
+    """Layer 2, workspace-write only: ALLOW only what the allowlist covers.
+
+    Run it after :func:`builtin_deny`. DENY (a write target outside the
+    workspace) beats ASK, which beats ALLOW, across all simple commands.
+    """
+    try:
+        tokens = _tokenize(command)
+    except ValueError as e:
+        return Decision.ASK, f"shell: cannot parse the command ({e}); needs approval"
+    verdicts: list[Verdict] = []
+    segment: list[_Token] = []
+    for tok in [*tokens, None]:
+        if tok is None or (tok.op and set(tok.text) <= _SEPARATOR_CHARS):
+            if segment:
+                verdicts.append(_check_simple(segment))
+            segment = []
+        else:
+            segment.append(tok)
+    for decision in (Decision.DENY, Decision.ASK):
+        hit = next((v for v in verdicts if v[0] is decision), None)
+        if hit:
+            return hit
+    return _OK
+
+
+def shell_decision(command: str) -> Verdict:
+    """Built-in rules for workspace-write (no overrides): layer 1, then layer 2."""
     label = builtin_deny(command)
     if label:
         return Decision.DENY, f"shell: {label} is never allowed"
-    label = _first_match(ASK_RULES, _command_forms(command))
-    if label:
-        return Decision.ASK, f"shell: {label} needs approval"
-    return Decision.ALLOW, ""
+    decision, reason = allowlist_decision(command)
+    if decision is Decision.ASK:
+        label = _first_match(ASK_RULES, _command_forms(command))
+        if label:
+            reason = f"shell: {label} needs approval"
+    return decision, reason
 
 
 # ── overrides ────────────────────────────────────────────────────────────
@@ -333,20 +703,25 @@ class PermissionGate:
         label = builtin_deny(command)
         if label:
             return Decision.DENY, f"shell: {label} is never allowed"
+        if self.profile == "read-only":
+            return Decision.DENY, "profile read-only: shell is not allowed"
         forms = _command_forms(command)
-        for key, decision in (("deny", Decision.DENY), ("ask", Decision.ASK)):
-            rx = self._override_hit(key, forms)
-            if rx:
-                return decision, f"shell: matches {key} override {rx!r}"
-        if not _UNSIMPLE.search(command):
+        rx = self._override_hit("deny", forms)
+        if rx:
+            return Decision.DENY, f"shell: matches deny override {rx!r}"
+        if self.profile == "full":
+            return Decision.ALLOW, ""  # ask/allow overrides do nothing in full
+        decision, reason = shell_decision(command)
+        if decision is Decision.DENY:
+            return decision, reason  # no override lifts a deny
+        rx = self._override_hit("ask", forms)
+        if rx:
+            return Decision.ASK, f"shell: matches ask override {rx!r}"
+        if decision is Decision.ASK and not _UNSIMPLE.search(command):
             rx = self._override_hit("allow", forms)
             if rx:
                 return Decision.ALLOW, f"shell: matches allow override {rx!r}"
-        if self.profile == "read-only":
-            return Decision.DENY, "profile read-only: shell is not allowed"
-        if self.profile == "full":
-            return Decision.ALLOW, ""
-        return shell_decision(command)
+        return decision, reason
 
     def _override_hit(self, key: str, forms: list[str]) -> str | None:
         for rx in self.overrides[key]:
