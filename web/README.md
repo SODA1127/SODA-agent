@@ -110,3 +110,20 @@ tail -f ~/Library/Logs/soda-runner.log
 
 Local end-to-end: put `RUNNER_TOKEN` in `.dev.vars`, `npm run worker:dev`, and point a runner config at
 `ws://localhost:8787/runner/connect` with the same token.
+
+## PWA (home screen app)
+
+- `public/manifest.webmanifest`: "SODA Console" / "SODA", `start_url` and `scope` `/`, `standalone`, light theme colours.
+- Icons: `npm run icons` renders them from `scripts/icons/mark.mjs` (SVG sources `scripts/icons/soda-mark*.svg`):
+  `public/icons/icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `public/apple-touch-icon.png` (180),
+  `public/favicon.svg`, `public/favicon-32.png`.
+- `public/sw.js` (hand-written): precaches only the app shell (`/` and the hashed `assets/*`; the build fills the list in,
+  see `swPrecache` in `vite.config.ts`). It never handles `/api/*`, `/runner/*`, WebSockets or non-GET requests, so
+  nothing behind the login is cached. Navigations are network-first with the cached shell as the offline fallback.
+  A new version waits until the user taps **업데이트** in the top banner (SKIP_WAITING, then one reload).
+- Registered only in deploy builds (`mode === 'production'`); `vite dev` and the e2e mock build run without it.
+- The Worker serves these files before login, by exact name: `/manifest.webmanifest`, `/sw.js` (`Cache-Control: no-cache`,
+  `Service-Worker-Allowed: /`), `/icons/icon-{192,512,maskable-512}.png`, `/apple-touch-icon.png`, `/favicon.svg`,
+  `/favicon-32.png`, `/robots.txt`, and `/assets/<file>`. CSP adds `worker-src 'self'; manifest-src 'self'`.
+- Install: iPhone Safari → Share → 홈 화면에 추가. Android Chrome → the install prompt (Settings → 앱 설치) or menu → 앱 설치.
+  Settings shows whether the app runs installed (standalone) or in a browser tab.
