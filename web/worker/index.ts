@@ -82,7 +82,9 @@ export function contentSecurityPolicy(origin?: string): string {
     connect += ` ${u.protocol === 'https:' ? 'wss' : 'ws'}://${u.host}`
   }
   return (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    // blob: = object URLs this page made itself (attachment thumbnails, fetched media); never remote.
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+    "media-src 'self' blob:; " +
     `connect-src ${connect}; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; ` +
     "form-action 'self'"
   )
