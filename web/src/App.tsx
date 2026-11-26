@@ -75,6 +75,7 @@ export function AppRoutes() {
         <Route path="sessions" element={<SessionsScreen />} />
         <Route path="cmux" element={<CmuxScreen />} />
         <Route path="cmux/new" element={<NewCmuxSessionScreen />} />
+        <Route path="cmux/w/:workspaceId" element={<CmuxScreen />} />
         <Route path="cmux/:sessionId" element={<CmuxScreen />} />
         <Route path="settings" element={<SettingsScreen />} />
         <Route path="sprints/:sprintId" element={<SessionScreen />} />

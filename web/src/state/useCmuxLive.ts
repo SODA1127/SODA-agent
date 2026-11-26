@@ -1,5 +1,8 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useApi } from '../api/ApiContext'
+import { qk } from '../api/queries'
+import type { CmuxWorkspaceList } from '../api/types'
 import type { CmuxAsk, CmuxLiveMessage, ConnectionStatus, RemoteState } from '../api/types'
 import { cmuxBackoff } from './useCmuxStream'
 
@@ -22,12 +25,15 @@ export function applyLive(state: CmuxLiveState, msg: CmuxLiveMessage): CmuxLiveS
       return state.asks.some((a) => a.askId === msg.ask.askId) ? state : { ...state, asks: [...state.asks, msg.ask] }
     case 'ask_closed':
       return { ...state, asks: state.asks.filter((a) => a.askId !== msg.askId) }
+    case 'workspaces':
+      return state // goes to the query cache (useCmuxLive)
   }
 }
 
 /** One app-wide socket (WS /api/cmux/live), reconnecting with backoff. Open asks come back on every connect. */
 export function useCmuxLive(): CmuxLiveState {
   const api = useApi()
+  const qc = useQueryClient()
   const [state, setState] = useState<CmuxLiveState>({ asks: [], status: 'connecting' })
 
   useEffect(() => {
@@ -41,7 +47,15 @@ export function useCmuxLive(): CmuxLiveState {
       let ended = false
       unsub = api.subscribeCmuxLive(
         (m) => {
-          if (!disposed && !ended) setState((s) => applyLive(s, m))
+          if (disposed || ended) return
+          if (m.type === 'workspaces') {
+            const items = [...m.items].sort((a, b) => a.index - b.index)
+            qc.setQueryData<CmuxWorkspaceList>(qk.cmuxWorkspaces, (old) =>
+              old ? { ...old, items } : { runnerOnline: true, lastSeen: null, items },
+            )
+            return
+          }
+          setState((s) => applyLive(s, m))
         },
         (status) => {
           if (disposed || ended) return
@@ -64,7 +78,7 @@ export function useCmuxLive(): CmuxLiveState {
       unsub?.()
       window.removeEventListener('online', onOnline)
     }
-  }, [api])
+  }, [api, qc])
 
   return state
 }

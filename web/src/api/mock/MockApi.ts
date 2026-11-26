@@ -240,6 +240,10 @@ export class MockApi implements ConsoleApi {
     return this.cmux.list()
   }
 
+  listCmuxWorkspaces() {
+    return this.cmux.listWorkspaces()
+  }
+
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {
     return this.cmux.subscribe(sessionId, since, cb, onStatus)
   }

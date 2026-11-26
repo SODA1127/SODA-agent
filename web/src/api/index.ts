@@ -33,6 +33,7 @@ export class CompositeApi implements ConsoleApi {
   subscribe = (sprintId: string, since: number, cb: EventCallback, onStatus?: StatusCallback) =>
     this.sprints.subscribe(sprintId, since, cb, onStatus)
   listCmuxSessions = () => this.cmux.listCmuxSessions()
+  listCmuxWorkspaces = () => this.cmux.listCmuxWorkspaces()
   subscribeCmux = (sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback) =>
     this.cmux.subscribeCmux(sessionId, since, cb, onStatus)
   // Remote control goes where cmux goes (the Mac runner).

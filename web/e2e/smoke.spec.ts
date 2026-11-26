@@ -98,8 +98,8 @@ test.describe('screens', () => {
 test.describe('cmux sessions', () => {
   test('list', async ({ page }, info) => {
     await page.goto('/cmux')
-    await expect(page.getByTestId('cmux-row').first()).toContainText('SODA-agent')
-    await expect(page.getByTestId('cmux-row')).toHaveCount(5)
+    await expect(page.getByTestId('cmux-workspace').first()).toContainText('soda-agent 하네스')
+    await expect(page.getByTestId('cmux-workspace')).toHaveCount(6)
     await expect(page.getByRole('link', { name: 'cmux', exact: true }).first()).toHaveAttribute('aria-current', 'page')
     await assertNoHorizontalOverflow(page, info)
     await shot(page, info, '13-cmux-list')
@@ -114,7 +114,7 @@ test.describe('cmux sessions', () => {
       await expect(page.getByRole('navigation', { name: '주 메뉴' })).toBeHidden() // full-screen chat
     } else {
       await expect(page.getByTestId('cmux-desktop')).toBeVisible()
-      await expect(page.locator('[data-testid="cmux-row"][aria-current="page"]')).toContainText('briefing-web')
+      await expect(page.locator('[data-testid="cmux-workspace"][aria-current="page"]')).toContainText('브리핑 웹')
     }
     // Pinned to the newest message.
     await expect
@@ -157,7 +157,7 @@ test.describe('cmux sessions', () => {
     await page.goto('/settings')
     await page.getByTestId('simulate-disconnect').click()
     await page.getByRole('link', { name: 'cmux', exact: true }).first().click()
-    await page.getByTestId('cmux-row').first().click()
+    await page.getByTestId('cmux-workspace').first().click()
     await expect(page.getByTestId('cmux-reconnecting')).toBeVisible()
     await assertNoHorizontalOverflow(page, info)
     await expect(page.getByTestId('cmux-reconnecting')).toBeHidden({ timeout: 15_000 })

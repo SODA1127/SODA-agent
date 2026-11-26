@@ -186,8 +186,38 @@ export interface CmuxAsk {
   title?: string
 }
 
+/** One row of the cmux app sidebar (a workspace), mirrored by the Mac runner. */
+export interface CmuxWorkspace {
+  id: string
+  ref: string
+  title: string
+  /** Sidebar order. */
+  index: number
+  /** Selected in the cmux app. */
+  selected: boolean
+  pinned: boolean
+  /** Short cwd, e.g. `~` or `~/Documents/…`. */
+  cwd: string
+  gitBranch?: string
+  /** Sidebar status lines, e.g. `claude-code · Running` with an SF Symbol name and a colour. */
+  statuses: { key: string; text: string; icon?: string; color?: string; work?: string }[]
+  unread: number
+  latestNotification?: { title: string; body: string; at: string }
+  /** Claude sessions in this workspace, live first, newest first. */
+  sessions: { id: string; pidExists: boolean; updated: string }[]
+  /** The session the card opens: newest live one, else the newest. */
+  primarySessionId?: string
+}
+
+export interface CmuxWorkspaceList {
+  runnerOnline: boolean
+  lastSeen: string | null
+  items: CmuxWorkspace[]
+}
+
 /** Frames on `WS /api/cmux/live`. */
 export type CmuxLiveMessage =
+  | { type: 'workspaces'; items: CmuxWorkspace[] }
   | { type: 'runner'; online: boolean; remote?: RemoteState }
   | { type: 'asks'; items: CmuxAsk[] }
   | { type: 'ask'; ask: CmuxAsk }

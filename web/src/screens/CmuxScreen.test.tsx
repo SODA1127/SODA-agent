@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MockApi } from '../api/mock/MockApi'
-import { MOCK_CMUX_IDS } from '../api/mock/cmux'
+import { MOCK_CMUX_IDS, MOCK_WS_IDS } from '../api/mock/cmux'
 import { renderWithApp } from '../test/render'
 import { CmuxScreen } from './CmuxScreen'
 
@@ -12,19 +12,53 @@ afterEach(() => {
 })
 
 describe('CmuxScreen', () => {
-  it('lists sessions newest first with name, path, alive badge and time', async () => {
+  it('mirrors the cmux sidebar: workspaces in order with statuses, unread, notification and short cwd', async () => {
     api = new MockApi({ latency: 0, autoStart: false })
+    renderWithApp(<CmuxScreen />, { api, route: '/cmux', path: '/cmux' })
+    const cards = await screen.findAllByTestId('cmux-workspace')
+    expect(cards.map((c) => within(c).getByTestId('workspace-title').textContent)).toEqual([
+      'soda-agent 하네스 (block/buzz 참고)',
+      'users-api 정렬 테스트 가끔 실패',
+      '브리핑 웹 다크 모드 테두리',
+      '회의 메모 정리',
+      '배포 스크립트에 롤백 단계 넣기 — 스테이징에서 먼저 확인하고 프로덕션으로 넘기는 순서까지 정리',
+      'MATLAB 과제 그래프',
+    ])
+    expect(cards[0]).toHaveAttribute('data-selected', 'true') // cmux's selected workspace
+    expect(cards[0]).toHaveAttribute('href', `/cmux/${MOCK_CMUX_IDS.live}`) // the newest live session
+    expect(within(cards[1]).getByTestId('workspace-unread')).toHaveTextContent('2')
+    expect(within(cards[1]).getByTestId('workspace-statuses')).toHaveTextContent('Waiting')
+    expect(within(cards[1]).getByTestId('workspace-notification')).toHaveTextContent('Claude is waiting for your input')
+    expect(cards[3]).toHaveTextContent('~')
+    expect(cards[3]).toHaveAttribute('href', `/cmux/w/${MOCK_WS_IDS.notes}`) // no Claude session
+    expect(within(cards[4]).getByTestId('workspace-statuses')).toHaveTextContent('완료')
+  })
+
+  it('falls back to the session list when the runner sends no workspaces (older runner)', async () => {
+    api = new MockApi({ latency: 0, autoStart: false })
+    api.listCmuxWorkspaces = async () => ({ runnerOnline: true, lastSeen: null, items: [] })
     renderWithApp(<CmuxScreen />, { api, route: '/cmux', path: '/cmux' })
     const rows = await screen.findAllByTestId('cmux-row')
     expect(within(rows[0]).getByTestId('cmux-title')).toHaveTextContent('soda-agent 하네스 (block/buzz 참고)')
-    expect(rows[0]).toHaveTextContent('/Users/me/projects/SODA-agent')
-    // Same workspace title twice: the live one stays plain, the ended one is marked.
-    expect(within(rows[0]).queryByTestId('cmux-title-suffix')).toBeNull()
     expect(within(rows[rows.length - 1]).getByTestId('cmux-title-suffix')).toHaveTextContent('이전 세션 · a41d9e ·')
-    expect(within(rows[0]).getByTestId('alive-badge')).toHaveAttribute('data-alive', 'working')
-    expect(within(rows[rows.length - 1]).getByTestId('alive-badge')).toHaveAttribute('data-alive', 'ended')
     expect(rows[1]).toHaveTextContent('14분 전')
-    expect(screen.queryByTestId('runner-offline')).toBeNull()
+  })
+
+  it('a workspace without Claude shows the no-session state', async () => {
+    api = new MockApi({ latency: 0, autoStart: false })
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/w/${MOCK_WS_IDS.notes}`, path: '/cmux/w/:workspaceId' })
+    expect(await screen.findByTestId('no-session')).toHaveTextContent('Claude 세션 없음')
+    expect(screen.queryByTestId('no-session-start')).toBeNull() // ~ is not a project folder
+  })
+
+  it('a workspace with two sessions gets a session switcher in the chat', async () => {
+    api = new MockApi({ latency: 0, autoStart: false })
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.live}`, path: '/cmux/:sessionId' })
+    const sw = await screen.findByTestId('session-switcher')
+    expect(within(sw).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      expect.stringContaining('지금 세션'),
+      expect.stringContaining('이전 세션'),
+    ])
   })
 
   it('shows the runner offline banner', async () => {
@@ -58,9 +92,10 @@ describe('CmuxScreen', () => {
     api = new MockApi({ latency: 0, autoStart: false })
     renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.api}`, path: '/cmux/:sessionId' })
     expect(await screen.findByTestId('cmux-desktop')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByTestId('cmux-row').length).toBeGreaterThan(3))
-    const current = screen.getAllByTestId('cmux-row').find((r) => r.getAttribute('aria-current') === 'page')
+    await waitFor(() => expect(screen.getAllByTestId('cmux-workspace').length).toBeGreaterThan(3))
+    const current = screen.getAllByTestId('cmux-workspace').find((r) => r.getAttribute('aria-current') === 'page')
     expect(current).toHaveTextContent('users-api')
     expect(await screen.findByTestId('bubble-user')).toHaveTextContent('users-api')
   })
+
 })

@@ -9,6 +9,7 @@ import {
 import type {
   CmuxLiveMessage,
   CmuxSessionList,
+  CmuxWorkspaceList,
   CreateCmuxSessionInput,
   CreatedCmuxSession,
   CreatedProject,
@@ -46,6 +47,10 @@ export class HttpApi implements ConsoleApi {
 
   listCmuxSessions(): Promise<CmuxSessionList> {
     return this.request('GET', '/api/cmux/sessions')
+  }
+
+  listCmuxWorkspaces(): Promise<CmuxWorkspaceList> {
+    return this.request('GET', '/api/cmux/workspaces')
   }
 
   subscribeCmux(sessionId: string, since: number, cb: CmuxCallback, onStatus?: StatusCallback): () => void {

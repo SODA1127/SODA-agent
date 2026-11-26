@@ -9,6 +9,7 @@ export const qk = {
   sprint: (id: string) => ['sprint', id] as const,
   diff: (id: string) => ['diff', id] as const,
   cmuxSessions: ['cmux', 'sessions'] as const,
+  cmuxWorkspaces: ['cmux', 'workspaces'] as const,
   repoProjects: ['repo-projects'] as const,
   stepUp: ['stepup'] as const,
 }
@@ -116,4 +117,18 @@ export function useRepoProjects() {
 export function useStepUpState() {
   const api = useApi()
   return useQuery({ queryKey: qk.stepUp, queryFn: () => api.getStepUp(), refetchInterval: 60_000, staleTime: 10_000 })
+}
+
+/** The cmux sidebar mirror. Polled every 5 s; the live socket also pushes updates into this cache. */
+export function useCmuxWorkspaces() {
+  const api = useApi()
+  return useQuery({
+    queryKey: qk.cmuxWorkspaces,
+    queryFn: async () => {
+      const list = await api.listCmuxWorkspaces()
+      return { ...list, items: [...list.items].sort((a, b) => a.index - b.index) }
+    },
+    refetchInterval: 5_000,
+    staleTime: 2_000,
+  })
 }

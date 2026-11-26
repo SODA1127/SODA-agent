@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CmuxSession, RemoteState } from '../../api/types'
-import { clockTime, cx } from '../../lib/format'
+import { useNavigate } from 'react-router'
+import type { CmuxSession, CmuxWorkspace, RemoteState } from '../../api/types'
+import { clockTime, cx, relativeTime } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
 import { useCmuxStream } from '../../state/useCmuxStream'
 import { ArrowDownIcon, OfflineIcon } from '../icons'
@@ -45,9 +46,12 @@ export function CmuxChat({
   lastSeen,
   remote,
   listRunnerOnline,
+  workspace,
 }: {
   sessionId: string
   session?: CmuxSession
+  /** The cmux workspace this session runs in (title, other sessions). */
+  workspace?: CmuxWorkspace
   /** Mobile: back link to the list. */
   back?: string
   lastSeen?: string | null
@@ -99,7 +103,7 @@ export function CmuxChat({
     if (following.current) setUnseen(0)
   }
 
-  const name = session ? sessionTitle(session) : sessionId.slice(0, 8)
+  const name = workspace?.title || (session ? sessionTitle(session) : sessionId.slice(0, 8))
   return (
     <div className="flex h-[calc(100dvh-var(--banner-h,0px))] min-h-0 flex-col" data-testid="cmux-chat">
       <ScreenHeader
@@ -110,6 +114,7 @@ export function CmuxChat({
         right={session && <AliveBadge session={session} />}
         inner={back ? undefined : 'px-2 lg:mx-auto lg:max-w-3xl lg:px-8'}
       />
+      {workspace && workspace.sessions.length > 1 && <SessionSwitcher workspace={workspace} current={sessionId} />}
       {(reconnecting || state.runnerOnline === false) && (
         <div className="border-b border-border bg-bg">
           <div className="mx-auto max-w-3xl space-y-2 px-4 py-2.5 lg:px-8">
@@ -167,6 +172,34 @@ export function CmuxChat({
         sessionId={sessionId}
         blocked={composerBlock({ session, runnerOnline: state.runnerOnline ?? listRunnerOnline, remote })}
       />
+    </div>
+  )
+}
+
+/** Several Claude sessions ran in this workspace: pick an older one. */
+function SessionSwitcher({ workspace, current }: { workspace: CmuxWorkspace; current: string }) {
+  const navigate = useNavigate()
+  const now = Date.now()
+  return (
+    <div className="border-b border-border bg-bg" data-testid="session-switcher">
+      <div className="mx-auto flex max-w-3xl items-center gap-2 px-4 lg:px-8">
+        <label htmlFor="session-switch" className="shrink-0 text-[12.5px] text-muted">
+          세션 {workspace.sessions.length}개
+        </label>
+        <select
+          id="session-switch"
+          value={current}
+          onChange={(e) => navigate(`/cmux/${e.target.value}`)}
+          className="min-h-11 min-w-0 flex-1 truncate bg-transparent text-[13px] text-fg outline-none"
+        >
+          {workspace.sessions.map((s, i) => (
+            <option key={s.id} value={s.id}>
+              {s.id.slice(0, 8)} · {s.pidExists ? (i === 0 ? '지금 세션' : '살아 있음') : '이전 세션'}
+              {s.updated ? ` · ${relativeTime(s.updated, now)}` : ''}
+            </option>
+          ))}
+        </select>
+      </div>
     </div>
   )
 }

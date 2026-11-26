@@ -9,6 +9,8 @@ import {
   type CmuxLiveMessage,
   type CmuxSession,
   type CmuxSessionList,
+  type CmuxWorkspace,
+  type CmuxWorkspaceList,
   type CmuxStreamMessage,
   type CreateCmuxSessionInput,
   type CreatedCmuxSession,
@@ -140,6 +142,81 @@ export interface MockCmuxOptions {
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
+const MOCK_HOME = '/Users/me'
+
+/** Synthetic cmux sidebar rows (made-up content) for the workspaces mirror. */
+interface MockWorkspace {
+  id: string
+  ref: string
+  title: string
+  cwd: string
+  /** Program status text while Claude works. */
+  program?: string
+  /** Claude asked for input (hourglass + notification). */
+  waiting?: boolean
+  notification?: { title: string; body: string; agoMin: number }
+  unread: number
+  gitBranch?: string
+}
+
+export const MOCK_WS_IDS = {
+  harness: 'a0000000-0000-4000-8000-000000000001',
+  web: 'a0000000-0000-4000-8000-000000000002',
+  api: 'a0000000-0000-4000-8000-000000000003',
+  deploy: 'a0000000-0000-4000-8000-000000000004',
+  notes: 'a0000000-0000-4000-8000-000000000005',
+  matlab: 'a0000000-0000-4000-8000-000000000006',
+  trust: 'a0000000-0000-4000-8000-000000000007',
+} as const
+
+const WORKSPACES: MockWorkspace[] = [
+  {
+    id: MOCK_WS_IDS.harness,
+    ref: 'workspace:3',
+    title: 'soda-agent 하네스 (block/buzz 참고)',
+    cwd: '/Users/me/projects/SODA-agent',
+    program: 'claude-code · 사이드바 상태를 읽는 중…',
+    unread: 0,
+    gitBranch: 'feat/web-console',
+  },
+  {
+    id: MOCK_WS_IDS.api,
+    ref: 'workspace:6',
+    title: 'users-api 정렬 테스트 가끔 실패',
+    cwd: '/Users/me/projects/users-api',
+    waiting: true,
+    notification: { title: 'Waiting', body: 'Claude is waiting for your input', agoMin: 3 },
+    unread: 2,
+  },
+  {
+    id: MOCK_WS_IDS.web,
+    ref: 'workspace:5',
+    title: '브리핑 웹 다크 모드 테두리',
+    cwd: '/Users/me/projects/briefing-web',
+    notification: {
+      title: 'Completed in briefing-web',
+      body: '다크 테마의 테두리 대비를 3:1 위로 올렸고, Card의 radius 타입 오류도 함께 고쳤습니다. 빌드는 1.8초에 통과했습니다.',
+      agoMin: 14,
+    },
+    unread: 1,
+  },
+  { id: MOCK_WS_IDS.notes, ref: 'workspace:8', title: '회의 메모 정리', cwd: '/Users/me', unread: 0 },
+  {
+    id: MOCK_WS_IDS.deploy,
+    ref: 'workspace:9',
+    title: '배포 스크립트에 롤백 단계 넣기 — 스테이징에서 먼저 확인하고 프로덕션으로 넘기는 순서까지 정리',
+    cwd: '/Users/me/work/infra/deploy-scripts-with-a-rather-long-directory-name',
+    unread: 0,
+  },
+  {
+    id: MOCK_WS_IDS.matlab,
+    ref: 'workspace:10',
+    title: 'MATLAB 과제 그래프',
+    cwd: '/Users/me/Documents/MATLAB/course-assignments/chapter-3-plots',
+    unread: 0,
+  },
+]
+
 /** The code the mock step-up refuses as wrong. Any other 6 digits pass (once). */
 export const MOCK_BAD_CODE = '000000'
 export const STEPUP_MS = 60 * 60_000
@@ -185,6 +262,7 @@ export class MockCmux {
   private replyCursor = 0
   /** Sessions "this runner" created (trust and close work only for them), with their first prompt. */
   private readonly created = new Map<string, string>()
+  private readonly workspaces: MockWorkspace[] = WORKSPACES.map((w) => ({ ...w }))
 
   constructor(opts: MockCmuxOptions) {
     this.opts = opts
@@ -229,17 +307,39 @@ export class MockCmux {
       let t = now - minsAgo * 60_000 - HISTORY[id].length * 20_000
       for (const line of HISTORY[id]) this.append(rec, line, (t += 20_000))
     }
+    const seedWs: Record<string, string> = {
+      [MOCK_CMUX_IDS.live]: MOCK_WS_IDS.harness,
+      [MOCK_CMUX_IDS.home]: MOCK_WS_IDS.harness,
+      [MOCK_CMUX_IDS.web]: MOCK_WS_IDS.web,
+      [MOCK_CMUX_IDS.api]: MOCK_WS_IDS.api,
+      [MOCK_CMUX_IDS.ended]: MOCK_WS_IDS.deploy,
+    }
+    for (const [sid, wid] of Object.entries(seedWs)) {
+      const rec = this.records.get(sid)
+      if (rec) rec.session.workspace = wid
+    }
     if (opts.autoStart ?? true) this.play(MOCK_CMUX_IDS.live, LIVE_SCRIPT)
     if (opts.trust) {
       const id = MOCK_CMUX_IDS.trust
       const cwd = `${MOCK_ROOT}/schedule-bot`
       this.records.set(id, {
-        session: { id, agent: 'claude', cwd, title: '알림 시간대 버그 고치기', updated: new Date(now - 30_000).toISOString(), pidExists: true, status: 'needs_trust', workspaceRef: 'workspace:31' },
+        session: {
+          id,
+          agent: 'claude',
+          cwd,
+          title: '알림 시간대 버그 고치기',
+          updated: new Date(now - 30_000).toISOString(),
+          pidExists: true,
+          status: 'needs_trust',
+          workspaceRef: 'workspace:31',
+          workspace: MOCK_WS_IDS.trust,
+        },
         events: [],
         nextSeq: 1,
         subs: new Set(),
       })
       this.created.set(id, '알림이 UTC 기준으로 나가. 사용자 시간대로 보내도록 고쳐 줘.')
+      this.workspaces.splice(1, 0, { id: MOCK_WS_IDS.trust, ref: 'workspace:31', title: '알림 시간대 버그 고치기', cwd, unread: 0 })
     }
     if (opts.ask) {
       this.raiseAsk(MOCK_CMUX_IDS.live, 'Bash', 'cd web && npm install --save-dev @playwright/test@1.64.1 \\\n  && npx playwright install chromium\n\n# Playwright와 Chromium 설치')
@@ -255,6 +355,41 @@ export class MockCmux {
       items,
       remote: { disabled: this.remoteDisabled, roots: [MOCK_ROOT] },
     }
+  }
+
+  async listWorkspaces(): Promise<CmuxWorkspaceList> {
+    await this.wait()
+    const now = this.opts.now()
+    const items: CmuxWorkspace[] = this.workspaces.map((w, index) => {
+      const sessions = [...this.records.values()]
+        .map((r) => r.session)
+        .filter((s) => s.workspace === w.id)
+        .sort((a, b) => Number(b.pidExists) - Number(a.pidExists) || b.updated.localeCompare(a.updated))
+      const primary = sessions[0]
+      const item: CmuxWorkspace = {
+        id: w.id,
+        ref: w.ref,
+        title: w.title,
+        index,
+        selected: index === 0,
+        pinned: false,
+        cwd: w.cwd === MOCK_HOME ? '~' : w.cwd.startsWith(MOCK_HOME + '/') ? '~' + w.cwd.slice(MOCK_HOME.length) : w.cwd,
+        statuses: statusesOf(w, primary),
+        unread: w.unread,
+        sessions: sessions.map((s) => ({ id: s.id, pidExists: s.pidExists, updated: s.updated })),
+        ...(w.gitBranch ? { gitBranch: w.gitBranch } : {}),
+        ...(primary ? { primarySessionId: primary.id } : {}),
+      }
+      if (w.notification) {
+        item.latestNotification = {
+          title: w.notification.title,
+          body: w.notification.body,
+          at: new Date(now - w.notification.agoMin * 60_000).toISOString(),
+        }
+      }
+      return item
+    })
+    return { runnerOnline: this.runnerOnline, lastSeen: new Date(now - 2_000).toISOString(), items }
   }
 
   // ---- remote control -----------------------------------------------------------
@@ -337,6 +472,8 @@ export class MockCmux {
     if (!this.created.has(sessionId)) throw new ApiError(403, 'not_runner_session', 'not_runner_session')
     this.created.delete(sessionId)
     const rec = this.records.get(sessionId)
+    const wsIndex = this.workspaces.findIndex((w) => w.id === rec?.session.workspace)
+    if (wsIndex >= 0) this.workspaces.splice(wsIndex, 1)
     for (const [askId, a] of this.asks) if (a.ask.sessionId === sessionId) this.closeAsk(askId, 'local')
     if (rec) {
       for (const sub of rec.subs) sub.cb({ type: 'unavailable', reason: 'unknown_session' })
@@ -456,6 +593,7 @@ export class MockCmux {
         updated: new Date(now).toISOString(),
         pidExists: true,
         status: needsTrust ? 'needs_trust' : 'starting',
+        workspace: `b0000000-0000-4000-8000-${String(this.workspaces.length).padStart(12, '0')}`,
       },
       events: [],
       nextSeq: 1,
@@ -463,6 +601,7 @@ export class MockCmux {
     }
     this.records.set(id, rec)
     this.created.set(id, prompt)
+    this.workspaces.push({ id: rec.session.workspace!, ref: `workspace:${20 + this.records.size}`, title, cwd, unread: 0 })
     if (!needsTrust) this.runFirstTurn(rec, prompt)
     return { sessionId: id, cwd, title, workspaceRef: `workspace:${20 + this.records.size}` }
   }
@@ -574,4 +713,21 @@ export class MockCmux {
     if (this.opts.latency <= 0) return Promise.resolve()
     return new Promise((r) => this.later(r, this.opts.latency))
   }
+}
+
+/** Sidebar status lines the way cmux shows them for a Claude Code workspace. */
+function statusesOf(w: MockWorkspace, s: CmuxSession | undefined): CmuxWorkspace['statuses'] {
+  if (!s) return []
+  if (s.status === 'needs_trust') {
+    return [{ key: 'claude_code', text: 'claude-code · trust this folder', icon: 'bell.fill', color: '#FF9F0A', work: 'needs_trust' }]
+  }
+  if (!s.pidExists) return [{ key: 'program_status', text: 'claude-code · 완료', icon: 'checkmark.circle.fill', color: '#34C759', work: 'done' }]
+  if (w.waiting) return [{ key: 'claude_code', text: 'Waiting', icon: 'hourglass', color: '#8E8E93', work: 'waiting' }]
+  if (s.status === 'running' || s.status === 'starting') {
+    return [
+      { key: 'program_status', text: w.program ?? 'claude-code · 작업 중', icon: 'bolt.fill' },
+      { key: 'claude_code', text: s.status === 'starting' ? 'Starting' : 'Running', icon: 'bolt.fill', color: '#4C8DFF', work: 'running' },
+    ]
+  }
+  return [{ key: 'claude_code', text: 'Idle', icon: 'pause.circle.fill', color: '#8E8E93', work: 'idle' }]
 }

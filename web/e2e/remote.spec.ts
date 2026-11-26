@@ -48,7 +48,7 @@ test.describe('remote control (mock)', () => {
     await shot(page, info, '26-new-session')
     await page.getByRole('button', { name: '세션 시작' }).click()
     await expect(page).toHaveURL(/\/cmux\/[0-9a-f-]{36}/)
-    await expect(page.getByRole('heading', { name: 'users-api 정렬 고치기' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'users-api 정렬 고치기', level: 1 })).toBeVisible()
     await expect(page.getByTestId('bubble-user').first()).toContainText('정렬 테스트가')
     await check(page, info)
     await shot(page, info, '27-new-session-chat')
@@ -80,7 +80,7 @@ test.describe('remote control (mock)', () => {
     await shot(page, info, '30-new-project')
     await page.getByRole('button', { name: '만들고 세션 시작' }).click()
     await expect(page).toHaveURL(/\/cmux\/[0-9a-f-]{36}/)
-    await expect(page.getByRole('heading', { name: 'todo-app' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'todo-app', level: 1 })).toBeVisible()
   })
 
   test('cmux permission ask: full input, approve after step-up', async ({ page }, info) => {
@@ -104,7 +104,7 @@ test.describe('remote control (mock)', () => {
     await page.goto('/settings?stepup=1')
     const section = page.getByTestId('remote-settings')
     await expect(section.getByTestId('remote-state')).toHaveText('켜짐')
-    await expect(section.getByTestId('stepup-left')).toContainText(/1[45]:\d\d 남음/)
+    await expect(section.getByTestId('stepup-left')).toContainText(/(59|60):\d\d 남음/)
     await section.scrollIntoViewIfNeeded()
     await check(page, info)
     await shot(page, info, '32-settings-remote')
@@ -130,8 +130,8 @@ test.describe('folder trust (mock)', () => {
 
   test('badge in the list, card in the chat, trust after step-up', async ({ page }, info) => {
     await page.goto('/cmux?trust=1&speed=4')
-    const row = page.getByTestId('cmux-row').filter({ hasText: '알림 시간대 버그 고치기' })
-    await expect(row.getByTestId('alive-badge')).toHaveText('신뢰 확인 필요')
+    const row = page.getByTestId('cmux-workspace').filter({ hasText: '알림 시간대 버그 고치기' })
+    await expect(row.getByTestId('workspace-statuses')).toContainText('trust this folder')
     await check(page, info)
     await shot(page, info, '36-trust-badge')
     await row.click()
@@ -149,12 +149,44 @@ test.describe('folder trust (mock)', () => {
     await page.goto(`/cmux/${TRUST}?trust=1&stepup=1`)
     await page.getByTestId('trust-close').click()
     await expect(page).toHaveURL(/\/cmux(\?|$)/)
-    await expect(page.getByTestId('cmux-row').filter({ hasText: '알림 시간대 버그 고치기' })).toHaveCount(0)
+    await expect(page.getByTestId('cmux-workspace').first()).toBeVisible()
+    await expect(page.getByTestId('cmux-workspace').filter({ hasText: '알림 시간대 버그 고치기' })).toHaveCount(0)
+  })
+})
+
+test.describe('cmux sidebar mirror (mock)', () => {
+  const HARNESS_LIVE = '7f3c2a10-5b1e-4c7d-9a42-0d1e2f3a4b01'
+  const NOTES_WS = 'a0000000-0000-4000-8000-000000000005'
+
+  test('workspace list like the cmux sidebar', async ({ page }, info) => {
+    await page.goto('/cmux?trust=1')
+    const cards = page.getByTestId('cmux-workspace')
+    await expect(cards).toHaveCount(7)
+    await expect(cards.nth(2).getByTestId('workspace-unread')).toHaveText('2')
+    await check(page, info)
+    await shot(page, info, '38-cmux-workspaces')
+  })
+
+  test('older sessions of a workspace, and a workspace without Claude', async ({ page }, info) => {
+    await page.goto(`/cmux/${HARNESS_LIVE}`)
+    await expect(page.getByTestId('session-switcher')).toBeVisible()
+    await check(page, info)
+    await shot(page, info, '39-session-switcher')
+    await page.goto(`/cmux/w/${NOTES_WS}`)
+    await expect(page.getByTestId('no-session')).toContainText('Claude 세션 없음')
+    await check(page, info)
+    await shot(page, info, '40-no-session')
   })
 })
 
 test.describe('dark theme (remote control)', () => {
   test.use({ colorScheme: 'dark' })
+  test('workspace list in dark', async ({ page }, info) => {
+    await page.goto('/cmux?trust=1')
+    await expect(page.getByTestId('cmux-workspace')).toHaveCount(7)
+    await shot(page, info, '41-dark-cmux-workspaces')
+  })
+
   test('permission ask and step-up modal in dark', async ({ page }, info) => {
     await page.goto(`/cmux/${CMUX_LIVE}?ask=1`)
     await expect(page.getByTestId('permission-panel')).toBeVisible()

@@ -1,6 +1,7 @@
 import type {
   CmuxLiveMessage,
   CmuxSessionList,
+  CmuxWorkspaceList,
   CreateCmuxSessionInput,
   CreatedCmuxSession,
   CreatedProject,
@@ -38,6 +39,7 @@ export type StatusCallback = (status: ConnectionStatus) => void
  *   POST /api/permissions/:askId       decidePermission
  *   WS   /api/sprints/:id/events?since subscribe
  *   GET  /api/cmux/sessions            listCmuxSessions
+ *   GET  /api/cmux/workspaces          listCmuxWorkspaces
  *   WS   /api/cmux/sessions/:id/stream?since  subscribeCmux
  * Remote control (Mac runner; writes need the TOTP step-up, else 401 `stepup_required`):
  *   GET  /api/projects                 listRepoProjects   (the real git repos; sprint projects stay mocked)
@@ -70,6 +72,8 @@ export interface ConsoleApi {
   subscribe(sprintId: string, since: number, cb: EventCallback, onStatus?: StatusCallback): () => void
   /** cmux sessions known to the Mac runner, plus whether the runner is online. */
   listCmuxSessions(): Promise<CmuxSessionList>
+  /** The cmux sidebar: one item per workspace, in sidebar order (empty from an older runner). */
+  listCmuxWorkspaces(): Promise<CmuxWorkspaceList>
   /**
    * Chat events of one cmux session with `seq > since` (since=0: recent history), then live ones.
    * Returns an unsubscribe function. `closed` status means the caller should reconnect.
