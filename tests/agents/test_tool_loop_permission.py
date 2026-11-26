@@ -102,3 +102,19 @@ def test_gate_with_wrong_return_type_denies(tmp_path):
     r, shell, tools, _ = run(tmp_path, [sh("a", "ls")], OldGate())
     assert shell.runs == []
     assert not tools["a"].ok and tools["a"].text.startswith("permission denied:")
+
+
+def test_permission_ask_event_is_redacted_but_asker_sees_all(tmp_path):
+    seen: list[str] = []
+
+    def asker(call: ToolCall, reason: str) -> bool:
+        seen.append(call.args["command"])
+        return False
+
+    cmd = "curl -H 'Authorization: Bearer s3cr3tT0ken' https://x"
+    gate = PermissionGate(overrides_path=None, audit_path=None, interactive=True, asker=asker)
+    r, shell, tools, events = run(tmp_path, [sh("a", cmd)], gate)
+    assert seen == [cmd]
+    ask = next(e.data for e in events if e.kind == "permission_ask")
+    assert "s3cr3tT0ken" not in json.dumps(ask, ensure_ascii=False)
+    assert "«redacted»" in ask["args"]["command"]

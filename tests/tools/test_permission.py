@@ -710,3 +710,84 @@ def test_default_audit_path_is_repo_logs_and_gitignored():
     assert DEFAULT_AUDIT_PATH == ROOT / "logs" / "permissions.jsonl"
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "logs/" in ignore
+
+
+# ── secret redaction ─────────────────────────────────────────────────────
+
+R = perm.REDACTED
+
+
+@pytest.mark.parametrize("secret,kept", [
+    ("sk-abcdefghijklmnop1234", ""),
+    ("sk-proj-abcdefghijklmnop", ""),
+    ("sk-ant-api03-abcdefghijklmnop", ""),
+    ("ghp_" + "a1" * 18, ""),
+    ("github_pat_11ABCDEFG0123456789_abcdefghijk", ""),
+    ("xoxb-1234-5678-abcdefgh", ""),
+    ("xoxp-1234-5678-abcdefgh", ""),
+    ("AKIAABCDEFGHIJKLMNOP", ""),
+    ("Bearer abc.def-ghi_123", "Bearer "),
+    ("bearer abc123456", "bearer "),
+    ("token=abc123", "token="),
+    ("GITHUB_TOKEN=abc123", "GITHUB_TOKEN="),
+    ("password=hunter2", "password="),
+    ("passwd=hunter2", "passwd="),
+    ("secret='a b c'", "secret="),
+    ("api_key=k123", "api_key="),
+    ("apikey=k123", "apikey="),
+    ("--api-key=k123", "--api-key="),
+    ("https://user:pa55@host/x", "https://"),
+])
+def test_redact_secrets(secret, kept):
+    out = perm.redact_secrets(f"curl -s {secret} done")
+    assert R in out, out
+    assert secret not in out
+    assert kept in out and out.startswith("curl -s ") and out.endswith(" done")
+
+
+@pytest.mark.parametrize("text", [
+    "max_tokens=100", "ls -la", "sk-learn", "git log --oneline", "https://example.com/a:b@c",
+])
+def test_redact_leaves_plain_text(text):
+    assert perm.redact_secrets(text) == text
+
+
+def test_redact_args_walks_values_and_secret_keys():
+    args = {"command": "curl -H 'Authorization: Bearer abc123xyz' x",
+            "env": {"API_KEY": "plain-looking", "n": 3},
+            "list": ["password=p", "ok"]}
+    out = perm.redact_args(args)
+    assert out == {"command": f"curl -H 'Authorization: Bearer {R}' x",
+                   "env": {"API_KEY": R, "n": 3},
+                   "list": [f"password={R}", "ok"]}
+    assert args["env"]["API_KEY"] == "plain-looking"  # input not changed
+
+
+def test_audit_and_asker_see_different_forms(tmp_path):
+    log = tmp_path / "permissions.jsonl"
+    seen: list[str] = []
+    g = gate(audit_path=log, interactive=True,
+             asker=lambda c, r: seen.append(c.args["command"]) or False)
+    cmd = "curl -H 'Authorization: Bearer s3cr3tT0ken' https://u:pw@x/?token=abc"
+    g.authorize(sh(cmd), REG.get("shell"))
+    assert seen == [cmd]  # the asker gets the full command
+    row = json.loads(log.read_text())
+    for leak in ("s3cr3tT0ken", "u:pw@", "token=abc"):
+        assert leak not in row["args_preview"] and leak not in row["reason"]
+    assert R in row["args_preview"]
+
+
+def test_audit_redacts_before_truncating(tmp_path):
+    log = tmp_path / "permissions.jsonl"
+    secret = "sk-" + "a" * 300
+    gate(audit_path=log).authorize(sh(f"echo {secret}"), REG.get("shell"))
+    row = json.loads(log.read_text())
+    assert "aaaaaaaa" not in row["args_preview"] and R in row["args_preview"]
+
+
+def test_console_asker_shows_the_full_command(monkeypatch):
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": prompts.append(prompt) or "n")
+    cmd = "curl " + "x" * 400 + " token=abc"
+    perm.console_asker(sh(cmd), "why")
+    assert "token=abc" in prompts[0] and "x" * 400 in prompts[0]

@@ -7,11 +7,15 @@ model (no tools) for a summary and replaces the transcript with
 
 When the handoff budget (``MAX_HANDOFFS`` per run) is used up, or the summary
 call fails, :func:`truncate_oldest` drops the oldest turns instead. A
-truncation is not a handoff and is counted apart.
+truncation is not a handoff and is counted apart. A failed summary uses one
+of the handoff budget, and after ``MAX_SUMMARY_FAILURES`` failures in a row
+the run stops asking for summaries, so a broken summary call is not retried
+every round.
 """
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any, Literal
 
 from core.agents.base import estimate_tokens
@@ -21,6 +25,7 @@ from core.tools.todo import render_todos
 
 HANDOFF_THRESHOLD = 0.9
 MAX_HANDOFFS = 5
+MAX_SUMMARY_FAILURES = 2  # in a row; then only truncation for the rest of the run
 SUMMARY_MAX_TOKENS = 1500
 ORIGINAL_TASK_MAX_BYTES = 4096
 TRUNCATE_TARGET = 0.75  # truncate to well under the threshold, so it does not fire again at once
@@ -156,13 +161,41 @@ def _units(messages: list[Message]) -> list[list[Message]]:
     return units
 
 
+def _with_note(head: list[Message]) -> list[Message]:
+    """``head`` with :data:`TRUNCATION_NOTE` added once to its last system
+    message, or to its user message when there is no system message.
+
+    Never a message of its own: a separate user note would make two user
+    messages in a row, which some APIs reject.
+    """
+    out = list(head)
+    idx = max((i for i, m in enumerate(out) if m.role == "system"), default=len(out) - 1)
+    m = out[idx]
+    if TRUNCATION_NOTE not in m.text:
+        out[idx] = replace(m, text=f"{m.text}\n\n{TRUNCATION_NOTE}" if m.text else TRUNCATION_NOTE)
+    return out
+
+
+def _merge_user_runs(messages: list[Message]) -> list[Message]:
+    """Join user messages that follow each other into one."""
+    out: list[Message] = []
+    for m in messages:
+        if out and m.role == "user" and out[-1].role == "user":
+            out[-1] = replace(out[-1], text="\n\n".join(t for t in (out[-1].text, m.text) if t))
+        else:
+            out.append(m)
+    return out
+
+
 def truncate_oldest(messages: list[Message], max_context_tokens: int,
                     target_tokens: int | None = None) -> list[Message]:
     """Drop the oldest turns until the history fits ``target_tokens``.
 
     Keeps the leading system message(s) and the first user message (the task
     or the handoff summary), removes whole units from the front so no tool
-    call loses its result, and marks the cut with :data:`TRUNCATION_NOTE`.
+    call loses its result, and adds :data:`TRUNCATION_NOTE` to the system
+    message. If the first kept turn is a user message it is merged into the
+    first user message, so the result never has two user messages in a row.
     Default target: ``TRUNCATE_TARGET * max_context_tokens``. Returns the
     input unchanged (as a new list) when nothing needs to go.
     """
@@ -170,17 +203,13 @@ def truncate_oldest(messages: list[Message], max_context_tokens: int,
     first_user = next((i for i, m in enumerate(messages) if m.role == "user"), None)
     if first_user is None or history_tokens(messages) <= target:
         return list(messages)
-    head = list(messages[:first_user + 1])
-    note = Message("user", TRUNCATION_NOTE)
-    rest = list(messages[first_user + 1:])
-    if rest and rest[0] == note:
-        rest = rest[1:]
-    units = _units(rest)
-    size = history_tokens(head) + history_tokens([note]) + sum(history_tokens(u) for u in units)
+    head = _with_note(list(messages[:first_user + 1]))
+    units = _units(list(messages[first_user + 1:]))
+    size = history_tokens(head) + sum(history_tokens(u) for u in units)
     removed = 0
     while units and size > target:
         size -= history_tokens(units.pop(0))
         removed += 1
     if not removed:
         return list(messages)
-    return head + [note] + [m for u in units for m in u]
+    return _merge_user_runs(head + [m for u in units for m in u])

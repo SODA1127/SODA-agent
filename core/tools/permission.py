@@ -39,7 +39,8 @@ Shell rules, in order:
 ASK: ``interactive=True`` calls ``asker(call, reason) -> bool`` (default
 :func:`console_asker`, y/n on the terminal). Unattended runs (cron, workflow)
 turn ASK into DENY. The ACP server (Phase 5C) passes its own asker that sends
-``session/request_permission``.
+``session/request_permission``. The asker gets the full call; the audit log
+and the ``permission_ask`` event get the :func:`redact_args` form.
 
 This is a guardrail, not a sandbox. The shell tool has no path guard, so these
 checks are the only control on what a command does. Layer 1 regexes search the
@@ -101,6 +102,7 @@ DEFAULT_PROFILE = "workspace-write"
 SHELL_TOOL = "shell"
 WORKSPACE_WRITE_TOOLS = frozenset({"str_replace"})  # path-guarded by the tool itself
 ARGS_PREVIEW_CHARS = 200
+REDACTED = "«redacted»"
 OVERRIDE_KEYS = ("deny", "ask", "allow")
 
 # ── workspace-write shell allowlist (layer 2) ────────────────────────────
@@ -183,8 +185,12 @@ Asker = Callable[[ToolCall, str], bool]
 
 
 def console_asker(call: ToolCall, reason: str) -> bool:
-    """Ask y/n on the terminal. No answer (EOF) is no."""
-    preview = _args_preview(call.args)
+    """Ask y/n on the terminal. No answer (EOF) is no.
+
+    Shows the whole call, not redacted and not cut: a person must see what
+    they approve.
+    """
+    preview = _args_json(call.args)
     try:
         answer = input(f"[permission] {call.name} {preview}\n  {reason}\n  Allow? [y/N] ")
     except (EOFError, KeyboardInterrupt):
@@ -645,12 +651,52 @@ def load_overrides(path: Path | str | None) -> dict[str, list[re.Pattern[str]]]:
     return out
 
 
-def _args_preview(args: Any) -> str:
+def _args_json(args: Any) -> str:
     try:
-        text = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+        return json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
-        text = repr(args)
-    return text[:ARGS_PREVIEW_CHARS]
+        return repr(args)
+
+
+def _args_preview(args: Any) -> str:
+    """Redacted, then cut to :data:`ARGS_PREVIEW_CHARS` (cutting first could split a secret)."""
+    return _args_json(redact_args(args))[:ARGS_PREVIEW_CHARS]
+
+
+# ── secret redaction ─────────────────────────────────────────────────────
+# For what leaves the process (audit log, events), never for the asker.
+
+_SECRET_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(://)[^/\s:@]+:[^/\s@]+@"), rf"\1{REDACTED}@"),  # URL user:password@
+    (re.compile(r"\b(bearer)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), rf"\1 {REDACTED}"),
+    (re.compile(r"\b([\w.-]*(?:token|password|passwd|secret|api[_-]?key))="
+                r"(?:\"[^\"]*\"|'[^']*'|[^\s&;\"']+)", re.IGNORECASE), rf"\1={REDACTED}"),
+    (re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}"), REDACTED),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"), REDACTED),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}"), REDACTED),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}"), REDACTED),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), REDACTED),
+]
+_SECRET_KEY = re.compile(r"(?:token|password|passwd|secret|api[_-]?key|authorization)$", re.IGNORECASE)
+
+
+def redact_secrets(text: str) -> str:
+    """Replace values that look like secrets with :data:`REDACTED`."""
+    for rx, repl in _SECRET_RULES:
+        text = rx.sub(repl, text)
+    return text
+
+
+def redact_args(value: Any) -> Any:
+    """A copy of tool args with every string redacted and secret-named keys blanked."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: REDACTED if isinstance(k, str) and _SECRET_KEY.search(k) and isinstance(v, (str, int, float))
+                else redact_args(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_args(v) for v in value]
+    return value
 
 
 # ── gate ─────────────────────────────────────────────────────────────────
@@ -761,7 +807,7 @@ class PermissionGate:
             "args_preview": _args_preview(call.args),
             "decision": result.decision.value,
             "final": "allow" if result.allowed else "deny",
-            "reason": result.reason,
+            "reason": redact_secrets(result.reason),
         }
         try:
             with self._audit_lock:

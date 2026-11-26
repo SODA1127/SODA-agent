@@ -20,6 +20,8 @@ from core.agents.handoff import (
     summarize,
     truncate_oldest,
 )
+from core.llm.anthropic import to_wire as anthropic_wire
+from core.llm.openai_compat import _to_wire as openai_message
 from core.llm.types import Completion, ContextOverflowError, LLMError, Message, ToolCall
 from core.tools.base import Tool, ToolContext, ToolResult
 from core.tools.registry import ToolRegistry
@@ -101,8 +103,8 @@ def test_truncate_keeps_head_and_pairs():
     msgs = _long_transcript()
     limit = history_tokens(msgs) // 2
     out = truncate_oldest(msgs, limit)
-    assert out[:2] == msgs[:2]
-    assert out[2] == Message("user", TRUNCATION_NOTE)
+    assert out[0].role == "system" and out[0].text.startswith("sys") and TRUNCATION_NOTE in out[0].text
+    assert out[1] == msgs[1]
     assert history_tokens(out) <= int(limit * ho.TRUNCATE_TARGET)
     assert out[-3:] == msgs[-3:]  # newest turn kept
     assert_paired(out)
@@ -118,7 +120,7 @@ def test_truncate_explicit_target_and_note_not_stacked():
     msgs = _long_transcript()
     once = truncate_oldest(msgs, 1_000_000, target_tokens=history_tokens(msgs) // 2)
     twice = truncate_oldest(once, 1_000_000, target_tokens=history_tokens(once) // 2)
-    assert twice.count(Message("user", TRUNCATION_NOTE)) == 1
+    assert sum(m.text.count(TRUNCATION_NOTE) for m in twice) == 1
     assert len(twice) < len(once) < len(msgs)
     assert_paired(twice)
 
@@ -126,7 +128,7 @@ def test_truncate_explicit_target_and_note_not_stacked():
 def test_truncate_can_remove_everything_but_head():
     msgs = _long_transcript(3)
     out = truncate_oldest(msgs, 1_000_000, target_tokens=1)
-    assert out == msgs[:2] + [Message("user", TRUNCATION_NOTE)]
+    assert out == [Message("system", f"sys\n\n{TRUNCATION_NOTE}"), msgs[1]]
 
 
 def test_truncate_drops_orphan_tool_message_first():
@@ -135,6 +137,46 @@ def test_truncate_drops_orphan_tool_message_first():
     out = truncate_oldest(msgs, 1_000_000, target_tokens=history_tokens(msgs) - 10)
     assert_paired(out)
     assert out[-3:] == msgs[-3:]
+
+
+def _no_user_pairs_on_the_wire(msgs: list[Message], provider: str) -> None:
+    if provider == "openai":
+        wire = [openai_message(m) for m in msgs]
+        roles = [w["role"] for w in wire]
+        assert not any(a == b == "user" for a, b in zip(roles, roles[1:])), roles
+        assert any(TRUNCATION_NOTE in (w["content"] or "") for w in wire)
+    else:
+        system, wire = anthropic_wire(msgs)
+        # to_wire merges same-role turns; two user messages in a row would
+        # show up as one user turn with two text blocks
+        for w in wire:
+            texts = [b for b in w["content"] if b["type"] == "text"]
+            assert len(texts) <= 1, w
+        assert TRUNCATION_NOTE in system
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_truncation_never_makes_two_user_messages_in_a_row(provider):
+    msgs = _long_transcript()  # has a "continue" user message after turn 4
+    total = history_tokens(msgs)
+    cut_any = False
+    for target in range(total // 20, total, max(total // 40, 1)):
+        out = truncate_oldest(msgs, 1_000_000, target_tokens=target)
+        if out == msgs:
+            continue
+        cut_any = True
+        _no_user_pairs_on_the_wire(out, provider)
+        assert_paired(out)
+        again = truncate_oldest(out, 1_000_000, target_tokens=target // 2)
+        if again != out:
+            _no_user_pairs_on_the_wire(again, provider)
+    assert cut_any
+
+
+def test_truncation_note_without_system_message_goes_into_the_task():
+    msgs = [Message("user", "task")] + _turn(1) + _turn(2)
+    out = truncate_oldest(msgs, 1_000_000, target_tokens=1)
+    assert out == [Message("user", f"task\n\n{TRUNCATION_NOTE}")]
 
 
 # ── summarize ────────────────────────────────────────────────────────────
@@ -267,7 +309,7 @@ def test_truncation_is_not_counted_as_handoff(tmp_path):
     r = a.run("t", "s")
     assert (r.stop_reason, r.handoffs, r.truncations) == ("end_turn", 0, 1)
     assert handoff_events(events) == [{"count": 0, "reason": "overflow", "mode": "truncated"}]
-    assert Message("user", TRUNCATION_NOTE) in p.calls[-1]
+    assert TRUNCATION_NOTE in p.calls[-1][0].text  # in the system message
     assert events[-1].data["handoffs"] == 0 and events[-1].data["truncations"] == 1
 
 
@@ -287,6 +329,43 @@ def test_summary_failure_falls_back_to_truncation(tmp_path):
     r = a.run("t", "s")
     assert (r.stop_reason, r.handoffs) == ("end_turn", 0)
     assert r.truncations >= 1
+
+
+class SummaryAlwaysFails(ScriptedProvider):
+    """Main calls give ``turns`` tool turns, then an answer; every summary call fails."""
+
+    def __init__(self, turns: int, **kw) -> None:
+        super().__init__([], **kw)
+        self.turns = turns
+        self.summary_calls = 0
+
+    def complete(self, messages, tools, max_output_tokens=4096):
+        self.calls.append(list(messages))
+        self.tools_seen.append(list(tools))
+        if not tools:
+            self.summary_calls += 1
+            raise LLMError("HTTP 500")
+        if self.turns:
+            self.turns -= 1
+            return tools_turn(f"c{self.turns}")
+        return final("ok")
+
+
+def test_failed_summaries_stop_after_two_in_a_row(tmp_path):
+    p = SummaryAlwaysFails(8, max_context_tokens=3000)
+    a, events = agent_for(p, tmp_path)
+    r = a.run("t", "s")
+    assert (r.stop_reason, r.handoffs) == ("end_turn", 0)
+    assert p.summary_calls == ho.MAX_SUMMARY_FAILURES == 2
+    assert r.truncations >= 4  # truncation keeps the run going without more summary calls
+
+
+def test_failed_summary_uses_the_handoff_budget(tmp_path):
+    p = SummaryAlwaysFails(6, max_context_tokens=3000)
+    a, _ = agent_for(p, tmp_path, max_handoffs=1)
+    r = a.run("t", "s")
+    assert r.stop_reason == "end_turn"
+    assert p.summary_calls == 1
 
 
 class AlwaysOverflow(ScriptedProvider):

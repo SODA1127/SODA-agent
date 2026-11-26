@@ -19,6 +19,7 @@ from core.agents.base import BaseAgent, estimate_tokens
 from core.agents.events import AgentEvent
 from core.agents.handoff import (
     MAX_HANDOFFS,
+    MAX_SUMMARY_FAILURES,
     TRUNCATE_TARGET,
     ContextOutcome,
     history_tokens,
@@ -29,7 +30,7 @@ from core.agents.handoff import (
 )
 from core.llm.types import ContextOverflowError, LLMProvider, Message, ToolCall
 from core.tools.base import Tool, ToolContext, ToolResult, truncate_middle
-from core.tools.permission import AuthResult, Decision
+from core.tools.permission import AuthResult, Decision, redact_args, redact_secrets
 from core.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,8 @@ class RunState:
     truncations: int = 0
     reserve_tokens: int = 0  # output limit + tool schemas: room besides the history
     overflow_truncated_round: int = -1  # round in which an overflow already led to truncation
+    failed_summaries: int = 0  # count against max_handoffs
+    summary_fail_streak: int = 0  # failures in a row; MAX_SUMMARY_FAILURES stops summary calls
     tool_calls: list[ToolCall] = field(default_factory=list)
     last_call_key: str | None = None
     repeat_streak: int = 0
@@ -204,13 +207,24 @@ class ToolLoopAgent(BaseAgent):
         window = self.provider.max_context_tokens
         return max(window - state.reserve_tokens, window // 4)
 
+    def _may_summarize(self, state: RunState) -> bool:
+        """A failed summary uses the budget too, and two failures in a row end
+        summary calls for this run: otherwise a broken summary call (an HTTP
+        500, a summary that overflows) is retried every round."""
+        return (state.handoffs + state.failed_summaries < self.config.max_handoffs
+                and state.summary_fail_streak < MAX_SUMMARY_FAILURES)
+
     def _shrink(self, state: RunState, *, overflow: bool) -> ContextOutcome:
-        if state.handoffs < self.config.max_handoffs:
+        if self._may_summarize(state):
             try:
                 summary = self._summarize(state)
             except Exception as e:  # noqa: BLE001 — fall back to truncation
-                logger.warning("[%s] handoff summary failed: %s", self.name, e)
+                state.failed_summaries += 1
+                state.summary_fail_streak += 1
+                logger.warning("[%s] handoff summary failed (%d in a row): %s",
+                               self.name, state.summary_fail_streak, e)
             else:
+                state.summary_fail_streak = 0
                 todos = self.ctx.state.get("todos") or []
                 state.transcript = rebuild(state.system_prompt, state.task, summary, todos)
                 return "handoff"
@@ -321,8 +335,10 @@ class ToolLoopAgent(BaseAgent):
             # Sent after the asker answered: the asker (console, ACP
             # session/request_permission) is what talks to the user; this event
             # tells subscribers what was asked and what the answer was.
-            self._emit("permission_ask", {"id": call.id, "name": call.name, "args": call.args,
-                                          "reason": auth.reason, "allowed": auth.allowed})
+            # Redacted: events leave the process (phone console, logs).
+            self._emit("permission_ask", {"id": call.id, "name": call.name,
+                                          "args": redact_args(call.args),
+                                          "reason": redact_secrets(auth.reason), "allowed": auth.allowed})
         if not auth.allowed:
             return ToolResult(False, f"permission denied: {auth.reason}")
         args = call.args if isinstance(call.args, dict) else {}
