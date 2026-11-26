@@ -102,7 +102,7 @@ export function ScreenHeader({
   back?: string
   right?: ReactNode
   className?: string
-  /** Extra classes for the inner row, e.g. to match a centered page width on desktop. */
+  /** Replaces the inner row's padding, e.g. to match a centered page width on desktop. */
   inner?: string
 }) {
   return (
@@ -112,7 +112,7 @@ export function ScreenHeader({
         className,
       )}
     >
-      <div className={cx('flex min-h-14 items-center gap-1 px-2 lg:px-6', inner)}>
+      <div className={cx('flex min-h-14 items-center gap-1', inner ?? 'px-2 lg:px-6')}>
         {back ? (
           <Link
             to={back}
@@ -161,7 +161,7 @@ export function Segmented<T extends string>({
             disabled={o.disabled}
             onClick={() => onChange(o.value)}
             className={cx(
-              'min-h-10 min-w-0 flex-1 rounded-md px-1 font-mono text-[12px] transition-colors disabled:opacity-40 sm:px-2 sm:text-[13px]',
+              'min-h-11 min-w-0 flex-auto rounded-md px-2 font-mono text-[12.5px] transition-colors disabled:opacity-40 sm:text-[13px]',
               selected ? 'bg-surface text-fg shadow-sm ring-1 ring-border-strong' : 'text-muted hover:text-fg',
             )}
           >

@@ -34,7 +34,7 @@ export function ResultScreen() {
         subtitle={detail.goal}
         back={`/sprints/${detail.id}`}
         right={<StatusBadge state={detail.state} />}
-        inner="lg:mx-auto lg:max-w-5xl lg:px-6"
+        inner="px-2 lg:mx-auto lg:max-w-5xl lg:px-6"
       />
       <div className="mx-auto max-w-5xl space-y-5 px-4 py-5 lg:px-8">
         <div className="space-y-1">

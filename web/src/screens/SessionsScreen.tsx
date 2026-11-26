@@ -16,7 +16,7 @@ export function SessionsScreen() {
       <ScreenHeader
         title="세션"
         subtitle={running.length ? `${running.length}개 실행 중` : undefined}
-        inner="lg:mx-auto lg:max-w-3xl lg:px-6"
+        inner="px-2 lg:mx-auto lg:max-w-3xl lg:px-8"
       />
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-4 lg:px-8 lg:py-6">
         {isLoading && <Spinner />}

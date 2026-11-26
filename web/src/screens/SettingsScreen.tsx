@@ -18,7 +18,7 @@ export function SettingsScreen() {
 
   return (
     <div>
-      <ScreenHeader title="설정" inner="lg:mx-auto lg:max-w-xl lg:px-6" />
+      <ScreenHeader title="설정" inner="px-2 lg:mx-auto lg:max-w-xl lg:px-8" />
       <div className="mx-auto max-w-xl space-y-6 px-4 py-5 lg:px-8">
         <Section title="화면">
           <Card>

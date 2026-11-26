@@ -65,7 +65,7 @@ export function NewSprintScreen() {
 
   return (
     <div>
-      <ScreenHeader title="새 스프린트" inner="lg:mx-auto lg:max-w-xl lg:px-6" />
+      <ScreenHeader title="새 스프린트" inner="px-2 lg:mx-auto lg:max-w-xl lg:px-8" />
       <form onSubmit={onSubmit} className="mx-auto max-w-xl space-y-5 px-4 py-5 lg:px-8" aria-label="새 스프린트">
         <Field label="프로젝트" htmlFor="project">
           <select id="project" className={fieldClass} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
