@@ -1,3 +1,13 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+id: ios
 name: "iOS Engineer"
-category: "mobile"
+version: "1.0.0"
+category: ios
 author: "SODA-agent"
+profile: workspace-write
+output: diff
+# No default verify: xcodebuild needs a project-specific scheme and writes
+# DerivedData under ~/Library, which the sandbox never allows.
+verify: []
+backend: lm_studio
+mcp_servers: []

@@ -17,7 +17,9 @@ def parse(*argv: str):
 
 def test_run_defaults():
     a = parse("run", "--skill", "general", "--goal", "g")
-    assert a.repo is None and a.profile == "workspace-write" and a.backend == "lm_studio"
+    assert a.repo is None and a.profile is None and a.backend is None
+    cfg = cli.config_from_args(a)  # no skill: workspace-write on lm_studio
+    assert cfg.profile == "workspace-write" and cfg.backend == "lm_studio"
     assert a.model is None and a.max_rounds == 30 and a.interactive is False and a.no_sandbox is False
 
 
@@ -36,7 +38,8 @@ def test_bad_profile_rejected():
 
 
 def test_no_sandbox_needs_full(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["cli.py", "run", "--skill", "s", "--goal", "g", "--no-sandbox"])
+    monkeypatch.setattr(sys, "argv", ["cli.py", "run", "--skill", "s", "--goal", "g", "--profile",
+                                      "workspace-write", "--no-sandbox"])
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 2

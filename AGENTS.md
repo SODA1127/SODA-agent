@@ -28,7 +28,8 @@ soda-agent/
 │   ├── feedback.py        ← FeedbackLoop — Guide + Sensor
 │   ├── journal.py         ← 작업 일지
 │   ├── knowledge.py       ← KnowledgeRepository
-│   └── skill_manager.py   ← SkillManager + Skill
+│   ├── skill_manifest.py  ← 스킬 config.yaml 스키마 (SkillManifest), extends 병합, 검증
+│   └── skill_manager.py   ← SkillManager + Skill (id = skills/ 아래 경로)
 ├── skills/                ← 도메인별 스킬 (SKILL.md + config.yaml)
 │   ├── android/
 │   ├── ios/
@@ -51,7 +52,9 @@ soda-agent/
 - Python 3.11+ 사용, 타입 힌트 필수
 - 클래스명: `PascalCase`, 함수/변수명: `snake_case`
 - 에이전트는 반드시 `BaseAgent` 상속
-- 새 스킬: `skills/<category>/<name>/SKILL.md` + `config.yaml` 필수
+- 새 스킬: `skills/<category>/<name>/SKILL.md` + `config.yaml` 필수. `config.yaml`은 `core/skill_manifest.py` 스키마(`id`=경로, `profile`, `output`, `tools`, `verify`, `sandbox_writes`, `extends` …)를 따르고 `python cli.py skills validate`를 통과해야 한다
+- 스킬 `profile`은 상한이다. `--profile`로 좁힐 수는 있어도 넓힐 수 없다. `read-only` 스킬은 쓰기 도구를 받지 않는다
+- `sandbox_writes`는 홈 아래 빌드 캐시(`~/.gradle`, `~/.npm`, `~/.cache` …)만. 홈 자체, `~/Library`, 그 밖의 최상위 dotfile(`~/.ssh`, `~/.config`, `~/.claude`, `~/.zshrc` …)은 거부
 - 새 도구 스크립트: `tools/` 에 배치
 
 ## 절대 금지

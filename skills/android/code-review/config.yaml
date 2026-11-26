@@ -1,8 +1,17 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+id: android/code-review
 name: "Android Code Review"
 version: "1.0.0"
-category: "android"
+category: android
 tags: ["review", "performance", "architecture"]
 author: "SODA-agent Team"
-tools:
-  - id: "static-analyzer"
-    path: "tools/analyze.py"
+# Review only: no edits. The sprint must leave the worktree unchanged and
+# answers with a report (output defaults to report for read-only).
+profile: read-only
+output: report
+tools: [read_file, rg, tree, todo]
+# Trusted default (runs under the sandbox: no network, so --offline).
+verify: ["./gradlew test --offline"]
+backend: lm_studio
+sandbox_writes: ["~/.gradle", "~/.konan"]
+mcp_servers: []

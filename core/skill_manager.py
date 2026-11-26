@@ -1,13 +1,25 @@
 import logging
-import os
 import yaml
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from pydantic import ValidationError
+
+from core.skill_manifest import (
+    BACKENDS,
+    CATEGORIES,
+    ManifestError,
+    ResolvedSkill,
+    SkillManifest,
+    build_index,
+    format_validation_error,
+    resolve,
+)
+
 logger = logging.getLogger(__name__)
 
-VALID_BACKENDS = {"lm_studio", "claude", "gemini"}
-VALID_CATEGORIES = {"android", "ios", "web", "devops", "general", "tools"}
+VALID_BACKENDS = set(BACKENDS)
+VALID_CATEGORIES = set(CATEGORIES)
 
 
 class SkillValidationError(ValueError):
@@ -15,11 +27,29 @@ class SkillValidationError(ValueError):
 
 
 class Skill:
-    def __init__(self, name: str, path: Path):
+    """A skill directory. ``name`` is the directory name, ``id`` the path
+    under ``skills/`` (``android/code-review``). ``manifest`` is set when the
+    skill was resolved by :class:`SkillManager` (``extends`` merged); then
+    ``config`` is the manifest as a dict and ``skill_md`` the merged text."""
+
+    def __init__(self, name: str, path: Path, skill_id: Optional[str] = None):
         self.name = name
         self.path = path
+        self.id = skill_id or name
+        self.manifest: Optional[SkillManifest] = None
         self.config = self._load_config()
         self.skill_md = self._load_skill_md()
+
+    @classmethod
+    def from_resolved(cls, path: Path, resolved: ResolvedSkill) -> "Skill":
+        skill = cls.__new__(cls)
+        skill.name = Path(path).name
+        skill.path = Path(path)
+        skill.id = resolved.manifest.id
+        skill.manifest = resolved.manifest
+        skill.config = resolved.manifest.as_config()
+        skill.skill_md = resolved.skill_md
+        return skill
 
     def _load_config(self) -> Dict:
         # ⚠️ config.yaml 은 exists() 를 통과해도 읽기가 실패할 수 있다 — 권한 없음,
@@ -71,25 +101,24 @@ class Skill:
             return ""
 
     def validate(self) -> List[str]:
-        """Validate skill config and SKILL.md. Returns a list of error messages."""
-        errors: List[str] = []
+        """Validate SKILL.md and config.yaml against the manifest schema
+        (core/skill_manifest.py). Returns a list of error messages.
 
+        A Skill built by :meth:`SkillManager.discover_skills` is already
+        resolved (``extends`` merged); this method checks only this
+        directory's own files.
+        """
+        errors: List[str] = []
         if not self.skill_md.strip():
             errors.append("SKILL.md is missing or empty")
-
-        category = self.config.get("category")
-        if category and category not in VALID_CATEGORIES:
-            errors.append(f"Unknown category '{category}'. Valid: {sorted(VALID_CATEGORIES)}")
-
-        backend = self.config.get("backend")
-        if backend and backend not in VALID_BACKENDS:
-            errors.append(f"Unknown backend '{backend}'. Valid: {sorted(VALID_BACKENDS)}")
-
-        max_tokens = self.config.get("max_tokens")
-        if max_tokens is not None:
-            if not isinstance(max_tokens, int) or max_tokens <= 0:
-                errors.append(f"max_tokens must be a positive int, got {max_tokens!r}")
-
+        if self.manifest is not None:
+            return errors
+        try:
+            SkillManifest(**self.config)
+        except ValidationError as e:
+            errors.extend(format_validation_error(e))
+        except (TypeError, ValueError) as e:
+            errors.append(str(e))
         return errors
 
     def validate_or_raise(self) -> None:
@@ -103,6 +132,12 @@ class Skill:
 
 
 class SkillManager:
+    """Finds skills under ``skills/``, keyed by id (``android/code-review``).
+
+    ``get_skill`` also accepts the directory name (``code-review``) when only
+    one skill has it.
+    """
+
     def __init__(self, skills_dir: str = "skills"):
         # Determine the project root based on this file's location (core/skill_manager.py)
         project_root = Path(__file__).parent.parent.absolute()
@@ -110,17 +145,16 @@ class SkillManager:
         self.skills: Dict[str, Skill] = {}
 
     def discover_skills(self):
-        """Recursively discover skills in the skills directory."""
-        for skill_path in self.skills_dir.rglob("SKILL.md"):
-            parent_dir = skill_path.parent
-            skill_name = parent_dir.name
-            skill = Skill(skill_name, parent_dir)
+        """Load every valid skill (manifest checked, ``extends`` merged).
+        Invalid skills are logged and skipped."""
+        index = build_index(self.skills_dir)
+        for skill_id in sorted(index):
             try:
-                skill.validate_or_raise()
-            except SkillValidationError as e:
-                logger.warning("Skipping invalid skill: %s", e)
+                resolved = resolve(skill_id, index)
+            except ManifestError as e:
+                logger.warning("Skipping invalid skill '%s': %s", skill_id, e)
                 continue
-            self.skills[skill_name] = skill
+            self.skills[skill_id] = Skill.from_resolved(index[skill_id].path, resolved)
 
     def load_all(self) -> Dict[str, Skill]:
         """Discover and load all skills. Returns the skills dictionary."""
@@ -128,11 +162,18 @@ class SkillManager:
         return self.skills
 
     def get_skill(self, name: str) -> Optional[Skill]:
-        """Retrieve a skill by name."""
-        return self.skills.get(name)
+        """A skill by id, or by directory name if exactly one skill has it."""
+        if name in self.skills:
+            return self.skills[name]
+        matches = [s for s in self.skills.values() if s.name == name]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            logger.warning("Skill name '%s' is ambiguous: %s", name, sorted(s.id for s in matches))
+        return None
 
     def list_skills(self) -> List[str]:
-        """Return a sorted list of loaded skills names."""
+        """Return a sorted list of loaded skill ids."""
         return sorted(self.skills.keys())
 
     def get_by_category(self, category: str) -> List[Skill]:

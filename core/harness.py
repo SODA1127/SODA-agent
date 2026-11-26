@@ -11,6 +11,8 @@ from typing import Any, Callable, List, Optional
 
 from core.config import HarnessConfig
 from core.skill_manager import Skill
+from core.skill_manifest import PROFILE_RANK, sandbox_write_paths
+from core.tools.registry import ToolRegistry, default_registry
 from core.agents import PlannerAgent, GeneratorAgent, EvaluatorAgent, SprintContract, EvaluationResult
 from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
@@ -58,6 +60,27 @@ def _compact(value: Any, max_chars: int = EVENT_TEXT_MAX_CHARS) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return _compact(str(value), max_chars)
+
+
+def effective_profile(config_profile: str, skill_profile: Any) -> str:
+    """The narrower of the run's profile and the skill's (the skill's
+    manifest profile is a ceiling). ``None`` skill profile: no ceiling."""
+    if skill_profile is None:
+        return config_profile
+    if skill_profile not in PROFILE_RANK:
+        raise ValueError(f"skill profile {skill_profile!r} is not one of {list(PROFILE_RANK)}")
+    return min(config_profile, skill_profile, key=PROFILE_RANK.__getitem__)
+
+
+def skill_registry(tools: Any, profile: str) -> ToolRegistry:
+    """Built-in tools limited to the skill's ``tools`` list (all when unset).
+    A read-only run gets only the read-only tools: the model never sees a
+    tool the gate would deny."""
+    reg = default_registry()
+    names = list(tools) if isinstance(tools, (list, tuple)) else reg.names()
+    if profile == "read-only":
+        names = [n for n in names if n in reg and reg.get(n).read_only]
+    return reg.subset(names)
 
 
 class HarnessState(Enum):
@@ -266,6 +289,7 @@ class Harness:
         result = SprintResult(goal=user_goal, state=HarnessState.INIT)
         cfg = self.config
         sandbox = cfg.use_sandbox
+        profile = cfg.profile
         ws: Optional[SprintWorkspace] = None
         sprint_tmp: Optional[Path] = None
         passed = False
@@ -276,10 +300,18 @@ class Harness:
         error: Optional[str] = None
 
         self._log(f"\n🚀 Repo sprint: {user_goal}")
-        self._log(f"   Skill: {self.skill.name} | repo: {cfg.repo} | profile: {cfg.profile} | "
-                  f"sandbox: {'on' if sandbox else 'off'} | max retries: {self.max_retries}")
         try:
-            gate = self.gate or PermissionGate(cfg.profile, interactive=cfg.interactive, asker=self.asker)
+            skill_config = getattr(self.skill, "config", None) or {}
+            profile = effective_profile(cfg.profile, skill_config.get("profile"))
+            if profile != cfg.profile:
+                sandbox = True  # narrowed from the config's profile: never run unsandboxed
+            sandbox_writes = sandbox_write_paths(skill_config.get("sandbox_writes"))
+            registry = skill_registry(skill_config.get("tools"), profile)
+            self._log(f"   Skill: {self.skill.name} | repo: {cfg.repo} | profile: {profile} | "
+                      f"sandbox: {'on' if sandbox else 'off'} | max retries: {self.max_retries}")
+            if sandbox_writes:
+                self._log(f"   sandbox writes: {', '.join(str(p) for p in sandbox_writes)}")
+            gate = self.gate or PermissionGate(profile, interactive=cfg.interactive, asker=self.asker)
             provider = self.provider
             if provider is None:
                 from core.llm import provider_for
@@ -297,7 +329,6 @@ class Harness:
             contract = self.planner.plan(goal=user_goal, skill_md=self.skill.skill_md, knowledge=knowledge)
             contract.status = "active"
             result.contract = contract
-            skill_config = getattr(self.skill, "config", None) or {}
             verify = resolve_verify_commands(contract, skill_config.get("verify"))
             self._log(f"   ✓ {len(contract.steps)} steps, {len(verify)} verify command(s) "
                       f"({verify[0].source if verify else 'none'})")
@@ -316,6 +347,7 @@ class Harness:
                     self._loop_listener(attempt),
                     verify_commands=[v.command for v in verify], max_rounds=cfg.max_rounds,
                     sandbox=sandbox, cancel=self.cancel, tmp_dir=sprint_tmp,
+                    registry=registry, sandbox_writes=sandbox_writes,
                 )
                 result.loop = loop
                 result.implementation = loop.final_text
@@ -330,7 +362,8 @@ class Harness:
                 self._phase(HarnessState.EVALUATING, attempt)
                 diff_text = diff(ws)
                 report = run_real_sensors(ws, contract, verify, gate=gate, sandbox=sandbox,
-                                          diff_text=diff_text, tmp_dir=sprint_tmp, cancel=self.cancel)
+                                          diff_text=diff_text, tmp_dir=sprint_tmp, cancel=self.cancel,
+                                          extra_writes=sandbox_writes)
                 for name, ok, evidence in report.checks:
                     self._emit({"type": "sensor", "name": name, "passed": ok,
                                 "evidence": redact_secrets(evidence), "attempt": attempt})

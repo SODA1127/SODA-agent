@@ -1,3 +1,13 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+id: web/frontend
 name: "Frontend Engineer"
-category: "web"
+version: "1.0.0"
+category: web
 author: "SODA-agent"
+profile: workspace-write
+output: diff
+# Trusted default; node_modules must already be installed (sandbox: no network).
+verify: ["npm test"]
+backend: lm_studio
+sandbox_writes: ["~/.npm", "~/.cache"]
+mcp_servers: []

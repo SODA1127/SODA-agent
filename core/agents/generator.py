@@ -81,19 +81,23 @@ Implement every step. Be specific and complete."""
         cancel: Optional[threading.Event] = None,
         registry: Optional[ToolRegistry] = None,
         tmp_dir: Optional[Path] = None,
+        sandbox_writes: Sequence[Path] = (),
     ) -> LoopResult:
         """Run the plan with real tools in the sprint worktree ``ws`` (a
         :class:`core.workspace.SprintWorkspace` or anything with ``.path``).
 
         The LLM is reached only through ``provider`` (core/llm). ``feedback``
         carries the previous attempt's summary and failure evidence.
+        ``sandbox_writes``: extra sandbox write roots (the skill's checked
+        ``sandbox_writes``, e.g. ``~/.gradle``).
         """
         system_prompt, prompt = self._prompts(contract, skill_md, guide, feedback)
         system_prompt = f"{system_prompt}\n\n{TOOL_LOOP_INSTRUCTIONS}"
         if verify_commands:
             listed = "\n".join(f"- {c}" for c in verify_commands)
             prompt = f"{prompt}\n\nVerify commands (run them with the shell tool; all must exit 0):\n{listed}"
-        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir, cancel=cancel)
+        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir, cancel=cancel,
+                          sandbox_extra_writes=tuple(sandbox_writes))
         agent = ToolLoopAgent(
             provider,
             registry or default_registry(),

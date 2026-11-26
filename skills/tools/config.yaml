@@ -1,4 +1,15 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+# This skill runs tools/ajou_downloader.py, which needs the network. Repo
+# sprints run shell in the sandbox without network, so use it in text mode
+# (cli.py run without --repo) or call the script directly.
+id: tools
 name: "Ajou Lecture Downloader"
-category: "tools"
+version: "1.0.0"
+category: tools
 author: "SODA-agent"
 trigger: "portfolio.ajou.ac.kr/em/"
+profile: workspace-write
+output: diff
+verify: []
+backend: lm_studio
+mcp_servers: []

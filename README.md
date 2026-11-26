@@ -25,8 +25,10 @@ The core `Harness` orchestrates three specialized agents:
 ### Skills
 Skills are isolated directories containing:
 - `SKILL.md`: System instructions for the LLM.
-- `config.yaml`: Metadata and tool bindings.
-- `tools/`: Python/Bash scripts for domain-specific actions.
+- `config.yaml`: the skill manifest (`core/skill_manifest.py`): `id` (its path under
+  `skills/`), `profile` (permission ceiling), `output` (`diff` or `report`), `tools`,
+  trusted `verify` commands, `backend`, `sandbox_writes` (build caches like `~/.gradle`),
+  `extends` (parent skill). Check every skill with `python cli.py skills validate`.
 
 ## 🛠 Getting Started
 

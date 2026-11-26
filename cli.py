@@ -1,8 +1,12 @@
 import argparse
 import sys
+from pathlib import Path
+from typing import Any, Optional
+
 from pydantic import ValidationError
 from core.config import PROFILES, HarnessConfig
 from core.skill_manager import SkillManager
+from core.skill_manifest import PROFILE_RANK, build_index, validate_all
 from core.harness import Harness, HarnessState
 from core.agents.base import ContextWindowExceededError
 
@@ -16,15 +20,23 @@ def build_parser() -> argparse.ArgumentParser:
     # List command
     subparsers.add_parser("list", help="List all available skills")
 
+    # Skills commands
+    skills_parser = subparsers.add_parser("skills", help="Skill manifest commands")
+    skills_sub = skills_parser.add_subparsers(dest="skills_command", required=True)
+    validate_parser = skills_sub.add_parser("validate", help="Validate every skill manifest; exit 1 on errors")
+    validate_parser.add_argument("--dir", default=None, help="Skills directory (default: skills/)")
+
     # Run command
     run_parser = subparsers.add_parser("run", help="Run a task with a specific skill")
     run_parser.add_argument("--skill", required=True, help="The skill to use")
     run_parser.add_argument("--goal", required=True, help="The goal to achieve")
     run_parser.add_argument("--repo", default=None,
                             help="Target git repo: the agent edits a worktree of it with real tools")
-    run_parser.add_argument("--profile", choices=PROFILES, default="workspace-write",
-                            help="Permission profile for tool calls (default: workspace-write)")
-    run_parser.add_argument("--backend", choices=BACKENDS, default="lm_studio", help="LLM backend")
+    run_parser.add_argument("--profile", choices=PROFILES, default=None,
+                            help="Permission profile for tool calls (default: the skill's profile; "
+                                 "it cannot be wider than the skill's)")
+    run_parser.add_argument("--backend", choices=BACKENDS, default=None,
+                            help="LLM backend (default: the skill's backend, else lm_studio)")
     run_parser.add_argument("--model", default=None, help="Model name for the tool loop")
     run_parser.add_argument("--max-rounds", type=int, default=30, help="LLM calls per attempt (default 30)")
     run_parser.add_argument("--interactive", action="store_true",
@@ -34,16 +46,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def config_from_args(args: argparse.Namespace) -> HarnessConfig:
+def config_from_args(args: argparse.Namespace, skill: Any = None) -> HarnessConfig:
+    """HarnessConfig for ``run``. Profile and backend default to the skill's
+    manifest; ``--profile`` may narrow the skill's profile, never widen it
+    (``ValueError``)."""
+    skill_config = (getattr(skill, "config", None) or {}) if skill is not None else {}
+    skill_profile = skill_config.get("profile")
+    profile = args.profile or skill_profile or "workspace-write"
+    if skill_profile in PROFILE_RANK and PROFILE_RANK[profile] > PROFILE_RANK[skill_profile]:
+        raise ValueError(f"--profile {profile} is wider than the skill's profile {skill_profile}")
+    if args.no_sandbox and profile != "full":
+        raise ValueError("--no-sandbox is allowed only with --profile full")
     return HarnessConfig(
-        backend=args.backend,
+        backend=args.backend or skill_config.get("backend") or "lm_studio",
         model=args.model,
         repo=args.repo,
-        profile=args.profile,
+        profile=profile,
         max_rounds=args.max_rounds,
         interactive=args.interactive,
         sandbox=False if args.no_sandbox else None,
     )
+
+
+def validate_skills(skills_dir: Optional[str]) -> int:
+    """Print every skill's status. Returns the exit code (1 on any error)."""
+    root = Path(skills_dir) if skills_dir else Path(__file__).resolve().parent / "skills"
+    ids = sorted(build_index(root))
+    errors = validate_all(root)
+    for sid in ids:
+        if sid in errors:
+            print(f"FAIL {sid}")
+            for e in errors[sid]:
+                print(f"     - {e}")
+        else:
+            print(f"ok   {sid}")
+    if errors:
+        print(f"\n{len(errors)} of {len(ids)} skill(s) invalid")
+        return 1
+    print(f"\n{len(ids)} skill(s) valid")
+    return 0
 
 
 def print_repo_result(sprint) -> None:
@@ -71,8 +112,14 @@ def main():
     try:
         parser = build_parser()
         args = parser.parse_args()
-        if args.command == "run" and args.no_sandbox and args.profile != "full":
+        if args.command == "run" and args.no_sandbox and args.profile not in (None, "full"):
             parser.error("--no-sandbox is allowed only with --profile full")
+
+        if args.command == "skills":
+            code = validate_skills(args.dir)
+            if code:
+                sys.exit(code)
+            return
 
         sm = SkillManager()
         sm.discover_skills()
@@ -92,7 +139,11 @@ def main():
                 print(f"Error: Skill '{args.skill}' not found.")
                 sys.exit(1)
 
-            harness = Harness(skill, config=config_from_args(args))
+            try:
+                config = config_from_args(args, skill)
+            except ValueError as e:
+                parser.error(str(e))
+            harness = Harness(skill, config=config)
             results = harness.run_sprint(args.goal)
 
             if args.repo:

@@ -158,7 +158,8 @@ def _check_syntax(ws: SprintWorkspace) -> Check:
 
 
 def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, sandbox: bool,
-                timeout_s: float, tmp_dir: Path | None, cancel: threading.Event | None) -> Check:
+                timeout_s: float, tmp_dir: Path | None, cancel: threading.Event | None,
+                extra_writes: tuple[Path, ...] = ()) -> Check:
     name = f"verify: {cmd.command}"
     shell = ShellTool()
     args = {"command": cmd.command, "timeout_s": timeout_s}
@@ -173,7 +174,7 @@ def _run_verify(index: int, cmd: VerifyCommand, ws: SprintWorkspace, gate: Any, 
             logger.info("verify command denied: %s (%s)", cmd.command, reason)
             return (name, False, DENIED_PREFIX + reason)
     ctx = ToolContext(cwd=ws.path, max_result_bytes=EVIDENCE_MAX_BYTES, sandbox=sandbox, tmp_dir=tmp_dir,
-                      cancel=cancel)
+                      cancel=cancel, sandbox_extra_writes=extra_writes)
     result = shell.run(args, ctx)
     return (name, result.ok, result.text)
 
@@ -189,10 +190,12 @@ def run_real_sensors(
     diff_text: str | None = None,
     tmp_dir: Path | None = None,
     cancel: threading.Event | None = None,
+    extra_writes: Sequence[Path] = (),
 ) -> RealSensorReport:
     """Run every check. ``gate`` defaults to an unattended workspace-write gate
     without overrides or audit log. Plain strings in ``verify_commands`` are
-    untrusted."""
+    untrusted. ``extra_writes``: more sandbox write roots (the skill's
+    ``sandbox_writes``)."""
     if gate is None:
         gate = PermissionGate("workspace-write", overrides_path=None, audit_path=None)
     commands: Sequence[VerifyCommand] = [
@@ -210,7 +213,8 @@ def run_real_sensors(
             if cancel is not None and cancel.is_set():
                 checks.append((f"verify: {cmd.command}", False, CANCELLED_EVIDENCE))
                 continue
-            checks.append(_run_verify(i, cmd, ws, gate, sandbox, timeout_s, tmp_dir, cancel))
+            checks.append(_run_verify(i, cmd, ws, gate, sandbox, timeout_s, tmp_dir, cancel,
+                                      tuple(extra_writes)))
     else:
         checks.append(("verify", True, "no verify command (contract and skill have none); skipped"))
     checks.append(_check_forbidden(contract, text))
