@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-e2e/
+screenshots/
+test-results/
+playwright-report/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.local

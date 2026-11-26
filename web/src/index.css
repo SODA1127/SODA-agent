@@ -1,0 +1,176 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-run: var(--run);
+  --color-run-soft: var(--run-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-fail: var(--fail);
+  --color-fail-soft: var(--fail-soft);
+  --color-cancel: var(--cancel);
+  --color-cancel-soft: var(--cancel-soft);
+  --color-warn: var(--warn);
+  --color-add-bg: var(--add-bg);
+  --color-add-fg: var(--add-fg);
+  --color-del-bg: var(--del-bg);
+  --color-del-fg: var(--del-fg);
+  --color-hunk: var(--hunk);
+
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic',
+    sans-serif;
+  --font-mono:
+    ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'D2Coding', 'Liberation Mono', monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f6f6f7;
+  --surface: #ffffff;
+  --surface-2: #f0f0f2;
+  --border: #e2e2e6;
+  --border-strong: #cdcdd3;
+  --fg: #16171a;
+  --muted: #5b5e66;
+  --faint: #8a8d95;
+  --accent: #2b59e0;
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(43 89 224 / 0.09);
+  --run: #2b59e0;
+  --run-soft: rgb(43 89 224 / 0.09);
+  --ok: #17794a;
+  --ok-soft: rgb(23 121 74 / 0.1);
+  --fail: #c4302b;
+  --fail-soft: rgb(196 48 43 / 0.09);
+  --cancel: #6a6e77;
+  --cancel-soft: rgb(106 110 119 / 0.12);
+  --warn: #a35f00;
+  --add-bg: rgb(23 121 74 / 0.09);
+  --add-fg: #12603b;
+  --del-bg: rgb(196 48 43 / 0.08);
+  --del-fg: #9c2622;
+  --hunk: #6a6e77;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0e0f12;
+    --surface: #15171b;
+    --surface-2: #1c1e23;
+    --border: #272a30;
+    --border-strong: #363a42;
+    --fg: #e8e9eb;
+    --muted: #9b9ea6;
+    --faint: #6d7179;
+    --accent: #7d9bff;
+    --accent-fg: #0e0f12;
+    --accent-soft: rgb(125 155 255 / 0.12);
+    --run: #7d9bff;
+    --run-soft: rgb(125 155 255 / 0.12);
+    --ok: #4cc08a;
+    --ok-soft: rgb(76 192 138 / 0.12);
+    --fail: #f0675f;
+    --fail-soft: rgb(240 103 95 / 0.12);
+    --cancel: #8e929b;
+    --cancel-soft: rgb(142 146 155 / 0.14);
+    --warn: #e0a14a;
+    --add-bg: rgb(76 192 138 / 0.11);
+    --add-fg: #7fd9ad;
+    --del-bg: rgb(240 103 95 / 0.11);
+    --del-fg: #f59a94;
+    --hunk: #8e929b;
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility px-safe {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+@utility wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@keyframes soda-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 50%, transparent);
+    opacity: 1;
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+    opacity: 0.85;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    opacity: 1;
+  }
+}
+
+@keyframes soda-sheet-in {
+  from {
+    transform: translateY(16px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-soda-pulse {
+  animation: soda-pulse 1.6s ease-out infinite;
+}
+.animate-sheet-in {
+  animation: soda-sheet-in 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-soda-pulse,
+  .animate-sheet-in {
+    animation: none;
+  }
+}
