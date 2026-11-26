@@ -5,3 +5,5 @@ pydantic>=2
 pyyaml
 requests
 pytest
+# MCP/ACP (core/protocols/) are hand-rolled on JSON-RPC: no SDK needed at run time.
+# Optional: mcp>=1.0 — only tests/protocols/test_mcp_server.py's interop test uses it (skipped without it).

@@ -1,8 +1,15 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+id: android/migration
 name: "Android Migration"
 version: "1.0.0"
-category: "android"
+category: android
 tags: ["migration", "kotlin", "compose"]
 author: "SODA-agent Team"
-tools:
-  - id: "j2k-converter"
-    path: "tools/j2k.py"
+profile: workspace-write
+output: diff
+# Trusted default (runs under the sandbox: no network, so --offline).
+verify: ["./gradlew test --offline"]
+backend: lm_studio
+# Data-only caches; ~/.gradle itself (init.d, native) and ~/.konan/dependencies hold code.
+sandbox_writes: ["~/.gradle/caches", "~/.gradle/wrapper/dists", "~/.konan/cache"]
+mcp_servers: []

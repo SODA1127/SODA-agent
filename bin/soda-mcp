@@ -1,0 +1,10 @@
+#!/usr/bin/env -S python3 -I
+"""soda-mcp: SODA's built-in tools as an MCP server on stdio (see core/protocols/mcp_server.py)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from core.protocols.mcp_server import main  # noqa: E402
+
+sys.exit(main())

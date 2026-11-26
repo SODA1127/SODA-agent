@@ -1,0 +1,14 @@
+# jobs/config.yaml 의 compose-blog-thu 와 같은 잡. 실행: python cli.py workflow run compose-blog-thu
+# 스케줄은 openclaw cron 이 가진다 (schedule 은 기록용).
+# shell step 은 sandbox 없이 돈다 (core/workflow/executor.py 참고).
+id: compose-blog-thu
+name: "Compose Internals 블로그 포스팅 (목요일)"
+trigger: schedule
+schedule: "0 9 * * 4"
+tz: Asia/Seoul
+steps:
+  - id: compose
+    shell:
+      command: "bash jobs/blog/compose_blog.sh"
+      timeout_s: 3600
+      env_file: jobs/.env

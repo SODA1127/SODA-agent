@@ -8,6 +8,19 @@ from .result import TypedResult
 
 logger = logging.getLogger(__name__)
 
+JUDGE_DIFF_MAX_CHARS = 24_000
+JUDGE_EVIDENCE_MAX_BYTES = 8192
+
+VERDICT_SYSTEM_PROMPT = """You are a strict code reviewer. Evaluate whether the implementation satisfies ALL criteria.
+
+Respond in EXACTLY this format:
+RESULT: PASS
+SCORE: 85
+ISSUES:
+- issue description (or "None" if no issues)
+FEEDBACK:
+Detailed explanation of what passed and what needs improvement."""
+
 
 @dataclass
 class EvaluationResult:
@@ -42,18 +55,34 @@ Project Context:
 
     def sense(self, contract: SprintContract, implementation: str) -> TypedResult[EvaluationResult]:
         """Sensor feedback loop — runs AFTER generation to validate correctness."""
+        return self._verdict(contract, f"Implementation:\n{implementation}")
+
+    def judge(self, contract: SprintContract, diff_text: str, sensor_report) -> TypedResult[EvaluationResult]:
+        """LLM verdict on a real diff (layer 2). Call only after the measured
+        sensors (core/sensors.py) passed; their evidence goes into the prompt."""
+        if len(diff_text) > JUDGE_DIFF_MAX_CHARS:
+            cut = len(diff_text) - JUDGE_DIFF_MAX_CHARS
+            diff_text = diff_text[:JUDGE_DIFF_MAX_CHARS] + f"\n[... {cut} chars of diff cut ...]"
+        evidence = sensor_report.summary(JUDGE_EVIDENCE_MAX_BYTES)
+        body = (f"Implementation (git diff of the sprint worktree):\n```diff\n{diff_text}\n```\n\n"
+                f"Measured checks (commands really ran in the worktree):\n{evidence}")
+        return self._verdict(contract, body)
+
+    def judge_report(self, contract: SprintContract, report_text: str, sensor_report) -> TypedResult[EvaluationResult]:
+        """LLM verdict on a read-only run (report mode): the agent's final
+        report plus the measured evidence (worktree unchanged, verify output)."""
+        if len(report_text) > JUDGE_DIFF_MAX_CHARS:
+            cut = len(report_text) - JUDGE_DIFF_MAX_CHARS
+            report_text = report_text[:JUDGE_DIFF_MAX_CHARS] + f"\n[... {cut} chars of report cut ...]"
+        evidence = sensor_report.summary(JUDGE_EVIDENCE_MAX_BYTES)
+        body = ("Implementation (a read-only run: the agent changed no file and wrote this report):\n"
+                f"<report>\n{report_text}\n</report>\n\n"
+                f"Measured checks (commands really ran in the worktree):\n{evidence}")
+        return self._verdict(contract, body)
+
+    def _verdict(self, contract: SprintContract, body: str) -> TypedResult[EvaluationResult]:
         criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
         forbidden_str = "\n".join(f"- {f}" for f in contract.forbidden) if contract.forbidden else "None"
-
-        system_prompt = """You are a strict code reviewer. Evaluate whether the implementation satisfies ALL criteria.
-
-Respond in EXACTLY this format:
-RESULT: PASS
-SCORE: 85
-ISSUES:
-- issue description (or "None" if no issues)
-FEEDBACK:
-Detailed explanation of what passed and what needs improvement."""
 
         prompt = f"""Goal: {contract.goal}
 
@@ -63,13 +92,12 @@ Success Criteria (ALL must be met):
 Forbidden (must not appear):
 {forbidden_str}
 
-Implementation:
-{implementation}
+{body}
 
 Does this implementation fully satisfy every success criterion?"""
 
         try:
-            response = self.execute(prompt=prompt, system_prompt=system_prompt)
+            response = self.execute(prompt=prompt, system_prompt=VERDICT_SYSTEM_PROMPT)
         except Exception as e:
             return TypedResult.fail(f"Evaluation failed: {e}")
 

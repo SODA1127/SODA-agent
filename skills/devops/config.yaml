@@ -1,3 +1,11 @@
+# Skill manifest — schema: core/skill_manifest.py (check: python cli.py skills validate)
+id: devops
 name: "DevOps Engineer"
-category: "infra"
+version: "1.0.0"
+category: devops
 author: "SODA-agent"
+profile: workspace-write
+output: diff
+verify: []
+backend: lm_studio
+mcp_servers: []

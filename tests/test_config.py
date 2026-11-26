@@ -1,6 +1,7 @@
 """Tests for core.config."""
+import os
 import sys
-sys.path.insert(0, '/Users/leekijung/Documents/git/SODA-agent')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.config import HarnessConfig
 
@@ -38,6 +39,50 @@ def test_config_case_sensitive():
     except Exception:
         pass  # Expected
 
+
+
+def test_repo_sprint_defaults():
+    c = HarnessConfig()
+    assert c.repo is None
+    assert c.profile == "workspace-write"
+    assert c.max_rounds == 30
+    assert c.interactive is False
+    assert c.sandbox is None
+    assert c.use_sandbox is True
+
+
+def test_profile_validated():
+    import pytest
+    from pydantic import ValidationError
+    for p in ("read-only", "workspace-write", "full"):
+        assert HarnessConfig(profile=p).profile == p
+    with pytest.raises(ValidationError):
+        HarnessConfig(profile="yolo")
+
+
+def test_sandbox_defaults_by_profile():
+    assert HarnessConfig(profile="read-only").use_sandbox is True
+    assert HarnessConfig(profile="workspace-write").use_sandbox is True
+    assert HarnessConfig(profile="full").use_sandbox is False
+    assert HarnessConfig(profile="full", sandbox=True).use_sandbox is True
+
+
+def test_sandbox_off_only_with_full():
+    import pytest
+    from pydantic import ValidationError
+    assert HarnessConfig(profile="full", sandbox=False).use_sandbox is False
+    for p in ("read-only", "workspace-write"):
+        with pytest.raises(ValidationError):
+            HarnessConfig(profile=p, sandbox=False)
+
+
+def test_max_rounds_bounds():
+    import pytest
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        HarnessConfig(max_rounds=0)
+    with pytest.raises(ValidationError):
+        HarnessConfig(max_rounds=1000)
 
 if __name__ == "__main__":
     import traceback

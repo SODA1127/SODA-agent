@@ -1,6 +1,7 @@
 """Tests for core.agents.evaluator."""
+import os
 import sys
-sys.path.insert(0, '/Users/leekijung/Documents/git/SODA-agent')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.agents.evaluator import EvaluationResult
 
@@ -52,6 +53,46 @@ def test_parse_junk_text():
     assert result.passed is False
     assert result.score == 0
 
+
+
+def _judge_with(monkeypatch, response, diff_text="+x = 1\n"):
+    from core.agents.evaluator import EvaluatorAgent
+    from core.agents.planner import SprintContract
+    from core.sensors import RealSensorReport
+    seen = {}
+
+    def fake_execute(self, prompt, system_prompt, context=None):
+        seen["prompt"], seen["system"] = prompt, system_prompt
+        return response
+
+    monkeypatch.setattr(EvaluatorAgent, "execute", fake_execute)
+    report = RealSensorReport(True, [("verify: pytest -q", True, "exit_code: 0\n3 passed")])
+    contract = SprintContract(goal="fix add", success_criteria=["add works"], forbidden=["skip tests"])
+    return EvaluatorAgent().judge(contract, diff_text, report), seen
+
+
+def test_judge_uses_diff_and_sensor_evidence(monkeypatch):
+    result, seen = _judge_with(monkeypatch, "RESULT: PASS\nSCORE: 90\nISSUES:\nNone\nFEEDBACK:\nok")
+    ev = result.unwrap()
+    assert ev.passed and ev.score == 90
+    assert "+x = 1" in seen["prompt"]
+    assert "3 passed" in seen["prompt"] and "verify: pytest -q" in seen["prompt"]
+    assert "add works" in seen["prompt"] and "skip tests" in seen["prompt"]
+    assert "RESULT: PASS" in seen["system"]  # same verdict format as sense()
+
+
+def test_judge_cuts_long_diff(monkeypatch):
+    from core.agents.evaluator import JUDGE_DIFF_MAX_CHARS
+    assert JUDGE_DIFF_MAX_CHARS == 24_000
+    big = "+" + "a" * 100_000
+    _, seen = _judge_with(monkeypatch, "RESULT: FAIL\nSCORE: 10", diff_text=big)
+    assert len(seen["prompt"]) < 40_000
+    assert "chars of diff cut" in seen["prompt"]
+
+
+def test_judge_without_verdict_fails(monkeypatch):
+    result, _ = _judge_with(monkeypatch, "[Evaluator] lm_studio error: down")
+    assert not result.is_ok() and "no verdict" in result.error
 
 if __name__ == "__main__":
     import traceback

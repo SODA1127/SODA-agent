@@ -1,6 +1,7 @@
 """Tests for core.skill_manager."""
+import os
 import sys
-sys.path.insert(0, '/Users/leekijung/Documents/git/SODA-agent')
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pathlib import Path
 
 from core.skill_manager import SkillManager, Skill

@@ -1,0 +1,14 @@
+# jobs/config.yaml 의 daily-economy-briefing 과 같은 잡. 실행: python cli.py workflow run daily-economy-briefing
+# 스케줄은 openclaw cron 이 가진다 (schedule 은 기록용). 스크립트가 직접 gmail·telegram·kakao 로 보낸다.
+# shell step 은 sandbox 없이 돈다 (core/workflow/executor.py 참고).
+id: daily-economy-briefing
+name: "경제 트렌드 브리핑 (매일)"
+trigger: schedule
+schedule: "0 9 * * *"
+tz: Asia/Seoul
+steps:
+  - id: brief
+    shell:
+      command: "bash jobs/briefing/daily_brief.sh"
+      timeout_s: 3600
+      env_file: jobs/.env

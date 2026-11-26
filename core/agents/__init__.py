@@ -3,6 +3,8 @@ from .generator import GeneratorAgent
 from .evaluator import EvaluatorAgent, EvaluationResult
 from .result import TypedResult
 from .base import BaseAgent, ContextWindowExceededError
+from .events import AgentEvent
+from .tool_loop import LoopConfig, LoopResult, ToolLoopAgent
 
 __all__ = [
     "PlannerAgent",
@@ -13,4 +15,8 @@ __all__ = [
     "TypedResult",
     "BaseAgent",
     "ContextWindowExceededError",
+    "AgentEvent",
+    "LoopConfig",
+    "LoopResult",
+    "ToolLoopAgent",
 ]

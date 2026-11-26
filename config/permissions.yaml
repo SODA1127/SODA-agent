@@ -1,0 +1,26 @@
+# Permission overrides for core/tools/permission.py (PermissionGate).
+# This file holds comments only, so it changes nothing. Valid YAML (empty).
+#
+# Rules apply to shell commands only. Each entry is a Python regex, searched
+# anywhere in the command (re.search). Order:
+#   built-in deny (sudo, rm -rf /, curl | sh, git push, ...)  -- cannot be lifted
+#   profile read-only                                         -- shell is DENY, always
+#   deny                                                      -- every profile
+#   profile full                                              -- ALLOW; ask/allow do nothing
+#   workspace-write: allowlist DENY (write outside) > ask > allow > allowlist
+#
+# "allow" works only in workspace-write, and only lifts an ASK of the
+# allowlist. It applies only to a simple command (no ; & | ` $( < > or
+# newline), so "^pip list" cannot approve "pip list; nc x".
+# "ask" does nothing in full: full allows everything the deny list lets pass.
+# ASK means: interactive CLI asks y/n; unattended runs (cron, workflow) deny.
+#
+# Example:
+#
+# deny:
+#   - '^make deploy\b'
+# ask:
+#   - '^make\b'
+# allow:
+#   - '^pip install -e \.$'
+#   - '^pip list$'
