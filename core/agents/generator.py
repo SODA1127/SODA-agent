@@ -1,5 +1,20 @@
+import threading
+from collections.abc import Callable, Sequence
+from typing import Any, Optional
+
 from .base import BaseAgent
+from .events import AgentEvent
 from .planner import SprintContract
+from .tool_loop import LoopConfig, LoopResult, ToolLoopAgent
+from core.tools.base import ToolContext
+from core.tools.registry import ToolRegistry, default_registry
+
+TOOL_LOOP_INSTRUCTIONS = """You work inside a git worktree of the target repository through tools.
+- Change real files with the tools (str_replace to edit or create, read_file/rg/tree to look).
+- Run the verify commands yourself with the shell tool and fix what fails before you stop.
+- Do not only describe changes: the sprint is judged on the actual diff and the verify results.
+- Network is off and writes outside the worktree fail. Do not commit or push; the harness commits.
+- When everything passes, answer with a short summary of what you changed, without a tool call."""
 
 
 class GeneratorAgent(BaseAgent):
@@ -11,13 +26,7 @@ class GeneratorAgent(BaseAgent):
             backend=backend,
         )
 
-    def generate(
-        self,
-        contract: SprintContract,
-        skill_md: str,
-        guide: str = "",
-        feedback: str = "",
-    ) -> str:
+    def _prompts(self, contract: SprintContract, skill_md: str, guide: str, feedback: str) -> tuple[str, str]:
         steps_str = "\n".join(f"{i+1}. {s}" for i, s in enumerate(contract.steps))
         criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
         forbidden_str = "\n".join(f"- {f}" for f in contract.forbidden) if contract.forbidden else "None"
@@ -42,5 +51,55 @@ Success criteria (all must be satisfied):
 {retry_block}
 
 Implement every step. Be specific and complete."""
+        return system_prompt, prompt
 
+    def generate(
+        self,
+        contract: SprintContract,
+        skill_md: str,
+        guide: str = "",
+        feedback: str = "",
+    ) -> str:
+        system_prompt, prompt = self._prompts(contract, skill_md, guide, feedback)
         return self.execute(prompt=prompt, system_prompt=system_prompt)
+
+    def generate_in(
+        self,
+        ws: Any,
+        contract: SprintContract,
+        skill_md: str,
+        guide: str,
+        feedback: str,
+        provider: Any,
+        gate: Any,
+        on_event: Optional[Callable[[AgentEvent], Any]] = None,
+        *,
+        verify_commands: Sequence[str] = (),
+        max_rounds: int = 30,
+        sandbox: bool = True,
+        cancel: Optional[threading.Event] = None,
+        registry: Optional[ToolRegistry] = None,
+    ) -> LoopResult:
+        """Run the plan with real tools in the sprint worktree ``ws`` (a
+        :class:`core.workspace.SprintWorkspace` or anything with ``.path``).
+
+        The LLM is reached only through ``provider`` (core/llm). ``feedback``
+        carries the previous attempt's summary and failure evidence.
+        """
+        system_prompt, prompt = self._prompts(contract, skill_md, guide, feedback)
+        system_prompt = f"{system_prompt}\n\n{TOOL_LOOP_INSTRUCTIONS}"
+        if verify_commands:
+            listed = "\n".join(f"- {c}" for c in verify_commands)
+            prompt = f"{prompt}\n\nVerify commands (run them with the shell tool; all must exit 0):\n{listed}"
+        ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox)
+        agent = ToolLoopAgent(
+            provider,
+            registry or default_registry(),
+            ctx,
+            gate=gate,
+            config=LoopConfig(max_rounds=max_rounds),
+            on_event=on_event,
+            cancel=cancel,
+            name="Generator",
+        )
+        return agent.run(prompt, system_prompt)

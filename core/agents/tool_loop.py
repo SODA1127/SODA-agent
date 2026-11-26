@@ -173,7 +173,7 @@ class ToolLoopAgent(BaseAgent):
         logger.info("[%s] stop=%s rounds=%d tool_calls=%d handoffs=%d truncations=%d",
                     self.name, stop, state.rounds, len(state.tool_calls), state.handoffs,
                     state.truncations)
-        self._emit("done", {"stop_reason": stop, "rounds": state.rounds, "error": error,
+        self._emit("done", {"stop_reason": stop, "rounds": state.rounds, "error": redact_secrets(error),
                             "handoffs": state.handoffs, "truncations": state.truncations})
         return LoopResult(stop, final_text, state.rounds, list(state.tool_calls),
                           state.transcript, state.handoffs, error, state.truncations)
@@ -280,7 +280,7 @@ class ToolLoopAgent(BaseAgent):
             calls = list(comp.tool_calls)
             state.transcript.append(Message("assistant", comp.text, calls))
             state.tool_calls.extend(calls)
-            self._emit("message", {"role": "assistant", "text": comp.text,
+            self._emit("message", {"role": "assistant", "text": redact_secrets(comp.text),
                                    "tool_calls": len(calls), "finish": comp.finish})
 
             if not calls:
@@ -309,7 +309,10 @@ class ToolLoopAgent(BaseAgent):
         """Run one turn's calls in order. Return False if cancelled mid-turn."""
         cancelled = False
         for i, call in enumerate(calls):
-            self._emit("tool_call", {"id": call.id, "name": call.name, "args": call.args, "status": "pending"})
+            # Events leave the process (ACP, web console): redacted. The tool
+            # and the asker get the raw call.
+            self._emit("tool_call", {"id": call.id, "name": call.name, "args": redact_args(call.args),
+                                     "status": "pending"})
             if not cancelled and self.cancel.is_set():
                 cancelled = True
             if cancelled:
@@ -321,7 +324,7 @@ class ToolLoopAgent(BaseAgent):
             state.transcript.append(Message("tool", result.text, tool_call_id=call.id, ok=result.ok))
             self._emit("tool_update", {"id": call.id, "name": call.name,
                                        "status": "completed" if result.ok else "failed",
-                                       "ok": result.ok, "text": result.text})
+                                       "ok": result.ok, "text": redact_secrets(result.text)})
         return not cancelled
 
     def _execute(self, call: ToolCall) -> ToolResult:

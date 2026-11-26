@@ -224,3 +224,17 @@ def test_changed_files(repo: Path):
     (ws.path / "README.md").unlink()
     assert sorted(changed_files(ws)) == ["app.py", "sub/new file.py"]  # deleted files left out
     discard(ws)
+
+
+def test_discard_keep_branch(repo: Path):
+    before = snapshot(repo)
+    ws = create_workspace(repo, new_sprint_id())
+    (ws.path / "app.py").write_text("x = 1\n")
+    sha = commit_all(ws, "keep me")
+    discard(ws, keep_branch=True)
+    assert not ws.path.exists()
+    assert git(repo, "rev-parse", ws.branch).strip() == sha
+    assert ws.path.name not in git(repo, "worktree", "list")
+    assert snapshot(repo) == before
+    # the branch is free to check out elsewhere now
+    git(repo, "worktree", "add", "-q", str(repo.parent / "other"), ws.branch)

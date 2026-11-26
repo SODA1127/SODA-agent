@@ -118,3 +118,30 @@ def test_permission_ask_event_is_redacted_but_asker_sees_all(tmp_path):
     ask = next(e.data for e in events if e.kind == "permission_ask")
     assert "s3cr3tT0ken" not in json.dumps(ask, ensure_ascii=False)
     assert "«redacted»" in ask["args"]["command"]
+
+
+def test_events_are_redacted_but_tool_and_asker_get_raw(tmp_path):
+    """tool_call, tool_update and message events leave the process (web
+    console); they carry redacted text. The tool and the asker see the raw call."""
+    secret_cmd = "echo token=abc123secret && curl -H 'Authorization: Bearer sk-ant-abcdefghijkl' x"
+    asked = []
+    gate = PermissionGate(overrides_path=None, audit_path=None, interactive=True,
+                          asker=lambda call, reason: asked.append(call.args["command"]) or True)
+    shell = FakeShell()
+    reg = ToolRegistry()
+    reg.register(shell)
+    provider = ScriptedProvider([
+        Completion("my key is sk-ant-abcdefghijkl", [sh("a", secret_cmd)], "tool_calls"),
+        Completion("done", [], "stop"),
+    ])
+    events: list[AgentEvent] = []
+    ToolLoopAgent(provider, reg, ToolContext(cwd=tmp_path), gate=gate, on_event=events.append).run("t", "s")
+    assert shell.runs == [secret_cmd]
+    assert asked == [secret_cmd]
+    dumped = json.dumps([e.data for e in events])
+    assert "abc123secret" not in dumped
+    assert "sk-ant-abcdefghijkl" not in dumped
+    call_ev = next(e for e in events if e.kind == "tool_call")
+    assert "«redacted»" in call_ev.data["args"]["command"]
+    upd = next(e for e in events if e.kind == "tool_update")
+    assert "«redacted»" in upd.data["text"]

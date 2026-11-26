@@ -176,8 +176,11 @@ def _inside_worktrees_dir(ws: SprintWorkspace) -> bool:
     return ws.path.parent == parent and not ws.path.is_symlink()
 
 
-def discard(ws: SprintWorkspace) -> None:
-    """Remove the worktree directory, its git entry and the branch. Idempotent."""
+def discard(ws: SprintWorkspace, *, keep_branch: bool = False) -> None:
+    """Remove the worktree directory, its git entry and the branch. Idempotent.
+
+    ``keep_branch=True`` (a passed sprint) keeps the branch with its commit,
+    so the user can merge or check it out; only the directory goes."""
     if ws.path.exists():
         proc = _git(ws.repo, "worktree", "remove", "--force", "--force", str(ws.path), check=False)
         if proc.returncode != 0:
@@ -185,8 +188,10 @@ def discard(ws: SprintWorkspace) -> None:
         if ws.path.exists() and _inside_worktrees_dir(ws):
             shutil.rmtree(ws.path, ignore_errors=True)
     _git(ws.repo, "worktree", "prune", check=False)
-    if _git(ws.repo, "rev-parse", "--verify", "-q", f"refs/heads/{ws.branch}", check=False).returncode == 0:
+    if not keep_branch and _git(ws.repo, "rev-parse", "--verify", "-q", f"refs/heads/{ws.branch}",
+                                check=False).returncode == 0:
         _git(ws.repo, "branch", "-D", ws.branch)
     if ws.path.exists():
         raise GitError(f"could not remove sprint worktree {ws.path}")
-    logger.info("discarded sprint worktree %s and branch %s", ws.path, ws.branch)
+    logger.info("removed sprint worktree %s (branch %s %s)", ws.path, ws.branch,
+                "kept" if keep_branch else "deleted")

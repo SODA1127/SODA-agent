@@ -1,9 +1,11 @@
+import json
 import logging
 import datetime
+import threading
 from enum import Enum
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 from core.config import HarnessConfig
 from core.skill_manager import Skill
@@ -12,11 +14,48 @@ from core.agents.result import TypedResult
 from core.knowledge import KnowledgeRepository
 from core.feedback import FeedbackLoop
 from core.journal import Journal
+from core.agents.events import AgentEvent
+from core.agents.tool_loop import LoopResult
+from core.sensors import RealSensorReport, resolve_verify_commands, run_real_sensors
+from core.tools.permission import PermissionGate, redact_args, redact_secrets
+from core.workspace import SprintWorkspace, commit_all, create_workspace, diff, diff_stat, discard
 
 logger = logging.getLogger(__name__)
 
 # 프로젝트 루트: SkillManager와 동일한 기준(core/ 의 상위 디렉토리)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# Harness events go to the web console / ACP: keep each one small.
+EVENT_TEXT_MAX_CHARS = 2000
+RETRY_SUMMARY_MAX_CHARS = 2000
+
+HarnessEvent = dict
+"""JSON-serializable event dicts passed to ``Harness(on_event=...)``:
+
+- ``{"type": "phase", "phase": planning|guiding|generating|evaluating|judging, "attempt": n}``
+  (attempt 0 before the retry loop)
+- ``{"type": "sensor", "name", "passed", "evidence", "attempt"}`` (evidence redacted, cut)
+- ``{"type": "loop", "attempt", "kind", "data"}`` — every ToolLoopAgent event
+  (kind = message | tool_call | tool_update | permission_ask | handoff | done),
+  data redacted and cut
+- ``{"type": "done", "state": done|failed, "stopReason", "branch", "attempts"}`` — always last
+"""
+
+
+def _compact(value: Any, max_chars: int = EVENT_TEXT_MAX_CHARS) -> Any:
+    """JSON-safe copy with long strings cut in the middle."""
+    if isinstance(value, str):
+        if len(value) <= max_chars:
+            return value
+        half = max_chars // 2
+        return f"{value[:half]}\n[...{len(value) - max_chars} chars cut...]\n{value[-half:]}"
+    if isinstance(value, dict):
+        return {str(k): _compact(v, max_chars) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_compact(v, max_chars) for v in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _compact(str(value), max_chars)
 
 
 class HarnessState(Enum):
@@ -38,6 +77,10 @@ class SprintResult:
     evaluation: Optional[EvaluationResult] = None
     attempts: int = 0
     log: List[str] = field(default_factory=list)
+    # repo sprints only
+    branch: Optional[str] = None  # kept branch (passed sprint), else None
+    diff_stat: str = ""
+    loop: Optional[LoopResult] = None  # last attempt's tool loop
 
 
 class Harness:
@@ -57,7 +100,17 @@ class Harness:
         max_retries: int = 3,
         pause_on_review: bool = False,
         backend: str = "lm_studio",
+        *,
+        provider: Any = None,
+        gate: Optional[PermissionGate] = None,
+        on_event: Optional[Callable[[HarnessEvent], Any]] = None,
+        asker: Optional[Callable[..., bool]] = None,
+        cancel: Optional[threading.Event] = None,
     ):
+        """``provider``, ``gate``, ``asker``, ``cancel`` and ``on_event`` are
+        used only by repo sprints (``config.repo``). Without ``provider`` the
+        harness builds one with ``core.llm.provider_for``; without ``gate`` a
+        PermissionGate with the config's profile and interactivity."""
         self.skill = skill
         if config is None:
             config = HarnessConfig(
@@ -65,9 +118,15 @@ class Harness:
                 pause_on_review=pause_on_review,
                 backend=backend
             )
+        self.config = config
         self.max_retries = config.max_retries
         self.pause_on_review = config.pause_on_review
         self.backend = config.backend
+        self.provider = provider
+        self.gate = gate
+        self.asker = asker
+        self.on_event = on_event
+        self.cancel = cancel or threading.Event()
 
         # skill.path 는 스킬 디렉토리이며 중첩 깊이가 다양하므로(skills/android/code-review 등)
         # 상대 경로 대신 저장소 기준 경로를 사용한다.
@@ -86,6 +145,8 @@ class Harness:
     # ── Public API ──────────────────────────────────────────────────────────
 
     def run_sprint(self, user_goal: str) -> TypedResult[SprintResult]:
+        if self.config.repo:
+            return self._run_repo_sprint(user_goal)
         self._messages = []
         result = SprintResult(goal=user_goal, state=HarnessState.INIT)
 
@@ -192,6 +253,181 @@ class Harness:
         result.state = final_state
         result.log = self._messages
         return TypedResult.ok(result)
+
+    # ── Repo sprint: tool loop in a git worktree ────────────────────────────
+
+    def _run_repo_sprint(self, user_goal: str) -> TypedResult[SprintResult]:
+        """Plan → Guide → [tool loop → measured sensors → judge] × retries in
+        a fresh worktree. Pass: commit, keep the branch, remove the worktree
+        dir. Fail or exception: discard worktree and branch (``finally``)."""
+        self._messages = []
+        result = SprintResult(goal=user_goal, state=HarnessState.INIT)
+        cfg = self.config
+        sandbox = cfg.use_sandbox
+        ws: Optional[SprintWorkspace] = None
+        passed = False
+        keep = False
+        stop_reason = "error"
+        error: Optional[str] = None
+
+        self._log(f"\n🚀 Repo sprint: {user_goal}")
+        self._log(f"   Skill: {self.skill.name} | repo: {cfg.repo} | profile: {cfg.profile} | "
+                  f"sandbox: {'on' if sandbox else 'off'} | max retries: {self.max_retries}")
+        try:
+            gate = self.gate or PermissionGate(cfg.profile, interactive=cfg.interactive, asker=self.asker)
+            provider = self.provider
+            if provider is None:
+                from core.llm import provider_for
+                provider = provider_for(cfg.backend, cfg.model)
+
+            ws = create_workspace(Path(cfg.repo))
+            self._log(f"🌿 Worktree {ws.path} on {ws.branch}")
+
+            knowledge = self.knowledge.load_all()
+
+            self._phase(HarnessState.PLANNING, 0)
+            contract = self.planner.plan(goal=user_goal, skill_md=self.skill.skill_md, knowledge=knowledge)
+            contract.status = "active"
+            result.contract = contract
+            skill_config = getattr(self.skill, "config", None) or {}
+            verify = resolve_verify_commands(contract, skill_config.get("verify"))
+            self._log(f"   ✓ {len(contract.steps)} steps, {len(verify)} verify command(s) "
+                      f"({verify[0].source if verify else 'none'})")
+
+            self._phase(HarnessState.GUIDING, 0)
+            guide = self.evaluator.guide(contract=contract, skill_md=self.skill.skill_md)
+
+            feedback = ""
+            for attempt in range(1, self.max_retries + 1):
+                result.attempts = attempt
+                result.evaluation = None
+
+                self._phase(HarnessState.GENERATING, attempt)
+                loop = self.generator.generate_in(
+                    ws, contract, self.skill.skill_md, guide, feedback, provider, gate,
+                    self._loop_listener(attempt),
+                    verify_commands=[v.command for v in verify], max_rounds=cfg.max_rounds,
+                    sandbox=sandbox, cancel=self.cancel,
+                )
+                result.loop = loop
+                result.implementation = loop.final_text
+                stop_reason = loop.stop_reason
+                self._log(f"   loop: {loop.stop_reason}, {loop.rounds} rounds, "
+                          f"{len(loop.tool_calls)} tool calls, {loop.handoffs} handoffs")
+                if loop.stop_reason == "cancelled" or self.cancel.is_set():
+                    stop_reason = "cancelled"
+                    self._log("⏹  Cancelled")
+                    break
+
+                self._phase(HarnessState.EVALUATING, attempt)
+                diff_text = diff(ws)
+                report = run_real_sensors(ws, contract, verify, gate=gate, sandbox=sandbox,
+                                          diff_text=diff_text)
+                for name, ok, evidence in report.checks:
+                    self._emit({"type": "sensor", "name": name, "passed": ok,
+                                "evidence": redact_secrets(evidence), "attempt": attempt})
+                if not report.passed:
+                    self._log(f"⚠️  Sensors failed: {[n for n, ok, _ in report.checks if not ok]}")
+                    feedback = self._retry_feedback(loop, report.feedback())
+                    continue
+
+                self._phase("judging", attempt)
+                judged = self.evaluator.judge(contract, diff_text, report)
+                if judged.is_ok():
+                    evaluation = judged.unwrap()
+                    result.evaluation = evaluation
+                    self._log(f"   Score: {evaluation.score}/100 | Passed: {evaluation.passed}")
+                    if evaluation.passed:
+                        passed = True
+                        break
+                    feedback = self._retry_feedback(loop, "\n".join(evaluation.issues) or evaluation.feedback)
+                else:
+                    self._log(f"⚠️  Judge error: {judged.error}")
+                    feedback = self._retry_feedback(loop, judged.error or "")
+
+            if passed:
+                result.diff_stat = diff_stat(ws)
+                sha = commit_all(ws, f"soda: {user_goal}"[:200])
+                keep = sha is not None
+                passed = keep
+                if keep:
+                    result.branch = ws.branch
+                    self._log(f"✅ Passed: branch {ws.branch} at {sha[:12]}\n{result.diff_stat}")
+
+            loop = result.loop
+            try:  # a journal write error must not turn a committed sprint into a failure
+                self.journal.record(
+                    goal=user_goal, contract=contract, implementation=result.implementation,
+                    evaluation=result.evaluation, success=passed,
+                    extra={"repo": str(ws.repo), "branch": result.branch, "stop_reason": stop_reason,
+                           "attempts": result.attempts,
+                           "rounds": loop.rounds if loop else 0,
+                           "tool_calls": len(loop.tool_calls) if loop else 0,
+                           "handoffs": loop.handoffs if loop else 0,
+                           "diff_stat": result.diff_stat},
+                )
+            except OSError as e:
+                logger.warning("journal write failed: %s", e)
+        except Exception as e:  # noqa: BLE001 — every failure ends in discard + a done event
+            logger.exception("repo sprint failed")
+            error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
+            stop_reason = "error"
+            self._log(f"❌ Sprint failed: {error}")
+            try:
+                self._record_failure(user_goal, error)
+            except OSError as rec_err:
+                logger.warning("could not record failure: %s", rec_err)
+        finally:
+            if ws is not None:
+                try:
+                    discard(ws, keep_branch=keep)
+                except Exception as e:  # noqa: BLE001 — do not mask the sprint result
+                    logger.error("could not clean up worktree %s: %s", ws.path, e)
+
+        final = HarnessState.DONE if passed and error is None else HarnessState.FAILED
+        if final is HarnessState.FAILED and error is None:
+            self._log(f"❌ Sprint failed after {result.attempts} attempt(s); worktree discarded")
+        self.state = final
+        result.state = final
+        result.log = self._messages
+        self._emit({"type": "done", "state": final.value, "stopReason": stop_reason,
+                    "branch": result.branch, "attempts": result.attempts})
+        if error is not None:
+            return TypedResult.fail(error)
+        return TypedResult.ok(result)
+
+    @staticmethod
+    def _retry_feedback(loop: LoopResult, evidence: str) -> str:
+        last = (loop.final_text or "").strip()
+        if len(last) > RETRY_SUMMARY_MAX_CHARS:
+            last = last[-RETRY_SUMMARY_MAX_CHARS:]
+        summary = (f"Previous attempt: stop={loop.stop_reason}, {loop.rounds} rounds, "
+                   f"{len(loop.tool_calls)} tool calls. Its last message:\n{last or '(none)'}")
+        return f"{summary}\n\nFailure evidence (the worktree keeps your changes):\n{evidence}"
+
+    def _phase(self, phase: Any, attempt: int) -> None:
+        name = phase.value if isinstance(phase, HarnessState) else str(phase)
+        if isinstance(phase, HarnessState):
+            self.state = phase
+        self._log(f"▶ {name} (attempt {attempt})" if attempt else f"▶ {name}")
+        self._emit({"type": "phase", "phase": name, "attempt": attempt})
+
+    def _loop_listener(self, attempt: int) -> Callable[[AgentEvent], None]:
+        def listener(event: AgentEvent) -> None:
+            # The loop already redacts; redact again in case a field was missed.
+            data = redact_args(event.data)
+            self._emit({"type": "loop", "attempt": attempt, "kind": event.kind, "data": data})
+        return listener
+
+    def _emit(self, event: HarnessEvent) -> None:
+        if self.on_event is None:
+            return
+        try:
+            payload = _compact(event)
+            json.dumps(payload)
+            self.on_event(payload)
+        except Exception:  # noqa: BLE001 — a UI bug must not break the sprint
+            logger.warning("harness on_event failed for %s", event.get("type"), exc_info=True)
 
     # ── Internal Helpers ────────────────────────────────────────────────────
 
