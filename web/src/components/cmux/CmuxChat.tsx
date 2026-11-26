@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { CONSOLE_SENDER, type CmuxSession, type CmuxWorkspace, type RemoteState } from '../../api/types'
 import { clockTime, cx, relativeTime } from '../../lib/format'
 import type { ChatItem, CmuxChatState } from '../../state/cmuxReducer'
-import { pendingStore, reconcile, STATUS_TEXT, usePendingMessages, type PendingMessage } from '../../state/pendingMessages'
+import { knownIds, noteChat, pendingStore, reconcile, STATUS_TEXT, usePendingMessages, type PendingMessage } from '../../state/pendingMessages'
 import { useCmuxStream } from '../../state/useCmuxStream'
 import { useSendCmux } from '../../state/useSendCmux'
 import { ArrowDownIcon, CheckIcon, HourglassIcon, OfflineIcon } from '../icons'
@@ -64,8 +64,9 @@ export function CmuxChat({
   const { state, status, reconnecting, reconnectNow } = useCmuxStream(sessionId)
   const pendingAll = usePendingMessages(sessionId)
   // Bubbles the transcript already shows are hidden at once and dropped from the store after render.
-  const pending = useMemo(() => reconcile(pendingAll, state).open, [pendingAll, state])
+  const pending = useMemo(() => reconcile(pendingAll, state, knownIds(sessionId)).open, [pendingAll, state, sessionId])
   useEffect(() => {
+    noteChat(sessionId, state) // ids survive stream resets; bubbles already shown are dropped
     if (pendingAll.length) pendingStore.reconcile(sessionId, state)
   }, [pendingAll, state, sessionId])
   const sentCount = useRef(pending.length)

@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { CmuxEvent } from '../api/types'
 import { applyCmux, initialCmuxState, type CmuxChatState } from './cmuxReducer'
-import { PENDING_TTL_MS, PendingStore, reconcile, statusOf } from './pendingMessages'
+import { forgetSeen, knownIds, noteChat, PENDING_TTL_MS, PendingStore, reconcile, startSeq, statusOf } from './pendingMessages'
+
+afterEach(() => forgetSeen())
 
 class MemStorage {
   data = new Map<string, string>()
@@ -52,7 +54,7 @@ describe('pending messages', () => {
     // Still sending: never matched by text.
     expect(reconcile(store.get(SID), chatWith(cmux(1, 'a', '같은 글'))).done).toEqual([])
     store.update(SID, p.localId, { status: 'delivered' })
-    const old = new Date(now.t - 10 * 60_000).toISOString()
+    const old = new Date(now.t - 30 * 60_000).toISOString()
     expect(reconcile(store.get(SID), chatWith(cmux(1, 'a', '같은 글', old))).done).toEqual([]) // sent before it
     const fresh = new Date(now.t + 1000).toISOString()
     expect(reconcile(store.get(SID), chatWith(cmux(1, 'a', '같은 글', fresh))).done).toHaveLength(1)
@@ -101,5 +103,58 @@ describe('pending messages', () => {
     expect(new PendingStore(() => junk as unknown as Storage).get(SID)).toEqual([])
     junk.setItem('soda.cmux.pending.v1', 'not json')
     expect(new PendingStore(() => junk as unknown as Storage).get(SID)).toEqual([])
+  })
+})
+
+describe('pending bubble reconcile: order and history', () => {
+  it('transcript event BEFORE the send result: dropped as soon as the id arrives, no chat render needed', () => {
+    const { store } = makeStore()
+    const p = store.add(SID, '먼저 도착')
+    // The chat sees the transcript line while the bubble is still "sending" (no id yet).
+    noteChat(SID, chatWith(cmux(40, 'early-id', '먼저 도착')), store)
+    expect(store.get(SID)).toHaveLength(1)
+    // Then the command result: the store drops it in the same update.
+    store.update(SID, p.localId, { status: 'queued', messageId: 'early-id' })
+    expect(store.get(SID)).toEqual([])
+  })
+
+  it('a result without an id and a transcript line much later (busy session): matched by text', () => {
+    const { store, now } = makeStore()
+    const p = store.add(SID, '오래 기다린 메시지')
+    store.update(SID, p.localId, { status: 'queued' }) // older runner: no messageId
+    const muchLater = new Date(now.t + 3 * 60 * 60_000).toISOString()
+    store.reconcile(SID, chatWith(cmux(900, 'late', '오래 기다린 메시지', muchLater)))
+    expect(store.get(SID)).toEqual([])
+  })
+
+  it('backlog replay / stream reset: ids seen before still count, and a reopened chat starts before the send', () => {
+    const { store } = makeStore()
+    noteChat(SID, { cmuxIds: {}, lastSeq: 120 }, store)
+    const p = store.add(SID, '리셋 뒤에도')
+    expect(p.afterSeq).toBe(120)
+    expect(startSeq(SID, store)).toBe(120)
+    store.update(SID, p.localId, { status: 'queued', messageId: 'R-1' })
+    // The line arrives (upper-case id from some path), then the hub resets the stream: cmuxIds empty.
+    noteChat(SID, chatWith(cmux(130, 'R-1', '리셋 뒤에도')), store)
+    expect(store.get(SID)).toEqual([])
+    const afterReset = applyCmux(chatWith(cmux(130, 'r-1', 'x')), { type: 'reset' })
+    expect(afterReset.cmuxIds).toEqual({})
+    expect(knownIds(SID).has('r-1')).toBe(true)
+    // A bubble restored from sessionStorage later is dropped against the remembered ids.
+    const again = store.add(SID, 'again')
+    store.update(SID, again.localId, { status: 'queued', messageId: 'r-1' })
+    expect(store.get(SID)).toEqual([])
+    expect(startSeq(SID, store)).toBe(0) // nothing waiting: default backlog
+  })
+
+  it('session switch: ids of another session never reconcile this one', () => {
+    const { store } = makeStore()
+    const p = store.add('session-a', 'A에 보냄')
+    store.update('session-a', p.localId, { status: 'queued', messageId: 'shared' })
+    noteChat('session-b', chatWith(cmux(5, 'shared', 'A에 보냄')), store)
+    store.reconcile('session-b', chatWith(cmux(5, 'shared', 'A에 보냄')))
+    expect(store.get('session-a')).toHaveLength(1)
+    noteChat('session-a', chatWith(cmux(9, 'shared', 'A에 보냄')), store)
+    expect(store.get('session-a')).toEqual([])
   })
 })

@@ -22,11 +22,13 @@ export interface PendingMessage {
   messageId?: string
   /** Why the send failed (shown under the bubble). */
   error?: string
+  /** The chat's last transcript seq when it was sent: the stream starts here after a reload. */
+  afterSeq?: number
 }
 
 export const PENDING_TTL_MS = 24 * 60 * 60 * 1000
-/** A transcript event older than the send (minus clock skew) never matches by text. */
-const TEXT_MATCH_SKEW_MS = 2 * 60 * 1000
+/** A transcript event older than the send (minus phone/Mac clock skew) never matches by text. Later is fine. */
+const TEXT_MATCH_SKEW_MS = 10 * 60 * 1000
 const STORAGE_KEY = 'soda.cmux.pending.v1'
 
 export const STATUS_TEXT: Record<PendingStatus, string> = {
@@ -47,13 +49,16 @@ export const statusOf = (state?: string): PendingStatus => (state === 'queued' ?
 export function reconcile(
   pending: PendingMessage[],
   chat: Pick<CmuxChatState, 'items' | 'cmuxIds'>,
+  /** Ids this tab has seen in the session before (they survive a stream reset). */
+  known?: ReadonlySet<string>,
 ): { open: PendingMessage[]; done: PendingMessage[] } {
   const open: PendingMessage[] = []
   const done: PendingMessage[] = []
-  const claimed = new Set(pending.map((p) => p.messageId).filter((x): x is string => !!x))
+  const claimed = new Set(pending.map((p) => p.messageId?.toLowerCase()).filter((x): x is string => !!x))
+  const shown = (id: string) => !!chat.cmuxIds[id] || !!known?.has(id)
   for (const p of [...pending].sort((a, b) => a.createdAt - b.createdAt)) {
     if (p.messageId) {
-      ;(chat.cmuxIds[p.messageId] ? done : open).push(p)
+      ;(shown(p.messageId.toLowerCase()) ? done : open).push(p)
       continue
     }
     if (p.status !== 'queued' && p.status !== 'delivered') {
@@ -67,12 +72,12 @@ export function reconcile(
         i.via === 'cmux' &&
         i.from === CONSOLE_SENDER &&
         !!i.messageId &&
-        !claimed.has(i.messageId) &&
+        !claimed.has(i.messageId.toLowerCase()) &&
         i.text.trim() === text &&
         (!i.ts || Date.parse(i.ts) >= p.createdAt - TEXT_MATCH_SKEW_MS),
     )
     if (match && match.kind === 'message' && match.messageId) {
-      claimed.add(match.messageId)
+      claimed.add(match.messageId.toLowerCase())
       done.push(p)
     } else open.push(p)
   }
@@ -81,6 +86,41 @@ export function reconcile(
 
 type Listener = () => void
 const EMPTY: PendingMessage[] = []
+
+/**
+ * What this tab has seen of each session's transcript: cmux message ids (kept across stream
+ * resets and remounts) and the last seq. The chat reports here on every update.
+ */
+const seenIds = new Map<string, Set<string>>()
+const seenSeq = new Map<string, number>()
+
+export function knownIds(sessionId: string): ReadonlySet<string> {
+  return seenIds.get(sessionId) ?? new Set()
+}
+
+/** Records the chat's ids and seq, then drops bubbles that are now shown. */
+export function noteChat(sessionId: string, chat: Pick<CmuxChatState, 'cmuxIds' | 'lastSeq'>, store: PendingStore = pendingStore): void {
+  let ids = seenIds.get(sessionId)
+  if (!ids) seenIds.set(sessionId, (ids = new Set()))
+  for (const id of Object.keys(chat.cmuxIds)) ids.add(id.toLowerCase())
+  seenSeq.set(sessionId, Math.max(seenSeq.get(sessionId) ?? 0, chat.lastSeq))
+  store.reconcileKnown(sessionId)
+}
+
+/** Tests only. */
+export function forgetSeen(): void {
+  seenIds.clear()
+  seenSeq.clear()
+}
+
+/**
+ * Where a (re)opened chat should start its stream: just before the oldest bubble still waiting,
+ * so its transcript line is in the backlog even if many lines came after it. 0 = default backlog.
+ */
+export function startSeq(sessionId: string, store: PendingStore = pendingStore): number {
+  const waiting = store.get(sessionId).filter((p) => p.status !== 'failed' && (p.afterSeq ?? 0) > 0)
+  return waiting.length ? Math.min(...waiting.map((p) => p.afterSeq!)) : 0
+}
 
 export class PendingStore {
   private bySession: Record<string, PendingMessage[]> = {}
@@ -106,11 +146,13 @@ export class PendingStore {
   }
 
   add(sessionId: string, text: string): PendingMessage {
+    const afterSeq = seenSeq.get(sessionId) ?? 0
     const p: PendingMessage = {
       localId: `p${this.now().toString(36)}-${(this.seq++).toString(36)}`,
       text,
       createdAt: this.now(),
       status: 'sending',
+      ...(afterSeq > 0 ? { afterSeq } : {}),
     }
     this.set(sessionId, [...this.get(sessionId), p])
     return p
@@ -133,7 +175,15 @@ export class PendingStore {
 
   /** Drops the bubbles the transcript now shows. */
   reconcile(sessionId: string, chat: Pick<CmuxChatState, 'items' | 'cmuxIds'>): void {
-    const { done } = reconcile(this.get(sessionId), chat)
+    const { done } = reconcile(this.get(sessionId), chat, knownIds(sessionId))
+    if (done.length) this.remove(sessionId, done.map((p) => p.localId))
+  }
+
+  /** Drops bubbles whose id this tab has already seen in the transcript (no chat needed). */
+  reconcileKnown(sessionId: string): void {
+    const known = knownIds(sessionId)
+    if (!known.size) return
+    const done = this.get(sessionId).filter((p) => p.messageId && known.has(p.messageId.toLowerCase()))
     if (done.length) this.remove(sessionId, done.map((p) => p.localId))
   }
 
@@ -145,7 +195,12 @@ export class PendingStore {
   }
 
   private set(sessionId: string, list: PendingMessage[]): void {
-    const fresh = list.filter((p) => this.now() - p.createdAt < PENDING_TTL_MS)
+    // A send result can arrive after its transcript line (or while the chat is closed): drop
+    // what is already shown right here, whatever order things came in.
+    const known = knownIds(sessionId)
+    const fresh = list.filter(
+      (p) => this.now() - p.createdAt < PENDING_TTL_MS && !(p.messageId && known.has(p.messageId.toLowerCase())),
+    )
     const next = { ...this.bySession }
     if (fresh.length) next[sessionId] = fresh
     else delete next[sessionId]
@@ -206,7 +261,8 @@ function isPending(v: unknown): v is PendingMessage {
     typeof p.createdAt === 'number' &&
     typeof p.status === 'string' &&
     p.status in STATUS_TEXT &&
-    (p.messageId === undefined || typeof p.messageId === 'string')
+    (p.messageId === undefined || typeof p.messageId === 'string') &&
+    (p.afterSeq === undefined || (typeof p.afterSeq === 'number' && Number.isSafeInteger(p.afterSeq) && p.afterSeq >= 0))
   )
 }
 

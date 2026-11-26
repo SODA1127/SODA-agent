@@ -51,6 +51,8 @@ export interface MockApiOptions {
   cmuxTrust?: boolean
   /** The next this many cmux sends fail (`cmux_failed`). */
   cmuxSendFailures?: number
+  /** The transcript line of a sent message arrives before the send result. */
+  cmuxEventFirst?: boolean
 }
 
 interface Subscriber {
@@ -111,6 +113,7 @@ export class MockApi implements ConsoleApi {
       remoteDisabled: opts.remoteDisabled,
       trust: opts.cmuxTrust,
       sendFailures: opts.cmuxSendFailures,
+      eventFirst: opts.cmuxEventFirst,
       askTimeoutMs: opts.permissionTimeoutMs,
     })
   }

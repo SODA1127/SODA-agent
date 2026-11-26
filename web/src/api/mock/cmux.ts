@@ -149,6 +149,8 @@ export interface MockCmuxOptions {
   trust?: boolean
   /** The next this many sends fail with `cmux_failed` (to show "전송 실패" and retry). */
   sendFailures?: number
+  /** The transcript line shows up before the send result (a race the console must handle). */
+  eventFirst?: boolean
 }
 
 export const MOCK_ROOT = '/Users/me/projects'
@@ -518,6 +520,11 @@ export class MockCmux {
     // cmux answers "queued" while Claude is busy: it reads the message at its next step, later.
     const state = rec.session.status === 'running' ? 'queued' : 'delivered'
     const messageId = mockUuid()
+    if (this.opts.eventFirst) {
+      this.push(rec, { body: { kind: 'message', role: 'user', text, via: 'cmux', from: CONSOLE_SENDER, messageId }, gap: 3 })
+      await new Promise((r) => setTimeout(r, 900 / this.opts.speed))
+      return { state: 'queued', messageId }
+    }
     // cmux delivers it through the agent's hooks; the transcript then shows it as a cmux user turn.
     this.later(
       () => {

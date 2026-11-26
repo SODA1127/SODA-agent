@@ -80,3 +80,15 @@ describe('cmux agent messages', () => {
     expect(s.lastSeq).toBe(10)
   })
 })
+
+describe('cmux ids across a backlog replay', () => {
+  it('a replayed backlog after reset fills cmuxIds again (lower-case keys)', () => {
+    const ev: CmuxEvent = { seq: 7, sub: 0, kind: 'message', role: 'user', text: 'x', via: 'cmux', from: 'SODA 콘솔', messageId: 'AbC-1' }
+    let s = applyCmux(initialCmuxState(), { type: 'events', events: [ev] })
+    expect(s.cmuxIds).toEqual({ 'abc-1': true })
+    s = applyCmux(s, { type: 'reset' })
+    s = applyCmux(s, { type: 'events', events: [ev] })
+    expect(s.cmuxIds).toEqual({ 'abc-1': true })
+    expect(s.items).toHaveLength(1)
+  })
+})

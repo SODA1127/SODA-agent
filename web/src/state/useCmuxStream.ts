@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import { useApi } from '../api/ApiContext'
 import type { ConnectionStatus } from '../api/types'
 import { applyCmux, initialCmuxState, type CmuxChatState } from './cmuxReducer'
+import { startSeq } from './pendingMessages'
 
 export const cmuxBackoff = (failures: number) => Math.min(1000 * 2 ** Math.max(failures - 1, 0), 15_000)
 
@@ -19,9 +20,12 @@ export function useCmuxStream(sessionId: string): CmuxStream {
   const [state, dispatch] = useReducer(applyCmux, undefined, initialCmuxState)
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
   const [failures, setFailures] = useState(0)
-  const lastSeq = useRef(0)
+  // A message sent earlier may still wait for its transcript line: start the stream before it
+  // (not just the last 200 lines), so the line is there even after a reload.
+  const [start] = useState(() => startSeq(sessionId))
+  const lastSeq = useRef(start)
   const reconnect = useRef<() => void>(() => {})
-  lastSeq.current = state.lastSeq
+  lastSeq.current = state.lastSeq > 0 ? state.lastSeq : start
 
   useEffect(() => {
     let disposed = false

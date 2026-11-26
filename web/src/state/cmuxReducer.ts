@@ -69,8 +69,9 @@ function applyEvents(state: CmuxChatState, events: CmuxEvent[]): CmuxChatState {
     let item: ChatItem | undefined
     if (e.kind === 'message') {
       if (e.via === 'cmux' && e.messageId) {
-        if (cmuxIds[e.messageId]) continue
-        cmuxIds = { ...cmuxIds, [e.messageId]: true }
+        const id = e.messageId.toLowerCase()
+        if (cmuxIds[id]) continue
+        cmuxIds = { ...cmuxIds, [id]: true }
         item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts, via: 'cmux', from: e.from, messageId: e.messageId }
       } else {
         item = { key, seq: e.seq, sub: e.sub, kind: 'message', role: e.role, text: e.text, ts: e.ts }

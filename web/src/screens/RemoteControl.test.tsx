@@ -5,7 +5,7 @@ import { MockApi } from '../api/mock/MockApi'
 import { MOCK_BAD_CODE, MOCK_CMUX_IDS, MOCK_ROOT } from '../api/mock/cmux'
 import { PermissionSheet } from '../components/permission/PermissionSheet'
 import { usePermissions } from '../components/permission/PermissionContext'
-import { pendingStore } from '../state/pendingMessages'
+import { forgetSeen, pendingStore } from '../state/pendingMessages'
 import { applyLive } from '../state/useCmuxLive'
 import { renderWithApp } from '../test/render'
 import { CmuxScreen } from './CmuxScreen'
@@ -18,6 +18,7 @@ let api: MockApi
 afterEach(() => {
   api?.dispose()
   pendingStore.clear()
+  forgetSeen()
   window.__desktop = false
 })
 
@@ -66,6 +67,22 @@ describe('composer', () => {
     await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull(), { timeout: 3000 })
     expect(screen.getAllByTestId('bubble-user').at(-1)).toHaveTextContent('지금 상태 알려줘')
     expect(screen.getAllByText('지금 상태 알려줘')).toHaveLength(1)
+  })
+
+  it('transcript line before the send result: one bubble, no stuck 전달 대기', async () => {
+    const user = userEvent.setup()
+    api = new MockApi({ latency: 0, autoStart: false, speed: 2, stepUpActive: true, cmuxEventFirst: true })
+    renderWithApp(<CmuxScreen />, { api, route: `/cmux/${MOCK_CMUX_IDS.web}`, path: '/cmux/:sessionId' })
+    const box = await screen.findByRole('textbox', { name: '메시지' })
+    await screen.findAllByTestId('bubble-assistant')
+    await user.type(box, '순서가 뒤집혀도')
+    await user.click(screen.getByTestId('composer-send'))
+    // The transcript bubble is already there while the send is still in flight.
+    await waitFor(() => expect(screen.getAllByTestId('cmux-via').at(-1)?.closest('[data-testid="bubble-user"]')).toHaveTextContent('순서가 뒤집혀도'))
+    expect(screen.getByTestId('bubble-pending')).toHaveAttribute('data-status', 'sending')
+    // The result (with the same id) arrives later: the optimistic bubble goes away.
+    await waitFor(() => expect(screen.queryByTestId('bubble-pending')).toBeNull())
+    expect(screen.getAllByText('순서가 뒤집혀도')).toHaveLength(1)
   })
 
   it('a failed send shows 전송 실패 and retry sends it again (with step-up)', async () => {

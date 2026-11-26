@@ -65,6 +65,20 @@ test.describe('remote control (mock)', () => {
     await shot(page, info, '43-cmux-sent-reconciled')
   })
 
+  test('transcript line before the send result: the 전달 대기 bubble does not stay', async ({ page }) => {
+    await page.goto(`/cmux/${CMUX_WEB}?stepup=1&eventfirst=1`)
+    await expect(page.getByTestId('bubble-assistant').first()).toBeVisible()
+    await page.getByRole('textbox', { name: '메시지' }).fill('결과보다 기록이 먼저')
+    await page.getByTestId('composer-send').click()
+    await expect(page.getByTestId('bubble-user').filter({ hasText: '결과보다 기록이 먼저' })).toHaveCount(1)
+    await expect(page.getByTestId('bubble-pending')).toHaveCount(0)
+    await expect(page.getByText('결과보다 기록이 먼저')).toHaveCount(1)
+    // Reload: nothing comes back from sessionStorage.
+    await page.reload()
+    await expect(page.getByTestId('bubble-assistant').first()).toBeVisible()
+    await expect(page.getByTestId('bubble-pending')).toHaveCount(0)
+  })
+
   test('new session from the cmux tab opens its chat', async ({ page }, info) => {
     await page.goto('/cmux?stepup=1&speed=4')
     await page.getByTestId('new-session-link').first().click()
