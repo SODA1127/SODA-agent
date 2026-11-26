@@ -10,16 +10,32 @@ Runner → hub::
      "backlog"?: true}   # answer to a subscribe (recent history), not a live append
     {"type": "unavailable", "sessionId", "reason": "unknown_session" | "no_transcript"}
 
+    {"type": "status", "remote": {"disabled": bool}}   # when remote.disabled appears/goes
+    {"type": "projects", "items": [ProjectItem, …]}    # every 30 s when changed, and on list_projects
+    {"type": "command_result", "reqId", "ok", "error"?, "data"?}
+    {"type": "permission_ask", "askId", "sessionId", "cwd", "tool", "input", "reason", "ts", "title"?}
+    {"type": "permission_closed", "askId", "by": "console" | "timeout" | "local" | "runner_offline" | "error"}
+
+``hello`` also carries ``"remote": {"disabled": bool, "roots": [...]}``.
+
 Hub → runner::
 
     {"type": "subscribe", "sessionId", "since"?: <seq>}  # since omitted: the last 200 lines
     {"type": "unsubscribe", "sessionId"}
     {"type": "pong"}
+    {"type": "send_message", "reqId", "sessionId", "text"}
+    {"type": "create_project", "reqId", "name", "description"?, "initPrompt"?}
+    {"type": "create_session", "reqId", "projectPath", "prompt", "name"?}
+    {"type": "list_projects", "reqId"}
+    {"type": "permission_decision", "reqId", "askId", "allow"}
+
+Write commands are checked again here (remote.py); the runner does not trust the hub.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .sessions import SESSION_ID_RE
@@ -72,8 +88,65 @@ def transcript_frames(session_id: str, events: list[dict[str, Any]], cursor: int
     return frames
 
 
-def hello(version: str) -> str:
-    return _dump({"type": "hello", "version": version})
+def hello(version: str, remote: dict[str, Any] | None = None) -> str:
+    msg: dict[str, Any] = {"type": "hello", "version": version}
+    if remote is not None:
+        msg["remote"] = remote
+    return _dump(msg)
+
+
+def status_frame(remote: dict[str, Any]) -> str:
+    return _dump({"type": "status", "remote": remote})
+
+
+def projects_frame(items: list[Any]) -> str:
+    return _dump({"type": "projects", "items": items})
+
+
+def command_result(req_id: str, ok: bool, *, error: str | None = None, data: Any = None) -> str:
+    msg: dict[str, Any] = {"type": "command_result", "reqId": req_id, "ok": ok}
+    if error:
+        msg["error"] = error
+    if data is not None:
+        msg["data"] = data
+    return _dump(msg)
+
+
+REQ_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
+ASK_ID_RE = re.compile(r"^[a-f0-9]{24}\Z")
+_COMMAND_FIELDS: dict[str, dict[str, type]] = {
+    "send_message": {"sessionId": str, "text": str},
+    "create_project": {"name": str},
+    "create_session": {"projectPath": str, "prompt": str},
+    "list_projects": {},
+    "permission_decision": {"askId": str, "allow": bool},
+}
+_OPTIONAL_STR = {"create_project": ("description", "initPrompt"), "create_session": ("name",)}
+
+
+def _parse_command(msg: dict[str, Any]) -> dict[str, Any] | None:
+    t = msg["type"]
+    req = msg.get("reqId")
+    if not isinstance(req, str) or not REQ_ID_RE.match(req):
+        return None
+    out: dict[str, Any] = {"type": t, "reqId": req}
+    for key, typ in _COMMAND_FIELDS[t].items():
+        v = msg.get(key)
+        if not isinstance(v, typ) or (typ is int and isinstance(v, bool)):
+            return None
+        out[key] = v
+    for key in _OPTIONAL_STR.get(t, ()):
+        v = msg.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, str):
+            return None
+        out[key] = v
+    if t == "send_message" and not SESSION_ID_RE.match(out["sessionId"]):
+        return None
+    if t == "permission_decision" and not ASK_ID_RE.match(out["askId"]):
+        return None
+    return out
 
 
 def sessions_frame(items: list[Any]) -> str:
@@ -101,6 +174,8 @@ def parse_hub_message(raw: str | bytes) -> dict[str, Any] | None:
     t = msg.get("type")
     if t == "pong":
         return {"type": "pong"}
+    if t in _COMMAND_FIELDS:
+        return _parse_command(msg)
     if t in ("subscribe", "unsubscribe"):
         sid = msg.get("sessionId")
         if not isinstance(sid, str) or not SESSION_ID_RE.match(sid):

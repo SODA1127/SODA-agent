@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 CMUX_APP_BIN = "/Applications/cmux.app/Contents/Resources/bin/cmux"
 MAX_ITEMS = 200
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{7,63}$")
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{7,63}\Z")
 # Only Claude Code sessions have ~/.claude/projects transcripts.
 AGENTS = frozenset({"claude"})
 
@@ -155,7 +155,7 @@ def parse_sessions(text: str) -> list[SessionItem]:
 # ---- workspace titles --------------------------------------------------------
 
 MAX_TITLE_CHARS = 200
-_WS_REF_RE = re.compile(r"^workspace:[0-9]{1,20}$")
+_WS_REF_RE = re.compile(r"^workspace:[0-9]{1,20}\Z")
 
 
 class WorkspaceInfo(TypedDict):

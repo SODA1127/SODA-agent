@@ -1,4 +1,11 @@
-"""Runner config: ``~/.config/soda-console/runner.json`` with ``{url, token}``, mode 600."""
+"""Runner config: ``~/.config/soda-console/runner.json``, mode 600.
+
+Keys: ``url``, ``token`` (required) and ``roots`` (optional, default
+``["~/Documents/git"]``): the only directories remote control may touch.
+Optional for tests and a second local runner: ``socket`` (hook socket path),
+``stateDir`` (launch files, remote settings), ``auditLog``.
+A file with only ``{url, token}`` (written by an older install.sh) still works.
+"""
 
 from __future__ import annotations
 
@@ -9,8 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "soda-console" / "runner.json"
+CONFIG_DIR = Path.home() / ".config" / "soda-console"
+DEFAULT_CONFIG_PATH = CONFIG_DIR / "runner.json"
+DEFAULT_ROOTS = ("~/Documents/git",)
+DEFAULT_SOCKET = CONFIG_DIR / "runner.sock"
+DEFAULT_STATE_DIR = CONFIG_DIR / "remote"
+DEFAULT_AUDIT_LOG = Path.home() / "Library" / "Logs" / "soda-runner-audit.jsonl"
+DISABLE_FILE = CONFIG_DIR / "remote.disabled"
 MIN_TOKEN_CHARS = 32
+MAX_ROOTS = 16
 
 
 class ConfigError(Exception):
@@ -21,9 +35,35 @@ class ConfigError(Exception):
 class RunnerConfig:
     url: str
     token: str
+    roots: tuple[str, ...] = DEFAULT_ROOTS
+    socket: Path = DEFAULT_SOCKET
+    state_dir: Path = DEFAULT_STATE_DIR
+    audit_log: Path = DEFAULT_AUDIT_LOG
+    disable_file: Path = DISABLE_FILE
 
     def __repr__(self) -> str:  # keep the token out of logs and tracebacks
-        return f"RunnerConfig(url={self.url!r}, token=<{len(self.token)} chars>)"
+        return f"RunnerConfig(url={self.url!r}, token=<{len(self.token)} chars>, roots={self.roots!r})"
+
+
+def _path(raw: dict, key: str, default: Path, path: Path) -> Path:
+    v = raw.get(key)
+    if v is None:
+        return default
+    if not isinstance(v, str) or not v.strip():
+        raise ConfigError(f"{path}: {key} must be a non-empty string")
+    return Path(os.path.expanduser(v))
+
+
+def _roots(raw: dict, path: Path) -> tuple[str, ...]:
+    v = raw.get("roots")
+    if v is None:
+        return DEFAULT_ROOTS
+    if not isinstance(v, list) or not v or len(v) > MAX_ROOTS or not all(isinstance(r, str) and r.strip() for r in v):
+        raise ConfigError(f"{path}: roots must be a list of 1..{MAX_ROOTS} directory paths")
+    for r in v:
+        if not os.path.isabs(os.path.expanduser(r)):
+            raise ConfigError(f"{path}: root {r!r} must be absolute or start with ~/")
+    return tuple(v)
 
 
 def check_permissions(path: Path) -> None:
@@ -67,4 +107,12 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
     if not isinstance(token, str) or len(token) < MIN_TOKEN_CHARS:
         raise ConfigError(f"{path}: token must be a string of at least {MIN_TOKEN_CHARS} characters")
     _check_url(url)
-    return RunnerConfig(url=url, token=token)
+    return RunnerConfig(
+        url=url,
+        token=token,
+        roots=_roots(raw, path),
+        socket=_path(raw, "socket", DEFAULT_SOCKET, path),
+        state_dir=_path(raw, "stateDir", DEFAULT_STATE_DIR, path),
+        audit_log=_path(raw, "auditLog", DEFAULT_AUDIT_LOG, path),
+        disable_file=_path(raw, "disableFile", DISABLE_FILE, path),
+    )

@@ -1,7 +1,9 @@
 """The runner loop: one outbound WebSocket to the RunnerHub Durable Object.
 
-View-only (phase a): the hub can ask for a session's transcript and nothing
-else. There is no command that runs anything on this Mac.
+Viewing: the hub asks for a session's transcript. Remote control: a fixed set of
+write commands (``control.py``) and permission answers (``hookserver.py``), each
+checked here against ``roots`` and ``remote.disabled`` and written to the audit log.
+There is no command that runs arbitrary shell text.
 """
 
 from __future__ import annotations
@@ -19,9 +21,14 @@ from typing import Any
 from . import VERSION
 from .backoff import backoff_delay, next_attempt
 from .config import DEFAULT_CONFIG_PATH, ConfigError, RunnerConfig, load_config
+from .control import RemoteControl
+from .hookserver import HookServer, PermissionBroker
+from .projects import scan_projects
 from .protocol import (
-    MAX_FRAME_BYTES, PING, hello, parse_hub_message, sessions_frame, transcript_frames, unavailable,
+    MAX_FRAME_BYTES, PING, command_result, hello, parse_hub_message, projects_frame, sessions_frame, status_frame,
+    transcript_frames, unavailable,
 )
+from .remote import AuditLog, remote_disabled
 from .sessions import SessionItem, join_titles, list_sessions, list_workspaces, resolve_cmux
 from .tail import TranscriptTail
 from .transcript import find_transcript, map_raw_line
@@ -33,6 +40,7 @@ TAIL_POLL_SECONDS = 1.0
 PING_SECONDS = 30.0
 PONG_TIMEOUT_SECONDS = 75.0
 OPEN_TIMEOUT_SECONDS = 20.0
+PROJECTS_POLL_SECONDS = 30.0
 
 
 def map_lines(lines: list[tuple[int, bytes]]) -> list[dict[str, Any]]:
@@ -59,6 +67,30 @@ class Runner:
     subs: dict[str, Subscription] = field(default_factory=dict)
     ws: Any = None
     last_pong: float = 0.0
+    cmux_bin: str | None = None
+    projects: list[Any] | None = None
+    disabled: bool | None = None
+    control: RemoteControl | None = None
+    broker: PermissionBroker | None = None
+    _projects_wakeup: asyncio.Event | None = None
+
+    def __post_init__(self) -> None:
+        audit = AuditLog(self.config.audit_log)
+        self.control = RemoteControl(
+            config=self.config, audit=audit, cmux=lambda: self.cmux_bin, sessions=lambda: list(self.sessions or []),
+        )
+        self.broker = PermissionBroker(
+            send=self.send_strict, connected=lambda: self.ws is not None, disable_file=self.config.disable_file,
+            audit=audit, title_of=self.control.title_of,
+        )
+
+    def remote_state(self) -> dict[str, Any]:
+        return {"disabled": remote_disabled(self.config.disable_file), "roots": list(self.config.roots)}
+
+    def sessions_for_hub(self) -> list[Any]:
+        items = list(self.sessions or [])
+        assert self.control is not None
+        return items + self.control.starting_items({it["id"] for it in items})
 
     # ---- local state, independent of the connection ------------------------
 
@@ -66,6 +98,12 @@ class Runner:
         cmux: str | None = None
         while True:
             cmux = cmux or resolve_cmux()
+            self.cmux_bin = cmux
+            disabled = remote_disabled(self.config.disable_file)
+            if disabled != self.disabled:
+                self.disabled = disabled
+                log.info("remote control %s", "OFF (remote.disabled)" if disabled else "on")
+                await self.send(status_frame(self.remote_state()))
             if cmux is None:
                 log.warning("cmux not found (set CMUX_BIN); retrying")
             else:
@@ -75,10 +113,13 @@ class Runner:
                     if workspaces is not None:
                         self.workspaces = workspaces
                     items = join_titles(items, self.workspaces)
+                started_before = len(self.control.started) if self.control else 0
                 if items is not None and items != self.sessions:
                     self.sessions = items
                     log.info("sessions changed: %d", len(items))
-                    await self.send(sessions_frame(list(items)))
+                    await self.send(sessions_frame(self.sessions_for_hub()))
+                elif self.control and (self.control.started or started_before):
+                    await self.send(sessions_frame(self.sessions_for_hub()))
             await asyncio.sleep(SESSIONS_POLL_SECONDS)
 
     # ---- connection --------------------------------------------------------
@@ -88,6 +129,13 @@ class Runner:
         from websockets.exceptions import InvalidStatus
 
         poller = asyncio.create_task(self.poll_sessions_forever())
+        projects = asyncio.create_task(self.poll_projects_forever())
+        assert self.broker is not None
+        hooks = HookServer(self.config.socket, self.broker)
+        try:
+            await hooks.start()
+        except Exception as e:  # remote approvals are off, viewing still works
+            log.error("hook socket failed: %s", e)
         loop = asyncio.get_running_loop()
         attempt = 0
         try:
@@ -120,15 +168,19 @@ class Runner:
                 await asyncio.sleep(delay)
         finally:
             poller.cancel()
+            projects.cancel()
+            await hooks.close()
 
     async def serve(self, ws: Any) -> None:
         """One open connection: hello, sessions, then read/ping/tail until it drops."""
         self.ws = ws
         self.last_pong = asyncio.get_running_loop().time()
         try:
-            await ws.send(hello(VERSION))
+            await ws.send(hello(VERSION, self.remote_state()))
             if self.sessions is not None:
-                await ws.send(sessions_frame(list(self.sessions)))
+                await ws.send(sessions_frame(self.sessions_for_hub()))
+            if self.projects is not None:
+                await ws.send(projects_frame(self.projects))
             tasks = [asyncio.create_task(c) for c in (self.read(ws), self.ping(ws), self.tail_forever())]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -142,6 +194,14 @@ class Runner:
         finally:
             self.ws = None
             self.subs.clear()  # the hub subscribes again after the next hello
+            if self.broker:
+                self.broker.hub_lost()  # nobody can answer open asks now: deny them
+
+    async def send_strict(self, text: str) -> None:
+        """Like send, but raises when there is no connection (permission asks fail closed)."""
+        if self.ws is None:
+            raise ConnectionError("hub not connected")
+        await self.send(text)
 
     async def send(self, text: str) -> None:
         ws = self.ws
@@ -165,6 +225,41 @@ class Runner:
             elif msg["type"] == "unsubscribe":
                 if self.subs.pop(msg["sessionId"], None):
                     log.info("unsubscribed %s", msg["sessionId"])
+            elif msg["type"] == "permission_decision":
+                assert self.broker is not None
+                found = self.broker.decide(msg["askId"], msg["allow"])
+                await self.send(command_result(msg["reqId"], found, error=None if found else "ask_closed"))
+            elif msg["type"] == "list_projects":
+                if self._projects_wakeup:
+                    self._projects_wakeup.set()
+                await self.send(command_result(msg["reqId"], True))
+            elif msg["type"] in ("send_message", "create_project", "create_session"):
+                asyncio.create_task(self.run_command(msg))
+
+    async def run_command(self, msg: dict[str, Any]) -> None:
+        assert self.control is not None
+        log.info("command %s", msg["type"])
+        ok, data, error = await self.control.execute(msg)
+        await self.send(command_result(msg["reqId"], ok, error=error, data=data))
+        if ok and msg["type"] in ("create_project", "create_session"):
+            await self.send(sessions_frame(self.sessions_for_hub()))
+            if self._projects_wakeup:
+                self._projects_wakeup.set()
+
+    async def poll_projects_forever(self) -> None:
+        self._projects_wakeup = asyncio.Event()
+        while True:
+            try:
+                items = await scan_projects(self.config.roots, self.sessions_for_hub())
+                if items != self.projects:
+                    self.projects = list(items)
+                    log.info("projects changed: %d", len(items))
+                    await self.send(projects_frame(self.projects))
+            except Exception as e:  # noqa: BLE001
+                log.warning("project scan failed: %s", type(e).__name__)
+            self._projects_wakeup.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._projects_wakeup.wait(), PROJECTS_POLL_SECONDS)
 
     async def ping(self, ws: Any) -> None:
         loop = asyncio.get_running_loop()
@@ -179,7 +274,10 @@ class Runner:
     # ---- transcripts -------------------------------------------------------
 
     def known(self, session_id: str) -> bool:
-        return any(it.get("id") == session_id for it in self.sessions or [])
+        return any(it.get("id") == session_id for it in self.sessions_for_hub())
+
+    def starting(self, session_id: str) -> bool:
+        return bool(self.control and session_id in self.control.started)
 
     async def subscribe(self, session_id: str, since: int | None) -> None:
         if not self.known(session_id):
@@ -195,7 +293,8 @@ class Runner:
         if path is None:
             if not sub.told_missing:
                 sub.told_missing = True
-                await self.send(unavailable(sub.session_id, "no_transcript"))
+                reason = "starting" if self.starting(sub.session_id) else "no_transcript"
+                await self.send(unavailable(sub.session_id, reason))
             return
         tail = TranscriptTail(path)
 

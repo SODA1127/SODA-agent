@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Install soda-runner as a launchd agent (com.soda.runner) for the current user.
 #   - venv:    ~/.local/share/soda-runner/venv   (requirements.txt)
-#   - code:    ~/.local/share/soda-runner/app    (copied, so the git checkout can move)
-#   - config:  ~/.config/soda-console/runner.json {url, token}, mode 600 (created if missing)
+#   - code:    ~/.local/share/soda-runner/app    (copied, so the git checkout can move), incl. soda-hook
+#   - config:  ~/.config/soda-console/runner.json {url, token, roots}, mode 600 (created if missing;
+#              an existing file is kept, and one without roots uses ["~/Documents/git"])
+#   - remote control: hook socket ~/.config/soda-console/runner.sock (600), audit log
+#              ~/Library/Logs/soda-runner-audit.jsonl; touch ~/.config/soda-console/remote.disabled to turn it off
 #   - plist:   ~/Library/LaunchAgents/com.soda.runner.plist (RunAtLoad, KeepAlive)
 #   - log:     ~/Library/Logs/soda-runner.log
 # Usage: runner/install.sh [--url wss://<host>/runner/connect]
@@ -43,6 +46,9 @@ rm -rf "$APP"
 mkdir -p "$APP/sodarun"
 cp "$SRC/soda_runner.py" "$APP/"
 cp "$SRC"/sodarun/*.py "$APP/sodarun/"
+# PermissionRequest hook of console-created sessions (stdlib only; run by the venv python).
+cp "$SRC/soda-hook" "$APP/soda-hook"
+chmod 755 "$APP/soda-hook"
 
 umask 077
 mkdir -p "$CONFIG_DIR"
@@ -54,7 +60,7 @@ import json, os, secrets, sys
 path, url = sys.argv[1], sys.argv[2]
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, "w") as f:
-    json.dump({"url": url, "token": secrets.token_urlsafe(48)}, f)
+    json.dump({"url": url, "token": secrets.token_urlsafe(48), "roots": ["~/Documents/git"]}, f)
     f.write("\n")
 PY
   NEW_TOKEN=1

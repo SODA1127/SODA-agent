@@ -11,6 +11,9 @@ CONFIG="$HOME/.config/soda-console/runner.json"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 rm -f "$PLIST"
 rm -rf "$HOME_DIR"
+# Hook socket and leftover launch files of remote sessions (the audit log is kept).
+rm -f "$HOME/.config/soda-console/runner.sock"
+rm -rf "$HOME/.config/soda-console/remote"
 if [[ "${1:-}" == "--purge-config" ]]; then
   rm -f "$CONFIG"
   echo "removed $CONFIG (also remove the Worker secret: npx wrangler secret delete RUNNER_TOKEN)"
