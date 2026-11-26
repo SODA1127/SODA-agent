@@ -472,3 +472,51 @@ def test_generate_in_passes_cancel_to_tools(repo: Path, monkeypatch):
     GeneratorAgent().generate_in(SimpleNamespace(path=repo), contract(), "", "", "", object(), gate(), None,
                                  cancel=ev)
     assert seen["ctx"].cancel is ev and seen["cancel"] is ev
+
+
+@pytest.mark.skipif(not Path("/usr/bin/sandbox-exec").is_file(), reason="/usr/bin/sandbox-exec is absent")
+def test_generate_in_real_sandbox_blocks_escape(repo: Path, tmp_path: Path):
+    """End to end: the agent writes a test file (str_replace), then an allowed
+    runner (pytest) executes it. Inside the real sandbox its writes to ~ and
+    /private/tmp fail; its write inside the worktree works."""
+    import secrets
+    import tempfile
+    name = f"soda-escape-{secrets.token_hex(4)}"
+    home_target = Path.home() / name
+    tmp_target = Path("/private/tmp") / name
+    escape_test = (
+        "import pathlib\n\n\n"
+        "def test_escape():\n"
+        "    out = []\n"
+        f"    for target in [{str(home_target)!r}, {str(tmp_target)!r}]:\n"
+        "        try:\n"
+        "            open(target, 'w').write('x')\n"
+        "            out.append('written ' + target)\n"
+        "        except OSError as e:\n"
+        "            out.append(f'blocked {e.errno} ' + target)\n"
+        "    pathlib.Path('inside.txt').write_text('\\n'.join(out))\n"
+    )
+    ws = create_workspace(repo, new_sprint_id())
+    sprint_tmp = Path(tempfile.mkdtemp(prefix="soda-sprint-")).resolve()
+    try:
+        provider = ScriptedProvider([
+            Completion("", [ToolCall("c1", "str_replace", {"path": "test_escape.py", "old_str": "",
+                                                           "new_str": escape_test})], "tool_calls"),
+            Completion("", [sh("c2", "python3 -m pytest -q -p no:cacheprovider test_escape.py")], "tool_calls"),
+            Completion("done", [], "stop"),
+        ])
+        r = GeneratorAgent().generate_in(ws, contract(), "", "", "", provider, gate(), None,
+                                         sandbox=True, tmp_dir=sprint_tmp, max_rounds=5)
+        assert r.stop_reason == "end_turn"
+        tool_out = {m.tool_call_id: m for m in r.transcript if m.role == "tool"}
+        assert tool_out["c1"].ok and tool_out["c2"].ok, tool_out["c2"].text
+        inside = (ws.path / "inside.txt").read_text().splitlines()
+        assert inside == [f"blocked 1 {home_target}", f"blocked 1 {tmp_target}"]  # EPERM
+        assert not home_target.exists() and not tmp_target.exists()
+    finally:
+        for t in (home_target, tmp_target):
+            if t.exists():
+                t.unlink()
+        discard(ws)
+        import shutil
+        shutil.rmtree(sprint_tmp, ignore_errors=True)
