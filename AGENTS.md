@@ -79,6 +79,10 @@ soda-agent/
 2. **sandbox-exec** (`core/tools/sandbox.py`): 허용된 러너가 에이전트가 쓴 코드를 실행해도 네트워크 없음, 쓰기는 worktree와 스프린트 전용 임시 폴더(`mkdtemp`, TMPDIR로 지정)만. 공용 `/tmp`·사용자 TMPDIR은 막는다. `read-only`·`workspace-write`는 항상 켬, `full`은 기본 끔(`--no-sandbox`는 `full`에서만). macOS가 아니면 경고 후 게이트만 적용.
 3. **worktree 격리** (`core/workspace.py`): 스프린트마다 `.soda-worktrees/<id>` + 브랜치 `soda/<id>`. 사용자 작업 트리는 건드리지 않는다. 통과하면 커밋한 브랜치만 남기고, 실패하면 worktree와 브랜치를 지운다.
 
+### 출력 모드 (스킬 `output:`)
+- `diff` (쓰기 프로필 기본): 빈 diff면 실패, 통과하면 브랜치에 커밋.
+- `report` (`read-only` 기본, `read-only`면 항상): 파일을 바꾸면 실패(`unchanged` 센서), verify는 그대로 실행, forbidden·문법 검사는 생략. Judge는 diff 대신 에이전트의 최종 보고서와 센서 증거를 본다. 통과해도 커밋하지 않고 worktree를 지운다. 보고서는 `SprintResult.report`와 일지에 남는다. `read-only`에서는 Planner verify 명령을 버린다(게이트가 모두 거부하므로). 스킬 `verify:`만 돈다.
+
 ## 참고 문서
 작업 전 반드시 확인하세요:
 - 기술 결정: `docs/decisions/` — 왜 이 구조인지 이유

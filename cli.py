@@ -97,14 +97,18 @@ def print_repo_result(sprint) -> None:
     if loop is not None:
         print(f"[STOP REASON] {loop.stop_reason} ({loop.rounds} rounds, "
               f"{len(loop.tool_calls)} tool calls, {loop.handoffs} handoffs)")
-    if sprint.branch:
+    if getattr(sprint, "output", "diff") == "report":
+        print("\n[OUTPUT] report (read-only run, nothing committed)")
+    elif sprint.branch:
         print(f"\n[BRANCH] {sprint.branch}")
         print(f"[DIFF STAT]\n{sprint.diff_stat}")
     else:
         print("\n[BRANCH] none (worktree discarded)")
     if sprint.evaluation:
         print(f"\n[EVALUATION] score {sprint.evaluation.score}, passed {sprint.evaluation.passed}")
-    if sprint.implementation:
+    if getattr(sprint, "report", ""):
+        print(f"\n[REPORT]\n{sprint.report}")
+    elif sprint.implementation:
         print(f"\n[AGENT SUMMARY]\n{sprint.implementation}")
 
 

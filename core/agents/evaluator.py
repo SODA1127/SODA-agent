@@ -68,6 +68,18 @@ Project Context:
                 f"Measured checks (commands really ran in the worktree):\n{evidence}")
         return self._verdict(contract, body)
 
+    def judge_report(self, contract: SprintContract, report_text: str, sensor_report) -> TypedResult[EvaluationResult]:
+        """LLM verdict on a read-only run (report mode): the agent's final
+        report plus the measured evidence (worktree unchanged, verify output)."""
+        if len(report_text) > JUDGE_DIFF_MAX_CHARS:
+            cut = len(report_text) - JUDGE_DIFF_MAX_CHARS
+            report_text = report_text[:JUDGE_DIFF_MAX_CHARS] + f"\n[... {cut} chars of report cut ...]"
+        evidence = sensor_report.summary(JUDGE_EVIDENCE_MAX_BYTES)
+        body = ("Implementation (a read-only run: the agent changed no file and wrote this report):\n"
+                f"<report>\n{report_text}\n</report>\n\n"
+                f"Measured checks (commands really ran in the worktree):\n{evidence}")
+        return self._verdict(contract, body)
+
     def _verdict(self, contract: SprintContract, body: str) -> TypedResult[EvaluationResult]:
         criteria_str = "\n".join(f"- {c}" for c in contract.success_criteria)
         forbidden_str = "\n".join(f"- {f}" for f in contract.forbidden) if contract.forbidden else "None"

@@ -17,6 +17,13 @@ TOOL_LOOP_INSTRUCTIONS = """You work inside a git worktree of the target reposit
 - Network is off and writes outside the worktree fail. Do not commit or push; the harness commits.
 - When everything passes, answer with a short summary of what you changed, without a tool call."""
 
+REPORT_INSTRUCTIONS = """You work inside a git worktree of the target repository through tools, in report mode.
+- Do not change any file: the run fails if the worktree differs from its base commit.
+- Investigate with the read tools (read_file, rg, tree). Network is off.
+- The harness runs the verify commands after you finish and shows their output to the reviewer.
+- Your final answer, without a tool call, is the report: findings with file paths and line
+  numbers first, then concrete recommendations. It is judged on accuracy and evidence."""
+
 
 class GeneratorAgent(BaseAgent):
     def __init__(self, model: str = "qwen3-coder-30b-a3b-instruct-mlx", backend: str = "lm_studio"):
@@ -82,6 +89,7 @@ Implement every step. Be specific and complete."""
         registry: Optional[ToolRegistry] = None,
         tmp_dir: Optional[Path] = None,
         sandbox_writes: Sequence[Path] = (),
+        output: str = "diff",
     ) -> LoopResult:
         """Run the plan with real tools in the sprint worktree ``ws`` (a
         :class:`core.workspace.SprintWorkspace` or anything with ``.path``).
@@ -89,13 +97,17 @@ Implement every step. Be specific and complete."""
         The LLM is reached only through ``provider`` (core/llm). ``feedback``
         carries the previous attempt's summary and failure evidence.
         ``sandbox_writes``: extra sandbox write roots (the skill's checked
-        ``sandbox_writes``, e.g. ``~/.gradle``).
+        ``sandbox_writes``, e.g. ``~/.gradle``). ``output="report"``: the
+        agent must not change files and answers with a report.
         """
         system_prompt, prompt = self._prompts(contract, skill_md, guide, feedback)
-        system_prompt = f"{system_prompt}\n\n{TOOL_LOOP_INSTRUCTIONS}"
+        report_mode = output == "report"
+        system_prompt = f"{system_prompt}\n\n{REPORT_INSTRUCTIONS if report_mode else TOOL_LOOP_INSTRUCTIONS}"
         if verify_commands:
             listed = "\n".join(f"- {c}" for c in verify_commands)
-            prompt = f"{prompt}\n\nVerify commands (run them with the shell tool; all must exit 0):\n{listed}"
+            how = ("the harness runs them after you finish" if report_mode
+                   else "run them with the shell tool; all must exit 0")
+            prompt = f"{prompt}\n\nVerify commands ({how}):\n{listed}"
         ctx = ToolContext(cwd=getattr(ws, "path", ws), sandbox=sandbox, tmp_dir=tmp_dir, cancel=cancel,
                           sandbox_extra_writes=tuple(sandbox_writes))
         agent = ToolLoopAgent(

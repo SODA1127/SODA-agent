@@ -44,8 +44,8 @@ class Journal:
         """하네스에서 호출하는 레거시 record() 호환 메서드.
 
         ``extra``: 레포 스프린트의 추가 항목(branch, stop_reason, rounds,
-        tool_calls, handoffs, attempts, diff_stat). 표에 행으로 붙고
-        diff_stat 은 코드 블록으로 붙는다.
+        tool_calls, handoffs, attempts, output, diff_stat, report). 표에 행으로
+        붙고 diff_stat 은 코드 블록으로, report 는 본문으로 붙는다.
         """
         now = datetime.now()
         state = "done" if success else "failed"
@@ -83,7 +83,7 @@ class Journal:
     def _with_extra(entry: str, extra: dict) -> str:
         rows = "".join(
             f"| {k} | {str(v).replace('|', '/').replace(chr(10), ' ')} |\n"
-            for k, v in extra.items() if k != "diff_stat" and v is not None
+            for k, v in extra.items() if k not in ("diff_stat", "report") and v is not None
         )
         # 표는 '| 시도 횟수 |' 행 다음에 끝난다. 그 뒤에 행을 끼운다.
         anchor = entry.find("| 시도 횟수 |")
@@ -93,6 +93,9 @@ class Journal:
         stat = extra.get("diff_stat")
         if stat:
             entry += f"\n**Diff stat:**\n```\n{stat}\n```\n"
+        report = extra.get("report")
+        if report:
+            entry += f"\n**Report:**\n\n{report}\n"
         return entry
 
     def write_lesson(self, title: str, context: str, lesson: str, action: str = "") -> Path:

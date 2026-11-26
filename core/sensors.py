@@ -17,6 +17,11 @@ agent's shell calls, unattended (ASK counts as DENY). A denied command fails
 its check without running. Every verify command, trusted or not, runs under
 the OS sandbox when ``sandbox`` is on: it executes code the agent wrote.
 
+Report mode (``output="report"``, read-only skills) replaces checks 1, 3
+and 4: ``unchanged`` fails if the worktree differs from the base commit (a
+report run must not change files), verify commands still run, and
+``report`` fails if the agent gave no final report.
+
 If any check fails, the evaluator returns FAIL without an LLM call and the
 :meth:`RealSensorReport.feedback` text (tail of each failed check's
 evidence, at most 8 KiB) goes to the next attempt.
@@ -40,6 +45,7 @@ from core.workspace import SprintWorkspace, changed_files, diff
 
 logger = logging.getLogger(__name__)
 
+OUTPUTS = ("diff", "report")
 SOURCE_SKILL = "skill"  # config.yaml verify: (human-written, trusted)
 SOURCE_PLANNER = "planner"  # SprintContract.verify_commands (model output)
 FEEDBACK_MAX_BYTES = 8192
@@ -191,11 +197,16 @@ def run_real_sensors(
     tmp_dir: Path | None = None,
     cancel: threading.Event | None = None,
     extra_writes: Sequence[Path] = (),
+    output: str = "diff",
+    report_text: str | None = None,
 ) -> RealSensorReport:
     """Run every check. ``gate`` defaults to an unattended workspace-write gate
     without overrides or audit log. Plain strings in ``verify_commands`` are
     untrusted. ``extra_writes``: more sandbox write roots (the skill's
-    ``sandbox_writes``)."""
+    ``sandbox_writes``). ``output="report"``: see the module docstring;
+    ``report_text`` is the agent's final message."""
+    if output not in OUTPUTS:
+        raise ValueError(f"output must be one of {OUTPUTS}, got {output!r}")
     if gate is None:
         gate = PermissionGate("workspace-write", overrides_path=None, audit_path=None)
     commands: Sequence[VerifyCommand] = [
@@ -204,7 +215,15 @@ def run_real_sensors(
     ]
     checks: list[Check] = []
     text = diff(ws) if diff_text is None else diff_text
-    if text.strip():
+    report_mode = output == "report"
+    if report_mode:
+        if text.strip():
+            files = changed_files(ws)
+            listed = "\n".join(f"- {f}" for f in files[:50]) or "(see diff)"
+            checks.append(("unchanged", False, "a report run must not change files; changed:\n" + listed))
+        else:
+            checks.append(("unchanged", True, "worktree unchanged"))
+    elif text.strip():
         checks.append(("diff", True, f"{len(_added_lines(text))} added line(s)"))
     else:
         checks.append(("diff", False, "no changes in the worktree: the sprint edited no file"))
@@ -217,8 +236,13 @@ def run_real_sensors(
                                       tuple(extra_writes)))
     else:
         checks.append(("verify", True, "no verify command (contract and skill have none); skipped"))
-    checks.append(_check_forbidden(contract, text))
-    checks.append(_check_syntax(ws))
+    if report_mode:
+        body = (report_text or "").strip()
+        checks.append(("report", bool(body),
+                       f"report of {len(body)} chars" if body else "the agent gave no final report"))
+    else:
+        checks.append(_check_forbidden(contract, text))
+        checks.append(_check_syntax(ws))
     report = RealSensorReport(all(ok for _, ok, _ in checks), checks)
     logger.info("real sensors: %s (%s)", "PASS" if report.passed else "FAIL",
                 ", ".join(f"{n}={'ok' if ok else 'fail'}" for n, ok, _ in checks))
