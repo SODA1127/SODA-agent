@@ -1,10 +1,8 @@
 // @vitest-environment node
 // Runs public/sw.js against fake service worker globals.
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import SOURCE from '../../public/sw.js?raw'
 
-const SOURCE = readFileSync(resolve(__dirname, '../../public/sw.js'), 'utf8')
 const ORIGIN = 'https://soda.example'
 
 type Handler = (event: unknown) => void
