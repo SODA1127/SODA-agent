@@ -28,8 +28,9 @@ Where files may come from (an allowlist; security review 2026-11-26):
   ancestors never count, whatever ``runner.json`` or the session cwd say;
 * previews (``fetch_media``): the same roots, plus Claude's scratch ``/private/tmp/claude-<uid>``,
   ``~/Desktop``, ``~/Pictures/Screenshots`` and ``~/Movies``, images and videos only (magic bytes);
-* a download of a preview's original: when the file is outside the roots but is a real image or
-  video (magic bytes, the preview caps) in a preview place, the same bytes the preview streams.
+* a download of a video preview's original: when the file is outside the roots but is a real video
+  (magic bytes, the 100 MB preview cap) in a preview place, the same bytes the preview streams.
+  Images there are not: their preview is a downscaled copy, the original carries more.
 
 Inside those places a name denylist (``mediarefs.is_sensitive``) is a second layer. The file is
 opened with ``O_NOFOLLOW_ANY`` (no symlink in any component), then every check runs again on the
@@ -102,6 +103,7 @@ _HEAD_BYTES = 256 * 1024
 # Lines that may hold a ref: an image block, a file_path input, or a path with an extension.
 #: Lines worth parsing: any slash (a path), an inline image or a tool's file_path. Not narrower: a
 #: name with spaces (``/Exports/눈 오는 날.mp4``) has no ``/word.ext`` in it, and the chat still shows it.
+#: Nearly every line passes now; a full build of a 100 MB transcript measured the same (~0.25 s).
 _MAYBE_MEDIA = re.compile(rb'"image"|"file_path"|/')
 
 Runner = Callable[..., Awaitable[tuple[int, str, str]]]
@@ -620,8 +622,8 @@ class MediaServer:
                 raise MediaRefused("remote_disabled")  # nothing leaves the Mac while remote control is off
             if len(self.transfers) > MAX_ACTIVE:
                 raise MediaRefused("busy")
-            payload, ext = await self.file_payload(sid, ref)
-            detail = f"download ext={ext or '-'} size={payload.size}"
+            payload, ext, via = await self.file_payload(sid, ref)
+            detail = f"download via={via} ext={ext or '-'} size={payload.size}"
             self.reserve_download(payload.size)
             sha = await self.stream(t, ref, payload)
             self.audit.write("fetch_file", ref, "ok", detail=f"{detail} sha256={sha[:12]}")
@@ -639,7 +641,7 @@ class MediaServer:
                 payload.close()
             self.transfers.pop(req, None)
 
-    async def file_payload(self, sid: str, ref: str) -> tuple[Payload, str]:
+    async def file_payload(self, sid: str, ref: str) -> tuple[Payload, str, str]:
         if not is_ref(ref):
             raise MediaRefused("bad_request")
         cwd = self.session_cwd(sid)
@@ -658,24 +660,34 @@ class MediaServer:
             sniffed = sniff_media(raw[:4096])
             if sniffed is None:
                 raise MediaRefused("bad_type")
-            return Payload(mime=sniffed.mime, size=len(raw), data=raw), sniffed.ext
+            return Payload(mime=sniffed.mime, size=len(raw), data=raw), sniffed.ext, "inline"
+        via = "roots"
         try:
             f = await asyncio.to_thread(open_download, target.path, download_dirs(self.roots(), cwd, home=self.home))
         except MediaRefused as e:
             if e.code != "outside_roots":
                 raise
             f = await asyncio.to_thread(self.open_preview_original, target.path, cwd)
-        return Payload(mime=f.sniffed.mime, size=f.size, file=f), f.sniffed.ext
+            via = "preview"
+        return Payload(mime=f.sniffed.mime, size=f.size, file=f), f.sniffed.ext, via
 
     def open_preview_original(self, path: str, cwd: str | None) -> OpenedFile:
-        """The original of a preview outside the roots: only a real image or video in a preview place
-        (every :func:`open_media_file` check). Anything else there is ``outside_roots``, as before."""
+        """The original of a video preview outside the roots: only a real video in a preview place
+        (every :func:`open_media_file` check), the very bytes the preview streams. Anything else
+        there (images included: their preview is a downscaled copy) is ``outside_roots``, as before."""
+        claimed = ext_mime(path)
+        if claimed is None or family_of(claimed) != "video":
+            raise MediaRefused("outside_roots")  # images: the preview is a smaller re-encode, not the original
         try:
-            return open_media_file(path, preview_dirs(self.roots(), cwd, home=self.home, extras=self.preview_extra))
+            f = open_media_file(path, preview_dirs(self.roots(), cwd, home=self.home, extras=self.preview_extra))
         except MediaRefused as e:
             if e.code == "bad_type":
                 raise MediaRefused("outside_roots") from None
             raise
+        if f.sniffed.family != "video":
+            f.close()
+            raise MediaRefused("outside_roots")
+        return f
 
     # ---- resolving -----------------------------------------------------------------------
 

@@ -268,8 +268,9 @@ def test_previews_reach_claude_scratch_but_not_other_tmp(tmp_path):
 
 
 def test_media_in_preview_places_also_downloads_but_nothing_else(tmp_path):
-    """Saving the original of a preview: the same bytes the preview already streams, after step-up.
-    Only real images and videos (magic bytes); any other file there stays a roots-only download."""
+    """Saving the original of a video preview: the same bytes the preview already streams, after step-up.
+    Only real videos (magic bytes); images (their preview is downscaled) and any other file there stay
+    a roots-only download."""
     scratch = tmp_path / "claude-501"
     scratch.mkdir()
     (scratch / "clip one.mp4").write_bytes(MP4)
@@ -283,10 +284,12 @@ def test_media_in_preview_places_also_downloads_but_nothing_else(tmp_path):
     assert rig.go(path_ref(str(scratch / "clip one.mp4"))) == "ok"
     begin = next(f for f in rig.frames if f["type"] == "media_begin")
     assert begin["mime"] == "video/mp4" and begin["size"] == len(MP4)
-    assert rig.go(path_ref(str(scratch / "s.png"))) == "ok"
+    assert rig.go(path_ref(str(scratch / "s.png"))) == "outside_roots"
     assert rig.go(path_ref(str(scratch / "notes.txt"))) == "outside_roots"
     assert rig.go(path_ref(str(scratch / "fake.mp4"))) == "outside_roots"
     assert rig.go(path_ref(str(scratch / ".env" / "v.mp4"))) == "sensitive"
+    audit = (tmp_path / "audit.jsonl").read_text()
+    assert "via=preview ext=mp4" in audit
     rig.frames.clear()
     asyncio.run(rig.server.fetch({"type": "fetch_file", "reqId": "q" * 12, "sessionId": SID,
                                   "ref": path_ref(str(scratch / "clip one.mp4"))}))
