@@ -59,6 +59,7 @@ def test_file_refs_from_every_source():
 def test_directories_and_non_files_are_skipped_and_dedup():
     assert find_file_paths("cd /Users/me/project/ && ls /usr/local/bin /opt/homebrew/bin/python3.11 /dev/null") == []
     assert find_file_paths("https://example.com/x.pdf file:///tmp/y.txt") == []
+    assert find_file_paths("보고서: `/a/my docs/r 1.pdf`") == ["/a/my docs/r 1.pdf"]
     line = assistant({"type": "text", "text": "/a/r.pdf and /a/r.pdf again"},
                      {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "open /a/r.pdf"}})
     assert len(files(map_line(1, line))) == 1

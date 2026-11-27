@@ -38,8 +38,8 @@ _EXT = r"(?:png|jpe?g|webp|gif|heic|mp4|mov|webm)"
 # Absolute or ~/ path with no spaces. Not preceded by a path or URL character (``https://x/a.png``
 # is not a local path), not followed by more name characters (``a.png.bak`` is not an image).
 _BARE = re.compile(rf"(?<![\w.~/:\\-])(~?/[^\s'\"`<>|;,()\[\]{{}}*?=\\]*?\.{_EXT})(?![\w.-])", re.IGNORECASE)
-# Quoted path, spaces allowed.
-_QUOTED = re.compile(rf"([\"'])(~?/[^\"'\n]*?\.{_EXT})\1", re.IGNORECASE)
+# Quoted path (also Markdown code: `...`), spaces allowed.
+_QUOTED = re.compile(rf"([\"'`])(~?/[^\"'`\n]*?\.{_EXT})\1", re.IGNORECASE)
 
 
 def is_ref(ref: Any) -> bool:
@@ -133,7 +133,7 @@ def inline_image(obj: Any, index: int) -> tuple[str, str] | None:
 #: Last path component with an extension that has a letter (``report.pdf``, ``a.tar.gz``; not ``python3.11``).
 _FILE_EXT = re.compile(r"\.([A-Za-z0-9]{0,11}[A-Za-z][A-Za-z0-9]{0,11})\Z")
 _BARE_ANY = re.compile(r"(?<![\w.~/:\\-])(~?/[^\s'\"`<>|;,()\[\]{}*?=\\]+)")
-_QUOTED_ANY = re.compile(r"([\"'])(~?/[^\"'\n]+)\1")
+_QUOTED_ANY = re.compile(r"([\"'`])(~?/[^\"'`\n]+)\1")
 
 
 def file_ext(path: str) -> str | None:

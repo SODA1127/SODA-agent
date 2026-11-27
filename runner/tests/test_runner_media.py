@@ -103,6 +103,9 @@ def test_path_finder_edges():
     assert find_paths("/a/b.png.bak /a/c.pngs relative/d.png") == []
     assert find_paths("/a/../b/./c.gif, /b/c.gif") == ["/b/c.gif"]
     assert find_paths("'/x/space name.heic'") == ["/x/space name.heic"]
+    assert find_paths("파일: `~/Movies/Reel/새 쇼츠 1/Exports/얼음 성질.mp4` 입니다") == [
+        f"{home}/Movies/Reel/새 쇼츠 1/Exports/얼음 성질.mp4"]
+    assert find_paths("폴더 `~/Movies/Reel/Exports/` 와 `코드 a.png`") == []
     assert normalize_path("//double/x.png") == "/double/x.png"
     assert normalize_path("x.png") is None and normalize_path("/x.txt") is None
 
@@ -446,3 +449,15 @@ def test_sniff_media_adds_webm():
     assert sniff_media(b"\x1a\x45\xdf\xa3\x01\x00\x00\x00\x00\x00\x00\x1f\x42\x82\x84webm").mime == "video/webm"
     assert sniff_media(b"\x1a\x45\xdf\xa3\x01\x00\x00\x00\x42\x82\x88matroska") is None
     assert media_mod.sniff_media(PNG_1x1).family == "image"
+
+
+def test_index_finds_a_name_with_spaces(tmp_path):
+    """The chat shows ``/x/새 폴더/눈 오는 날.mp4``; the index must know its ref too (was unknown_ref)."""
+    from sodarun.media import MediaIndex
+    t = tmp_path / "t.jsonl"
+    line = assistant({"type": "text", "text": '저장: "/x/새 폴더/눈 오는 날.mp4"'})
+    t.write_text(json.dumps(line, ensure_ascii=False) + "\n")
+    index = MediaIndex(t)
+    index.build()
+    hit = index.lookup(path_ref("/x/새 폴더/눈 오는 날.mp4"))
+    assert hit is not None and hit.path == "/x/새 폴더/눈 오는 날.mp4"
