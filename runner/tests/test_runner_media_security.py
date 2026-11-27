@@ -63,12 +63,12 @@ def test_cwd_home_or_an_ancestor_is_never_a_root(home):
     assert download_dirs([str(root)], str(root / "proj"), home=home) == [root.resolve()]
 
 
-def test_preview_places_are_roots_claude_scratch_desktop_and_screenshots(home, tmp_path):
+def test_preview_places_are_roots_claude_scratch_desktop_screenshots_and_movies(home, tmp_path):
     scratch = tmp_path / "private-tmp" / "claude-501"
     scratch.mkdir(parents=True)
     dirs = preview_dirs([str(home / "Documents" / "git")], str(home), home=home, scratch=str(scratch))
     assert set(dirs) == {(home / "Documents" / "git").resolve(), scratch.resolve(), (home / "Desktop").resolve(),
-                         (home / "Pictures" / "Screenshots").resolve()}
+                         (home / "Pictures" / "Screenshots").resolve(), (home / "Movies").resolve()}
     assert Path("/private/tmp") not in dirs and Path("/private/var/folders") not in dirs
     assert M.claude_scratch().endswith(f"/claude-{os.getuid()}")
 
@@ -264,7 +264,36 @@ def test_previews_reach_claude_scratch_but_not_other_tmp(tmp_path):
     rig = Rig(tmp_path, [], tmp_path, [read(scratch / "s.png"), read(other / "s.png")], scratch=scratch)
     assert rig.go(path_ref(str(scratch / "s.png")), "fetch_media") == "ok"
     assert rig.go(path_ref(str(other / "s.png")), "fetch_media") == "outside_roots"
-    assert rig.go(path_ref(str(scratch / "s.png"))) == "outside_roots"  # a download: roots only
+    assert rig.go(path_ref(str(other / "s.png"))) == "outside_roots"
+
+
+def test_media_in_preview_places_also_downloads_but_nothing_else(tmp_path):
+    """Saving the original of a video preview: the same bytes the preview already streams, after step-up.
+    Only real videos (magic bytes); images (their preview is downscaled) and any other file there stay
+    a roots-only download."""
+    scratch = tmp_path / "claude-501"
+    scratch.mkdir()
+    (scratch / "clip one.mp4").write_bytes(MP4)
+    (scratch / "s.png").write_bytes(PNG)
+    (scratch / "notes.txt").write_text("x")
+    (scratch / "fake.mp4").write_text("not a video")
+    (scratch / ".env").mkdir()
+    (scratch / ".env" / "v.mp4").write_bytes(MP4)
+    lines = [read(scratch / n) for n in ("clip one.mp4", "s.png", "notes.txt", "fake.mp4", ".env/v.mp4")]
+    rig = Rig(tmp_path, [], tmp_path, lines, scratch=scratch)
+    assert rig.go(path_ref(str(scratch / "clip one.mp4"))) == "ok"
+    begin = next(f for f in rig.frames if f["type"] == "media_begin")
+    assert begin["mime"] == "video/mp4" and begin["size"] == len(MP4)
+    assert rig.go(path_ref(str(scratch / "s.png"))) == "outside_roots"
+    assert rig.go(path_ref(str(scratch / "notes.txt"))) == "outside_roots"
+    assert rig.go(path_ref(str(scratch / "fake.mp4"))) == "outside_roots"
+    assert rig.go(path_ref(str(scratch / ".env" / "v.mp4"))) == "sensitive"
+    audit = (tmp_path / "audit.jsonl").read_text()
+    assert "via=preview ext=mp4" in audit
+    rig.frames.clear()
+    asyncio.run(rig.server.fetch({"type": "fetch_file", "reqId": "q" * 12, "sessionId": SID,
+                                  "ref": path_ref(str(scratch / "clip one.mp4"))}))
+    assert rig.frames[-1]["reason"] == "stepup_required"
 
 
 def test_remote_disabled_blocks_every_download(tmp_path):
