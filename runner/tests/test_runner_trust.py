@@ -270,4 +270,39 @@ def test_auto_trust_waits_while_remote_control_is_off(tmp_path, root):
     cfg.disable_file.write_text("")
     st = ctl.started[sid]
     run(ctl.check_trust(now=st.created + 10))
-    assert keys(fake) == [] and st.needs_trust
+    assert keys(fake) == [] and st.needs_trust and not st.auto_trust  # "off" also drops the queued answer
+    cfg.disable_file.unlink()
+    run(ctl.check_trust(now=st.created + 20))
+    assert keys(fake) == []
+
+
+def test_turning_remote_off_mid_answer_stops_the_keys(tmp_path, root):
+    cwd = os.path.realpath(root / "fresh")
+    ctl, fake, cfg, sid = new_project(tmp_path, root, [(0, dialog(cwd), "")])
+    real_key = ctl._key
+
+    async def key_then_off(cmux, st, key):
+        await real_key(cmux, st, key)
+        cfg.disable_file.write_text("")
+    ctl._key = key_then_off
+    run(ctl.check_trust(now=ctl.started[sid].created + 10))
+    assert keys(fake) == ["down"]  # no Enter after remote went off
+
+
+def test_button_and_automatic_answer_never_overlap(tmp_path, root):
+    cwd = os.path.realpath(root / "fresh")
+    ctl, fake, _cfg, sid = new_project(tmp_path, root, [(0, dialog(cwd), "")])
+    ctl.started[sid].needs_trust = True
+    ctl._trusting.add(sid)
+    assert trust(ctl, sid)[2] == "trust_busy" and keys(fake) == []
+
+
+def test_an_unexpected_error_in_automatic_trust_keeps_the_poller_alive(tmp_path, root):
+    cwd = os.path.realpath(root / "fresh")
+    ctl, _fake, cfg, sid = new_project(tmp_path, root, [(0, dialog(cwd), "")])
+
+    async def boom(_sid):
+        raise OSError("cmux moved")
+    ctl.trust_folder = boom
+    assert run(ctl.check_trust(now=ctl.started[sid].created + 10)) is True
+    assert json.loads(cfg.audit_log.read_text().splitlines()[-1])["result"] == "error"

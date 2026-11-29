@@ -133,6 +133,8 @@ class RemoteControl:
     #: send_key times per session (rate limit), and the clock it uses.
     key_times: dict[str, list[float]] = field(default_factory=dict)
     clock: Callable[[], float] = time.monotonic
+    #: Sessions whose trust prompt is being answered right now (button or automatic).
+    _trusting: set[str] = field(default_factory=set)
 
     def _created(self) -> dict[str, dict[str, Any]]:
         if self.created is None:
@@ -193,13 +195,18 @@ class RemoteControl:
             if flag != st.needs_trust:
                 st.needs_trust = flag
                 changed = True
-            if flag and st.auto_trust and not remote_disabled(self.config.disable_file):
-                st.auto_trust = False  # one try; after that the console button is the way
+            if flag and st.auto_trust:
+                st.auto_trust = False  # one try; after that (or while remote is off) the console button
+                if remote_disabled(self.config.disable_file):
+                    continue
                 try:
                     await self.trust_folder(st.id)
                     self.audit.write("trust_folder", st.id, "ok", detail="auto: new project")
                 except RemoteError as e:
                     self.audit.write("trust_folder", st.id, "refused", detail=f"auto: {e.code}: {e}")
+                except Exception as e:  # noqa: BLE001  (never stop the session poller)
+                    log.exception("automatic trust failed")
+                    self.audit.write("trust_folder", st.id, "error", detail=f"auto: {type(e).__name__}")
                 changed = True
         return changed
 
@@ -405,6 +412,15 @@ class RemoteControl:
         pointer is on "No" and "Yes" is right below), then one Enter. Nothing else is ever pressed.
         """
         st = self._trust_target(session_id)
+        if session_id in self._trusting:
+            raise RemoteError("trust_busy", "the trust prompt is being answered already")
+        self._trusting.add(session_id)  # the button and the automatic answer never interleave keys
+        try:
+            return await self._trust_folder(session_id, st)
+        finally:
+            self._trusting.discard(session_id)
+
+    async def _trust_folder(self, session_id: str, st: Started) -> dict[str, Any]:
         cmux = self._cmux()
         screen = await self._screen(cmux, st)
         if not screen.showing:
@@ -430,6 +446,7 @@ class RemoteControl:
         raise RemoteError("trust_still_showing", "the prompt is still on screen")
 
     async def _key(self, cmux: str, st: Started, key: str) -> None:
+        require_enabled(self.config.disable_file)  # remote turned off mid-answer: no more keys
         code, _out, err = await self.runner(send_key_argv(cmux, st.workspace_ref, st.surface, key))
         if code != 0:
             log.warning("cmux send-key %s exited %s: %s", key, code, err.strip()[:200])

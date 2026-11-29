@@ -10,12 +10,13 @@ A file with only ``{url, token}`` (written by an older install.sh) still works.
 from __future__ import annotations
 
 import json
-import re
 import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from .remote import DEFAULT_MODEL, MODEL_RE
 
 CONFIG_DIR = Path.home() / ".config" / "soda-console"
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "runner.json"
@@ -45,7 +46,7 @@ class RunnerConfig:
     # cmux terminals write to its socket unless this is set (launchd is outside cmux).
     cmux_password: str | None = None
     #: ``--model`` of console-created sessions (None: Claude Code's own default).
-    model: str | None = "opus"
+    model: str | None = DEFAULT_MODEL
 
     def __repr__(self) -> str:  # keep the token out of logs and tracebacks
         return f"RunnerConfig(url={self.url!r}, token=<{len(self.token)} chars>, roots={self.roots!r})"
@@ -94,11 +95,11 @@ def _cmux_password(raw: dict, path: Path) -> str | None:
 
 def _model(raw: dict, path: Path) -> str | None:
     if "model" not in raw:
-        return "opus"
+        return DEFAULT_MODEL
     v = raw["model"]
     if v is None:
         return None
-    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}", v):
+    if not isinstance(v, str) or not MODEL_RE.match(v):
         raise ConfigError(f"{path}: model must be a Claude Code model alias or id (e.g. opus)")
     return v
 
