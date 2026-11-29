@@ -222,3 +222,52 @@ def test_created_sessions_survive_a_restart(tmp_path, root):
     assert ctl2.is_created(sid)
     assert oct(os.stat(cfg.state_dir / "created.json").st_mode & 0o777) == "0o600"
     assert run(ctl2.execute({"type": "close_session", "reqId": "r" * 8, "sessionId": sid}))[0]
+
+
+# ---- automatic trust for a project the runner just created ------------------------------------
+
+def new_project(tmp_path, root, screens):
+    surfaces = (0, json.dumps({"surfaces": [{"id": SURFACE, "type": "terminal"}]}), "")
+    ctl, fake, cfg = make_control(tmp_path, root, results={
+        "list-pane-surfaces": surfaces, "read-screen": screens, "send-key": (0, "OK", ""),
+    })
+
+    async def no_sleep(_s):
+        return None
+
+    ctl.sleep = no_sleep
+    ok, data, _ = run(ctl.execute({"type": "create_project", "reqId": "r" * 8, "name": "fresh", "initPrompt": "go"}))
+    assert ok
+    return ctl, fake, cfg, data["session"]["sessionId"]
+
+
+def test_new_project_session_answers_its_own_trust_prompt(tmp_path, root):
+    cwd = os.path.realpath(root / "fresh")
+    gone = (0, "❯ \n  ? for shortcuts\n", "")
+    ctl, fake, cfg, sid = new_project(tmp_path, root, [(0, dialog(cwd), ""), (0, dialog(cwd), ""),
+                                                       (0, dialog(cwd, "yes"), ""), gone])
+    st = ctl.started[sid]
+    assert run(ctl.check_trust(now=st.created + 10)) is True
+    assert keys(fake) == ["down", "enter"] and not st.needs_trust and not st.auto_trust
+    audit = [json.loads(line) for line in cfg.audit_log.read_text().splitlines()]
+    assert audit[-1]["command"] == "trust_folder" and audit[-1]["result"] == "ok" and "auto" in audit[-1]["detail"]
+
+
+def test_auto_trust_tries_once_and_never_for_another_folder(tmp_path, root):
+    ctl, fake, cfg, sid = new_project(tmp_path, root, [(0, dialog("/Users/someone"), "")])
+    st = ctl.started[sid]
+    run(ctl.check_trust(now=st.created + 10))
+    assert keys(fake) == [] and st.needs_trust and not st.auto_trust  # left for the console button
+    run(ctl.check_trust(now=st.created + 20))
+    assert keys(fake) == []
+    audit = [json.loads(line) for line in cfg.audit_log.read_text().splitlines()]
+    assert audit[-1]["result"] == "refused" and "trust_path_mismatch" in audit[-1]["detail"]
+
+
+def test_auto_trust_waits_while_remote_control_is_off(tmp_path, root):
+    cwd = os.path.realpath(root / "fresh")
+    ctl, fake, cfg, sid = new_project(tmp_path, root, [(0, dialog(cwd), "")])
+    cfg.disable_file.write_text("")
+    st = ctl.started[sid]
+    run(ctl.check_trust(now=st.created + 10))
+    assert keys(fake) == [] and st.needs_trust

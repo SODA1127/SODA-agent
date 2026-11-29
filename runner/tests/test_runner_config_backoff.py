@@ -45,6 +45,16 @@ def test_cmux_password_must_be_a_sane_string(tmp_path, bad):
     assert not (isinstance(bad, str) and len(bad) > 3 and bad in str(e.value))
 
 
+def test_model_defaults_to_opus(tmp_path):
+    base = {"url": "wss://x/runner/connect", "token": TOKEN}
+    assert load_config(write(tmp_path, base)).model == "opus"
+    assert load_config(write(tmp_path, {**base, "model": "claude-opus-5-5"})).model == "claude-opus-5-5"
+    assert load_config(write(tmp_path, {**base, "model": None})).model is None  # Claude Code's own default
+    for bad in ("", "opus; id", 5, "x" * 80):
+        with pytest.raises(ConfigError, match="model"):
+            load_config(write(tmp_path, {**base, "model": bad}))
+
+
 def test_cmux_password_reaches_the_environment(tmp_path, monkeypatch):
     from sodarun.config import apply_cmux_password
     monkeypatch.delenv("CMUX_SOCKET_PASSWORD", raising=False)

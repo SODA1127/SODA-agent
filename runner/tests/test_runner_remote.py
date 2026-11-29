@@ -149,7 +149,7 @@ def test_launcher_passes_prompt_as_one_argument_and_cleans_up(tmp_path):
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
     subprocess.run([str(launch.script)], env=env, check=True, timeout=20)
     args = json.loads(record.read_text())
-    assert args == ["--session-id", SID, "--settings", str(settings), "-n", "제목 $(id)", "--", NASTY]
+    assert args == ["--session-id", SID, "--settings", str(settings), "--model", "opus", "-n", "제목 $(id)", "--", NASTY]
     assert not launch.dir.exists()  # prompt file removed
     assert not Path("/tmp/soda-pwned").exists()
 
@@ -163,6 +163,14 @@ def test_stale_launch_folders_are_swept(tmp_path):
     (new.dir.parent / "not-a-uuid").mkdir()
     os.utime(new.dir.parent / "not-a-uuid", (0, 0))
     assert sweep_launches(new.dir.parent) == 0  # only launcher folders are touched
+
+
+def test_launcher_model_is_the_runner_setting(tmp_path):
+    text = launcher_script(launch_dir=tmp_path, session_id=SID, settings=tmp_path / "s.json", model="sonnet[1m]")
+    assert "--model 'sonnet[1m]'" in text
+    assert "--model" not in launcher_script(launch_dir=tmp_path, session_id=SID, settings=tmp_path / "s.json", model=None)
+    with pytest.raises(ValueError):
+        launcher_script(launch_dir=tmp_path, session_id=SID, settings=tmp_path / "s.json", model="opus; id")
 
 
 def test_launcher_refuses_a_bad_session_id(tmp_path):
@@ -343,6 +351,13 @@ def test_create_project_with_init_prompt_starts_a_session(tmp_path, root):
     ok, data, _ = run(ctl.execute({"type": "create_project", "reqId": "r" * 8, "name": "delta", "initPrompt": "README 다듬어"}))
     assert ok and data["session"]["cwd"].endswith("/delta")
     assert fake.calls[-2]["argv"][1] == "new-workspace"
+    assert ctl.started[data["session"]["sessionId"]].auto_trust  # a folder the runner just made
+
+
+def test_a_session_in_an_existing_project_is_not_auto_trusted(tmp_path, root):
+    ctl, _fake, _ = make_control(tmp_path, root)
+    ok, data, _ = run(ctl.execute({"type": "create_session", "reqId": "r" * 8, "projectPath": str(root / "alpha"), "prompt": "p"}))
+    assert ok and not ctl.started[data["sessionId"]].auto_trust
 
 
 # ---- protocol -----------------------------------------------------------------------------

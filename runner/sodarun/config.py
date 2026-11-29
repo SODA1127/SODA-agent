@@ -10,6 +10,7 @@ A file with only ``{url, token}`` (written by an older install.sh) still works.
 from __future__ import annotations
 
 import json
+import re
 import os
 import stat
 from dataclasses import dataclass
@@ -43,6 +44,8 @@ class RunnerConfig:
     # cmux "Password mode" socket password. cmux only lets processes started inside
     # cmux terminals write to its socket unless this is set (launchd is outside cmux).
     cmux_password: str | None = None
+    #: ``--model`` of console-created sessions (None: Claude Code's own default).
+    model: str | None = "opus"
 
     def __repr__(self) -> str:  # keep the token out of logs and tracebacks
         return f"RunnerConfig(url={self.url!r}, token=<{len(self.token)} chars>, roots={self.roots!r})"
@@ -86,6 +89,17 @@ def _cmux_password(raw: dict, path: Path) -> str | None:
             f"{path}: cmuxPassword must be a single-line string of "
             f"{MIN_CMUX_PASSWORD_CHARS}..{MAX_CMUX_PASSWORD_CHARS} characters"
         )
+    return v
+
+
+def _model(raw: dict, path: Path) -> str | None:
+    if "model" not in raw:
+        return "opus"
+    v = raw["model"]
+    if v is None:
+        return None
+    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,63}", v):
+        raise ConfigError(f"{path}: model must be a Claude Code model alias or id (e.g. opus)")
     return v
 
 
@@ -145,4 +159,5 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
         audit_log=_path(raw, "auditLog", DEFAULT_AUDIT_LOG, path),
         disable_file=_path(raw, "disableFile", DISABLE_FILE, path),
         cmux_password=_cmux_password(raw, path),
+        model=_model(raw, path),
     )
