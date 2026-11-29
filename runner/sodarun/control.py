@@ -23,7 +23,7 @@ from .config import RunnerConfig
 from .remote import (
     MAX_MESSAGE_BYTES, MAX_PROMPT_BYTES, AuditLog, RemoteError, check_description, check_session_name,
     check_text, ensure_settings, message_argv, new_project_path, new_workspace_argv, prepare_launch,
-    project_dir, replace_file, require_enabled, resolve_in_roots,
+    project_dir, remote_disabled, replace_file, require_enabled, resolve_in_roots,
 )
 from .slash import (
     INTERACTIVE_WAIT_SECONDS, KEY_RATE_LIMIT, KEY_RATE_WINDOW_SECONDS, KEY_SETTLE_SECONDS, SESSION_KEYS, SLASH_CONFIRM_SECONDS, SLASH_POLL_SECONDS, SLASH_TYPE_SETTLE_SECONDS,
@@ -60,6 +60,9 @@ class Started:
     needs_trust: bool = False
     #: The new workspace's only terminal surface (UUID), so keys never go to the focused one.
     surface: str = ""
+    #: A folder the runner itself just created (create_project): its trust prompt is answered
+    #: once, automatically, with the same checks as the console button.
+    auto_trust: bool = False
 
     def item(self) -> dict[str, Any]:
         it: dict[str, Any] = {
@@ -130,6 +133,8 @@ class RemoteControl:
     #: send_key times per session (rate limit), and the clock it uses.
     key_times: dict[str, list[float]] = field(default_factory=dict)
     clock: Callable[[], float] = time.monotonic
+    #: Sessions whose trust prompt is being answered right now (button or automatic).
+    _trusting: set[str] = field(default_factory=set)
 
     def _created(self) -> dict[str, dict[str, Any]]:
         if self.created is None:
@@ -189,6 +194,19 @@ class RemoteControl:
             flag = code == 0 and parse_trust_screen(out).showing
             if flag != st.needs_trust:
                 st.needs_trust = flag
+                changed = True
+            if flag and st.auto_trust:
+                st.auto_trust = False  # one try; after that (or while remote is off) the console button
+                if remote_disabled(self.config.disable_file):
+                    continue
+                try:
+                    await self.trust_folder(st.id)
+                    self.audit.write("trust_folder", st.id, "ok", detail="auto: new project")
+                except RemoteError as e:
+                    self.audit.write("trust_folder", st.id, "refused", detail=f"auto: {e.code}: {e}")
+                except Exception as e:  # noqa: BLE001  (never stop the session poller)
+                    log.exception("automatic trust failed")
+                    self.audit.write("trust_folder", st.id, "error", detail=f"auto: {type(e).__name__}")
                 changed = True
         return changed
 
@@ -394,6 +412,15 @@ class RemoteControl:
         pointer is on "No" and "Yes" is right below), then one Enter. Nothing else is ever pressed.
         """
         st = self._trust_target(session_id)
+        if session_id in self._trusting:
+            raise RemoteError("trust_busy", "the trust prompt is being answered already")
+        self._trusting.add(session_id)  # the button and the automatic answer never interleave keys
+        try:
+            return await self._trust_folder(session_id, st)
+        finally:
+            self._trusting.discard(session_id)
+
+    async def _trust_folder(self, session_id: str, st: Started) -> dict[str, Any]:
         cmux = self._cmux()
         screen = await self._screen(cmux, st)
         if not screen.showing:
@@ -419,6 +446,7 @@ class RemoteControl:
         raise RemoteError("trust_still_showing", "the prompt is still on screen")
 
     async def _key(self, cmux: str, st: Started, key: str) -> None:
+        require_enabled(self.config.disable_file)  # remote turned off mid-answer: no more keys
         code, _out, err = await self.runner(send_key_argv(cmux, st.workspace_ref, st.surface, key))
         if code != 0:
             log.warning("cmux send-key %s exited %s: %s", key, code, err.strip()[:200])
@@ -460,12 +488,12 @@ class RemoteControl:
         data: dict[str, Any] = {"name": name, "path": str(target)}
         if prompt:
             try:
-                data["session"] = await self.create_session(str(target), prompt, name)
+                data["session"] = await self.create_session(str(target), prompt, name, new_project=True)
             except RemoteError as e:  # the project stays; tell the console the session did not start
                 data["sessionError"] = e.code
         return data
 
-    async def create_session(self, project_path: Any, prompt: Any, name: Any) -> dict[str, Any]:
+    async def create_session(self, project_path: Any, prompt: Any, name: Any, *, new_project: bool = False) -> dict[str, Any]:
         cwd = project_dir(project_path, self.config.roots)
         prompt = check_text(prompt, MAX_PROMPT_BYTES, "prompt")
         title = check_session_name(name) or cwd.name
@@ -473,7 +501,7 @@ class RemoteControl:
         settings = ensure_settings(self.config.state_dir, self.hook_command,
                                    [str(self.hook_script), "--socket", str(self.config.socket)])
         session_id = str(uuid.uuid4())
-        launch = prepare_launch(self.config.state_dir, session_id, prompt, title, settings)
+        launch = prepare_launch(self.config.state_dir, session_id, prompt, title, settings, self.config.model)
         code, out, err = await self.runner(new_workspace_argv(cmux, title=title, cwd=cwd, script=launch.script))
         if code != 0:
             shutil.rmtree(launch.dir, ignore_errors=True)
@@ -487,7 +515,7 @@ class RemoteControl:
                 surface = parse_single_terminal_surface(o2) if c2 == 0 else ""
             except (RemoteError, ValueError):
                 surface = ""
-        st = Started(session_id, str(cwd), title, time.time(), ws, ref, surface=surface)
+        st = Started(session_id, str(cwd), title, time.time(), ws, ref, surface=surface, auto_trust=new_project)
         self.started[session_id] = st
         self._remember(st)
         return {"sessionId": session_id, "cwd": str(cwd), "title": title, **({"workspaceRef": ref} if ref else {})}
