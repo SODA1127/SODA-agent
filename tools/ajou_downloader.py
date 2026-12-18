@@ -118,8 +118,11 @@ def extract_subject(title: str) -> str:
     return title.strip()
 
 
+SUBJECT_OVERRIDE = ""  # --subject 로 지정 (제목이 "2025-11-04 18-38-51" 같은 녹화 시각뿐일 때)
+
+
 def subject_dir(title: str) -> Path:
-    subject = extract_subject(title)
+    subject = SUBJECT_OVERRIDE or extract_subject(title)
     path = BASE_DIR / subject
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -148,7 +151,8 @@ def download_video(content_id: str, filename: str, cdn_url: str, title: str, coo
     file_size = out_path.stat().st_size if out_path.exists() else 0
     if result.returncode != 0 or file_size < 1024 * 1024:  # 1MB 미만이면 실패로 간주
         out_path.unlink(missing_ok=True)
-        print(f"\n다운로드 실패 (파일 크기: {file_size} bytes). 쿠키가 필요합니다.")
+        print(f"\n다운로드 실패 (파일 크기: {file_size} bytes).")
+        print("참고: CDN 403은 대개 Referer 누락 때문이고 이 스크립트는 이미 붙여 보낸다. 그래도 실패하면 쿠키가 필요한 강의다.")
         print("\n브라우저에서 다음 단계를 따라주세요:")
         print("1. 강의 페이지 열기 (로그인 상태)")
         print("2. F12 → Network 탭 → 영상 재생")
@@ -269,7 +273,10 @@ def main():
     parser.add_argument("--local-cli", default="claude", choices=["claude", "agy", "agy-video"],
                         help="local 요약 방식: claude(받아쓰기+캡처→Claude Code) · agy(같은 자료→Antigravity) · agy-video(Gemini 구독이 영상 직접 시청)")
     parser.add_argument("--slides", default="", help="(local) 슬라이드 PDF — 용어 표기 보정용")
+    parser.add_argument("--subject", default="", help="저장 폴더(과목명) 직접 지정 — 제목이 녹화 시각뿐인 강의용")
     args = parser.parse_args()
+    global SUBJECT_OVERRIDE
+    SUBJECT_OVERRIDE = safe_filename(args.subject)
 
     match = re.search(r"/em/([a-f0-9]+)", args.url)
     if not match:
