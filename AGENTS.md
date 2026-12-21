@@ -8,6 +8,8 @@ LM Studio(로컬 LLM)를 백엔드로 사용하며, 스킬 시스템으로 도�
 ```
 soda-agent/
 ├── AGENTS.md              ← 지시 문서 (이 파일)
+├── claude/
+│   └── CLAUDE.md          ← Claude Code 전역 지침 (각 기기 ~/.claude/CLAUDE.md가 @import)
 ├── core/
 │   ├── agents/
 │   │   ├── base.py        ← BaseAgent (수정 금지 — 상속만 사용)

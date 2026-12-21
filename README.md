@@ -105,6 +105,18 @@ Skills are isolated directories containing:
      each command is resolved to an absolute path once, at start; restarts run the
      same file.
 
+## 🤖 Claude Code
+
+`claude/CLAUDE.md` brings this harness (Sprint Contract → build → measured verify, permission
+profiles, `docs/` knowledge, domain skills) to every Claude Code session. On each machine, put
+the repo's location and an import in `~/.claude/CLAUDE.md`:
+
+```markdown
+SODA-agent 저장소 위치: /path/to/SODA-agent
+
+@/path/to/SODA-agent/claude/CLAUDE.md
+```
+
 ## 🧪 Running Tests
 
 ```bash
